@@ -28,7 +28,9 @@
 #include <string>
 #include <algorithm>
 
+#if !NUMOS_BOARD_CALC_S31  // there Serial is already a macro for USB
 #define Serial NUMOS_SERIAL
+#endif
 
 SerialBridge::SerialBridge()
     : _head(0), _tail(0)

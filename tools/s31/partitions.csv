@@ -1,0 +1,7 @@
+# 16 MB flash. One application slot: this board is updated over USB-C, and the
+# firmware (6.8 MB) does not fit the two 6.25 MB slots of the stock table.
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x6000
+app,      app,  factory,  0x10000,  0xA00000
+spiffs,   data, spiffs,   0xA10000, 0x5E0000
+coredump, data, coredump, 0xFF0000, 0x10000

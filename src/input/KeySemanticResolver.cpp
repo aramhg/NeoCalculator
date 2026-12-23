@@ -1,5 +1,9 @@
 #include "KeySemanticResolver.h"
 
+#if NUMOS_BOARD_CALC_S31
+#include "../board/s31/KeyLayout.h"
+#endif
+
 namespace numos::input {
 
 namespace {
@@ -33,6 +37,13 @@ const KeyPlaneDefinition& KeySemanticResolver::definition(
     const InputContext context,
     const std::size_t index,
     const KeyPlane plane) {
+#if NUMOS_BOARD_CALC_S31
+    // This board has no '>' key; its symbols sit on SHIFT/ALPHA planes.
+    const auto& planes = context == InputContext::Code ? kCodePlaneDefinitions
+                       : context == InputContext::Text ? kTextPlaneDefinitions
+                                                       : kMathPlaneDefinitions;
+    return board::boardPlaneDefinition(planes, index, plane);
+#else
     const auto planeIndex = static_cast<std::size_t>(plane);
     switch (context) {
         case InputContext::Math:
@@ -43,6 +54,7 @@ const KeyPlaneDefinition& KeySemanticResolver::definition(
             return kTextPlaneDefinitions[index][planeIndex];
     }
     return kMathPlaneDefinitions[index][planeIndex];
+#endif
 }
 
 ResolvedKey KeySemanticResolver::resolve(const KeyCode physicalCode,

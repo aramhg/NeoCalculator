@@ -38,6 +38,23 @@
 #define NUMOS_BOARD_PROD_WROOM1U_N16R8 0
 #endif
 
+// ESP32-S31 calculator board: RGB panel, TCA8418 keypad, power key, battery.
+#ifndef NUMOS_BOARD_CALC_S31
+#define NUMOS_BOARD_CALC_S31 0
+#endif
+
+// Any finished board with the full keypad, as opposed to the CAM breadboard.
+#if NUMOS_BOARD_PROD_WROOM1U_N16R8 || NUMOS_BOARD_CALC_S31
+#define NUMOS_PRODUCT_BOARD 1
+#else
+#define NUMOS_PRODUCT_BOARD 0
+#endif
+
+// Status bars show the measured battery percentage and a charging bolt.
+#ifndef NUMOS_BATTERY_BADGE
+#define NUMOS_BATTERY_BADGE NUMOS_BOARD_CALC_S31
+#endif
+
 #ifndef NUMOS_PRODUCTION_DEMO_PROFILE
 #define NUMOS_PRODUCTION_DEMO_PROFILE 0
 #endif
@@ -148,6 +165,20 @@ static_assert(NUMOS_BACKLIGHT_LOW_LEVEL ==
               "Zero-brightness recovery must match the SAFE low level");
 #endif
 
+#elif NUMOS_BOARD_CALC_S31
+
+// Pins live in board/s31/BoardPins.h. The profile header is included for the
+// brightness limits that the Settings app shares with the stock board.
+#include "display/ProductionDisplayProfile.h"
+
+static_assert(ARDUINO_USB_MODE == 1 && ARDUINO_USB_CDC_ON_BOOT == 1,
+              "Firmware update over USB-C needs USB Serial/JTAG on boot");
+
+inline constexpr uint16_t SCREEN_WIDTH = 320;
+inline constexpr uint16_t SCREEN_HEIGHT = 240;
+
+#define NUMOS_PRODUCTION_KEYPAD_MAPPING_READY 1
+
 #else
 
 // ── Pantalla TFT (ESP32-S3 CAM, bus SPI2 / FSPI) ───────────────────────────
@@ -202,7 +233,7 @@ extern uint8_t setting_brightness;      // production PWM duty, clamped by Displ
 // ── Matriz legacy 6×8 (reservada / compatibilidad con KeyMatrix.h) ───────────
 // Filas: INPUT_PULLUP.  Columnas: OUTPUT activo-LOW.
 // Solo usado por la clase KeyMatrix; no conectado en el hardware actual.
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
 // No audited production 6x8 mapping exists. Invalid sentinels prevent the
 // dormant legacy driver from acquiring production GPIOs by accident.
 static const int PIN_KEY_R0 = -1;

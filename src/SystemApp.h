@@ -134,6 +134,11 @@ public:
 
     bool filesystemMounted() const { return _filesystemMounted; }
 
+#if NUMOS_BOARD_CALC_S31
+    /** Mounts LittleFS; formats it only if the partition was never written. */
+    static bool mountFilesystem();
+#endif
+
 #if NUMOS_PRODUCTION_DEMO_PROFILE
     void demoReturnToLauncher();
     uint8_t demoRetainedExpressionCount() const;

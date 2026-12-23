@@ -28,7 +28,7 @@
 #include "../i18n/Locale.h"
 #include "../ui/TutorFonts.h"
 
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
 #if NUMOS_PRODUCTION_DEMO_PROFILE
 #include "../demo/DemoBootHealth.h"
 #endif
@@ -63,7 +63,7 @@ static constexpr uint32_t COL_HINT       = 0x808080;
 static const int PRECISIONS[] = {6, 8, 10, 12};
 static constexpr int NUM_PREC  = 4;
 
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
 namespace {
 constexpr const char* SETTINGS_PATH = "/settings.dat";
 constexpr const char* SETTINGS_TEMP_PATH = "/settings.tmp";
@@ -249,7 +249,7 @@ void SettingsApp::end() {
 
 void SettingsApp::load() {
     if (!_screen) begin();
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
     _brightnessSession.begin(setting_brightness);
     setting_brightness = _brightnessSession.runtimeBrightness();
     if (_display) _display->setBacklightLevel(setting_brightness);
@@ -263,7 +263,7 @@ void SettingsApp::load() {
 }
 
 void SettingsApp::prepareToLeave() {
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
     if (!_brightnessSession.active()) return;
 
     const uint8_t before = setting_brightness;
@@ -308,7 +308,7 @@ void SettingsApp::createUI() {
         "Complex numbers",
         "Decimal precision",
         "Step-by-step mode",
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
         "Brightness",
 #endif
         "Language",
@@ -348,7 +348,7 @@ void SettingsApp::createUI() {
         lv_obj_align(_values[i], LV_ALIGN_RIGHT_MID, -12, 0);
     }
 
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
     _brightnessSlider = lv_slider_create(_rows[4]);
     lv_obj_set_size(_brightnessSlider, 112, 8);
     lv_obj_align(_brightnessSlider, LV_ALIGN_LEFT_MID, 96, 0);
@@ -479,7 +479,7 @@ void SettingsApp::updateValues() {
         lv_obj_set_style_text_color(_values[3], lv_color_hex(COL_VALUE_OFF), LV_PART_MAIN);
     }
 
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
     lv_label_set_text(_labels[4], spanish ? "Brillo" : "Brightness");
     const unsigned percent =
         (static_cast<unsigned>(setting_brightness) * 100U +
@@ -513,13 +513,13 @@ void SettingsApp::updateHint() {
 void SettingsApp::adjustLanguage(bool forward) {
     numos::i18n::productLocale = numos::i18n::adjacentLocale(numos::i18n::productLocale, forward);
     updateValues();
-#if defined(NATIVE_SIM) || defined(__EMSCRIPTEN__) || NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if defined(NATIVE_SIM) || defined(__EMSCRIPTEN__) || NUMOS_PRODUCT_BOARD
     savePersistentState();
 #endif
 }
 
 void SettingsApp::adjustBrightness(const int delta) {
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
     const int maximum = numos::display::kMaximumBacklight;
     int next = static_cast<int>(setting_brightness) + delta;
     if (next < numos::display::kMinimumPersistedBacklight) {
@@ -573,7 +573,7 @@ void SettingsApp::toggleCurrent() {
             setting_edu_steps = !setting_edu_steps;
             break;
 
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
         case 4:  // Minimum -> normal -> maximum -> minimum.
             if (setting_brightness ==
                 numos::display::kMinimumPersistedBacklight) {
@@ -594,7 +594,7 @@ void SettingsApp::toggleCurrent() {
     // One compact record per completed user action. FileSystem marks the
     // successful close dirty; JavaScript coalesces repeated actions.
     savePersistentState();
-#elif NUMOS_BOARD_PROD_WROOM1U_N16R8
+#elif NUMOS_PRODUCT_BOARD
     // Brightness writes are deferred until prepareToLeave(). Other settings
     // retain immediate persistence, using the last committed brightness.
     if (_focus != 4) savePersistentState();
@@ -642,11 +642,11 @@ void SettingsApp::handleKey(const KeyEvent& ev) {
                 idx = (idx - 1 + NUM_PREC) % NUM_PREC;
                 setting_decimal_precision = PRECISIONS[idx];
                 updateValues();
-#if defined(NATIVE_SIM) || defined(__EMSCRIPTEN__) || NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if defined(NATIVE_SIM) || defined(__EMSCRIPTEN__) || NUMOS_PRODUCT_BOARD
                 savePersistentState();
 #endif
             }
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
             else if (_focus == 4) {
                 adjustBrightness(-8);
             }
@@ -659,7 +659,7 @@ void SettingsApp::handleKey(const KeyEvent& ev) {
             if (_focus == 2) {
                 toggleCurrent();
             }
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
             else if (_focus == 4) {
                 adjustBrightness(8);
             }

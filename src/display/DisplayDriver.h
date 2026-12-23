@@ -26,6 +26,12 @@
 
 #pragma once
 
+#include "../Config.h"
+
+#if NUMOS_BOARD_CALC_S31
+#include "../board/s31/PanelDisplayDriver.h"
+#else
+
 #ifdef ARDUINO
   #include <Arduino.h>
 #else
@@ -167,3 +173,5 @@ private:
     /** Puntero al display LVGL creado por initLvgl() */
     lv_display_t* _lvDisp = nullptr;
 };
+
+#endif // NUMOS_BOARD_CALC_S31

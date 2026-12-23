@@ -205,6 +205,61 @@ uint16_t Keyboard::diagnosticActiveColumns(const uint8_t row) const {
     return _productionScanner.activeColumns(row);
 }
 
+#elif NUMOS_BOARD_CALC_S31
+
+#include "../input/KeySemanticResolver.h"
+
+void Keyboard::begin() {
+    _scanner.reset();
+    _enabled = _controller.begin();
+    Serial.printf("[KEYPAD] TCA8418: %s\n",
+                  _enabled ? "OK" : "NOT FOUND");
+}
+
+void Keyboard::update() {
+    if (!_enabled) return;
+    const uint32_t now = millis();
+    if (_controller.pending()) {
+        numos::board::TcaEvent event;
+        while (_controller.read(event)) {
+            _bridge.apply(_scanner, event.code, event.pressed, now);
+        }
+        if (_controller.acknowledge()) _bridge.releaseAll(_scanner, now);
+    }
+    if (now - _lastRefreshMs >= kRefreshIntervalMs) {
+        _lastRefreshMs = now;
+        _bridge.refresh(_scanner, now);
+    }
+}
+
+bool Keyboard::pollEvent(KeyEvent& event) { return _scanner.pollEvent(event); }
+
+bool Keyboard::injectPhysical(const uint8_t row, const uint8_t column,
+                              const KeyAction action) {
+    return _scanner.injectEvent(row, column, action);
+}
+
+void Keyboard::setEnabled(const bool enabled) {
+    if (_enabled == enabled || !_controller.present()) return;
+    if (!enabled) forceReleaseAll();
+    _enabled = enabled;
+}
+
+void Keyboard::forceReleaseAll() {
+    _scanner.forceReleaseAll(millis());
+    numos::input::KeySemanticResolver::reset();
+}
+
+void Keyboard::shutdown() {
+    _enabled = false;
+    _controller.stop();
+}
+
+bool Keyboard::initialized() const { return _controller.present(); }
+bool Keyboard::enabled() const { return _enabled; }
+bool Keyboard::rowSelected() const { return false; }
+uint32_t Keyboard::overflowCount() const { return _scanner.overflowCount(); }
+
 #else
 
 // ── Keymap 5×10 ───────────────────────────────────────────────────────────────

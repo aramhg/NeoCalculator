@@ -25,6 +25,9 @@
 
 #include <Arduino.h>
 #include "Config.h"
+
+#if !NUMOS_BOARD_CALC_S31  // 6x8 matrix and TFT_eSPI only
+
 #include "display/DisplayDriver.h"
 #include "input/KeyMatrix.h"
 
@@ -92,3 +95,5 @@ void loop() {
     runHardwareTestLoop();
 }
 */
+
+#endif

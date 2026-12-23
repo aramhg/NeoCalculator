@@ -19,6 +19,9 @@
  */
 
 #include "DisplayDriver.h"
+
+#if !NUMOS_BOARD_CALC_S31
+
 #include "../ui/Theme.h"
 #include <esp_heap_caps.h>
 #include <cstring>
@@ -778,3 +781,5 @@ void DisplayDriver::drawRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_
     if (_useSprite) _sprite.drawRect(x, y, w, h, color);
     else _tft.drawRect(x, y, w, h, color);
 }
+
+#endif // !NUMOS_BOARD_CALC_S31

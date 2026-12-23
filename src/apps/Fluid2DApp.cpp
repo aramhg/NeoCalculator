@@ -40,6 +40,8 @@
 #ifdef ARDUINO
   #include <esp_heap_caps.h>
   #include <LittleFS.h>
+
+#undef HZ  // system macro; a local constant below has this name
 #endif
 
 // ══ Color palette ════════════════════════════════════════════════════════════

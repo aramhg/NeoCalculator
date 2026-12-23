@@ -34,6 +34,8 @@
   #include "hal/ArduinoCompat.h"
 #endif
 #include <lvgl.h>
+#include "BatteryStatus.h"
+#include "../Config.h"
 #include <functional>
 
 class DisplayDriver;
@@ -84,6 +86,10 @@ public:
 
 private:
     lv_obj_t* _modifierLabel = nullptr;
+#if NUMOS_BATTERY_BADGE
+    lv_obj_t* _batteryBadge = nullptr;
+    ui::BatteryStatus _shownBattery;
+#endif
     // ── App descriptor ───────────────────────────────────────────────────
     struct AppEntry {
         int         id;

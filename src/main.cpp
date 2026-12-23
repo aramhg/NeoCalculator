@@ -31,7 +31,7 @@
 bool setting_complex_enabled  = true;
 int  setting_decimal_precision = 10;
 bool setting_edu_steps = false;
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
 uint8_t setting_brightness =
     numos::display::kSafeDisplayProfile.initialBacklight;
 #else
@@ -50,8 +50,13 @@ uint8_t setting_brightness = 96;
 #if NUMOS_BOARD_PROD_WROOM1U_N16R8
 #include "hardware/ProductionSafeStartup.h"
 #include "display/ProductionDisplayRuntime.h"
+#endif
+#if NUMOS_PRODUCT_BOARD
 #include "input/KeyboardManager.h"
 #include "input/PhysicalKeyRoute.h"
+#endif
+#if NUMOS_BOARD_CALC_S31
+#include "board/s31/PowerManager.h"
 #endif
 
 #if NUMOS_BOARD_PROD_WROOM1U_N16R8 && defined(NUMOS_PRODUCTION_BRINGUP)
@@ -66,7 +71,9 @@ uint8_t setting_brightness = 96;
 #include "demo/DemoLiveness.h"
 #endif
 
+#if !NUMOS_BOARD_CALC_S31  // there Serial is already a macro for USB
 #define Serial NUMOS_SERIAL
+#endif
 
 #ifdef NUMOS_MATH_STRESS_DIAGNOSTICS
 #include "math/MathRenderStressDiagnostics.h"
@@ -106,7 +113,7 @@ static DisplayDriver g_display;
 static SystemApp     g_app(g_display, g_keypad);
 static SerialBridge  g_serial;
 static SplashScreen  g_splash;
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
 // Serial keys default to the physical path: PRESS+RELEASE of the matrix key
 // (and its SHIFT/ALPHA plane) is queued at the scanner output, so the
 // resolver, SystemApp and the app see exactly what a pressed key produces.
@@ -153,6 +160,19 @@ static bool handleDemoDiagnosticLine(const char* line, void* context) {
 }
 #endif
 
+#if NUMOS_BOARD_CALC_S31
+// `LCD <register> <value>` in hex: tune the panel controller without a rebuild.
+static bool handleLcdLine(const char* line, void*) {
+    unsigned address = 0;
+    unsigned value = 0;
+    if (sscanf(line, "LCD %x %x", &address, &value) != 2) return false;
+    if (address > 0x7F || value > 0xFF) return false;
+    numos::board::Ili8961Panel::writeRegister(uint8_t(address), uint8_t(value));
+    Serial.printf("[LCD] R%02X = %02X\n", address, value);
+    return true;
+}
+#endif
+
 // LVGL gating flag
 bool g_lvglActive = true;
 
@@ -172,13 +192,20 @@ void setup() {
     // mode-0 SCLK idle. Matrix, USB, BOOT, and strap pins remain untouched.
     numos::hardware::applyProductionSafeStartup();
 #endif
+#if NUMOS_BOARD_CALC_S31
+    numos::board::Ili8961Panel::holdUnpowered();
+    g_display.forceBacklightOff();
+#endif
 
 #if NUMOS_PRODUCTION_DEMO_PROFILE
     numos::demo::initializeBootHealth();
 #endif
 
     Serial.begin(115200);
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_BOARD_CALC_S31
+    // Returns only if the calculator has to turn on.
+    numos::board::powerManager().begin();
+#elif NUMOS_BOARD_PROD_WROOM1U_N16R8
     // Normal production boot never waits for a USB host. Only the explicitly
     // selected bring-up build gets a bounded enumeration window; its report
     // service also handles a host that connects after setup() has completed.
@@ -302,21 +329,29 @@ void setup() {
 #endif
 
     // -- 6. SplashScreen con animacion fade-in --
+#if NUMOS_BOARD_CALC_S31
+    // The splash belongs to a cold start; the power key opens the menu at once.
+    const bool showSplash = !numos::board::powerManager().wokeByKey();
+#else
+    constexpr bool showSplash = true;
+#endif
 #if !NUMOS_PRODUCTION_DEMO_PROFILE
-    volatile bool splashDone = false;
-    g_splash.create();
-    g_splash.show([&splashDone]() { splashDone = true; });
+    if (showSplash) {
+        volatile bool splashDone = false;
+        g_splash.create();
+        g_splash.show([&splashDone]() { splashDone = true; });
 
-    // Pump LVGL mientras dura la animacion del splash
-    while (!splashDone) {
-        lv_timer_handler();
-        delay(5);
-    }
-    // Breve pausa extra para que se aprecie el splash completo
-    uint32_t holdEnd = millis() + 800;
-    while (millis() < holdEnd) {
-        lv_timer_handler();
-        delay(5);
+        // Pump LVGL mientras dura la animacion del splash
+        while (!splashDone) {
+            lv_timer_handler();
+            delay(5);
+        }
+        // Breve pausa extra para que se aprecie el splash completo
+        uint32_t holdEnd = millis() + 800;
+        while (millis() < holdEnd) {
+            lv_timer_handler();
+            delay(5);
+        }
     }
 #else
     Serial.println("[BOOT] demo splash=skipped");
@@ -334,7 +369,7 @@ void setup() {
     // -- 7. SystemApp (carga launcher, LittleFS, etc.) --
     g_app.begin();
 
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
     // Deliberate GPIO ownership point. Safe startup leaves every matrix pin
     // untouched until the complete generated mapping is compiled.
     g_keypad.begin();
@@ -356,7 +391,7 @@ void setup() {
         }
     }
 #if !NUMOS_PRODUCTION_DEMO_PROFILE
-    g_splash.destroy();
+    if (showSplash) g_splash.destroy();
 #endif
 
 #if NUMOS_BOARD_PROD_WROOM1U_N16R8
@@ -376,6 +411,9 @@ void setup() {
 
     // -- 8. Serial bridge (teclado via monitor serial) --
     g_serial.begin();
+#if NUMOS_BOARD_CALC_S31
+    g_serial.setLineHandler(handleLcdLine, nullptr);
+#endif
 #if NUMOS_PRODUCTION_DEMO_PROFILE
     g_serial.setLineHandler(handleDemoDiagnosticLine, &g_demoDiagnostics);
 #endif
@@ -388,7 +426,9 @@ void setup() {
                   (void*)focusGrp, (void*)focused);
 
     Serial.println("[BOOT] OK — Use w/a/s/d to navigate, Enter=EXE, c=AC");
+#if !NUMOS_BOARD_CALC_S31
     Serial.println("[BOOT] Deep sleep DISABLED (serial monitor mode)");
+#endif
 
     // MT-01: boot steady-state probe (menu loaded, splash freed, apps constructed).
     NUMOS_MEM_PROBE("boot");
@@ -406,7 +446,10 @@ void setup() {
 static unsigned long _lastHeartbeat = 0;
 
 void loop() {
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_BOARD_CALC_S31
+    g_keypad.update();
+    if (numos::board::powerManager().update(millis())) g_app.powerOff();
+#elif NUMOS_BOARD_PROD_WROOM1U_N16R8
     // WHY: the production scanner is serviced before any potentially long
     // LVGL, serial, or CAS work. A row-select phase yields immediately, and
     // the next loop iteration samples and restores that row before other
@@ -442,7 +485,7 @@ void loop() {
     KeyEvent serialEv;
     bool serialDirect = false;
     while (g_serial.pollEvent(serialEv, &serialDirect)) {
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
         if (!serialDirect) {
             injectSerialPhysical(serialEv);
             continue;
@@ -470,7 +513,10 @@ void loop() {
 #endif
     }
 
-#if !NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_BOARD_CALC_S31
+    // The TCA8418 queues the keys, so the loop may let the CPU idle.
+    delay(2);
+#elif !NUMOS_BOARD_PROD_WROOM1U_N16R8
     // The CAM driver retains its historical polling cadence. Production uses
     // the timestamped phased scanner and must revisit it without delay().
     delay(KEY_SCAN_INTERVAL_MS);

@@ -27,6 +27,8 @@
 
 #include "StatusBar.h"
 #include "ModifierBadge.h"
+#include "BatteryStatus.h"
+#include "../Config.h"
 #include "../input/KeyboardManager.h"
 #include "../math/MathEvaluator.h"   // g_angleMode, AngleMode
 
@@ -48,6 +50,13 @@ void StatusBar::showActiveNotice(const char* text) {
 StatusBar* StatusBar::s_active = nullptr;
 
 namespace {
+#if NUMOS_BATTERY_BADGE
+// The badge is wider than the 22 px stock icon.
+constexpr int BATTERY_RIGHT = 4;
+constexpr int BATTERY_EXTRA_W = kBatteryBadgeWidth - 22 - (8 - BATTERY_RIGHT);
+#else
+constexpr int BATTERY_EXTRA_W = 0;
+#endif
 int s_fixedClockMinutes = -1;   // < 0: live wall clock
 }
 
@@ -72,8 +81,16 @@ bool StatusBar::debugActiveModifierHeaderFits() {
 
 void StatusBar::refreshActiveModifier() {
     if (s_active && s_active->_bar &&
-        lv_obj_get_screen(s_active->_bar) == lv_screen_active())
+        lv_obj_get_screen(s_active->_bar) == lv_screen_active()) {
         s_active->updateModifier();
+#if NUMOS_BATTERY_BADGE
+        static BatteryStatus shown;
+        if (!(shown == batteryStatus())) {
+            shown = batteryStatus();
+            s_active->updateBatteryIcon();
+        }
+#endif
+    }
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -99,7 +116,7 @@ void StatusBar::create(lv_obj_t* parent) {
     lv_label_set_text(_clockLabel, "00:00");
     lv_obj_set_style_text_font(_clockLabel, &lv_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_style_text_color(_clockLabel, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_align(_clockLabel, LV_ALIGN_RIGHT_MID, -70, 0);
+    lv_obj_align(_clockLabel, LV_ALIGN_RIGHT_MID, -70 - BATTERY_EXTRA_W, 0);
 
     // ── Título de la app (centrado) ───────────────────────────────────
     _titleLabel = lv_label_create(_bar);
@@ -120,8 +137,12 @@ void StatusBar::create(lv_obj_t* parent) {
     lv_label_set_text(_angleLabel, "RAD");
     lv_obj_set_style_text_font(_angleLabel, &lv_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_style_text_color(_angleLabel, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_align(_angleLabel, LV_ALIGN_RIGHT_MID, -38, 0);
+    lv_obj_align(_angleLabel, LV_ALIGN_RIGHT_MID, -38 - BATTERY_EXTRA_W, 0);
 
+#if NUMOS_BATTERY_BADGE
+    _batIcon = createBatteryBadge(_bar, lv_color_hex(COL_TEXT));
+    lv_obj_align(_batIcon, LV_ALIGN_RIGHT_MID, -BATTERY_RIGHT, 0);
+#else
     // ── Icono de batería (esquina derecha) — 3-bar style ────────────
     _batIcon = lv_obj_create(_bar);
     lv_obj_set_size(_batIcon, 22, 11);
@@ -146,6 +167,7 @@ void StatusBar::create(lv_obj_t* parent) {
         lv_obj_set_style_pad_all(bar, 0, LV_PART_MAIN);
         lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
     }
+#endif
 
     // ── Línea separadora inferior (1 px) ──────────────────────────────
     _separator = lv_obj_create(parent);
@@ -302,6 +324,9 @@ void StatusBar::updateAngleMode() {
 void StatusBar::updateBatteryIcon() {
     if (!_batIcon) return;
 
+#if NUMOS_BATTERY_BADGE
+    updateBatteryBadge(_batIcon, lv_color_hex(COL_TEXT));
+#else
     // 3 bars: bar0 (0-33%), bar1 (34-66%), bar2 (67-100%)
     // Color per level: green >50%, yellow >20%, red ≤20%
     uint32_t col;
@@ -328,6 +353,7 @@ void StatusBar::updateBatteryIcon() {
             lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, LV_PART_MAIN);
         }
     }
+#endif
 }
 
 } // namespace ui

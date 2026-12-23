@@ -167,6 +167,12 @@ void MainMenu::load() {
 
 void MainMenu::refreshModifier() {
     if (!_modifierLabel || _screen != lv_screen_active()) return;
+#if NUMOS_BATTERY_BADGE
+    if (!(_shownBattery == ui::batteryStatus())) {
+        _shownBattery = ui::batteryStatus();
+        ui::updateBatteryBadge(_batteryBadge, lv_color_hex(COL_STATUS_TEXT));
+    }
+#endif
     const char* text = ui::modifierBadgeText();
     if (std::strcmp(lv_label_get_text(_modifierLabel), text) == 0) return;
     lv_label_set_text(_modifierLabel, text);
@@ -383,7 +389,11 @@ void MainMenu::buildStatusBar() {
     lv_obj_set_style_text_font(modeLabel, LV_FONT_DEFAULT, 0);
     lv_obj_set_style_text_color(modeLabel, lv_color_hex(COL_STATUS_TEXT), 0);
     lv_obj_set_style_text_opa(modeLabel, LV_OPA_COVER, 0);
+#if NUMOS_BATTERY_BADGE
+    lv_obj_align(modeLabel, LV_ALIGN_RIGHT_MID, -ui::kBatteryBadgeWidth - 12, 0);
+#else
     lv_obj_align(modeLabel, LV_ALIGN_RIGHT_MID, -34, 0);
+#endif
 
     // Centre: title
     lv_obj_t* title = lv_label_create(bar);
@@ -406,12 +416,18 @@ void MainMenu::buildStatusBar() {
     lv_obj_align(_modifierLabel, LV_ALIGN_LEFT_MID, 8, 0);
 
     // Right: battery
+#if NUMOS_BATTERY_BADGE
+    _batteryBadge =
+        ui::createBatteryBadge(bar, lv_color_hex(COL_STATUS_TEXT));
+    lv_obj_align(_batteryBadge, LV_ALIGN_RIGHT_MID, -4, 0);
+#else
     lv_obj_t* batt = lv_label_create(bar);
     lv_label_set_text(batt, LV_SYMBOL_BATTERY_FULL);
     lv_obj_set_style_text_font(batt, LV_FONT_DEFAULT, 0);
     lv_obj_set_style_text_color(batt, lv_color_hex(COL_STATUS_TEXT), 0);
     lv_obj_set_style_text_opa(batt, LV_OPA_COVER, 0);
     lv_obj_align(batt, LV_ALIGN_RIGHT_MID, -8, 0);
+#endif
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

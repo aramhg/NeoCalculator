@@ -12,6 +12,10 @@
 #if NUMOS_BOARD_PROD_WROOM1U_N16R8
 #include "../input/ProductionKeypadScanner.h"
 #endif
+#if NUMOS_BOARD_CALC_S31
+#include "../board/s31/KeypadBridge.h"
+#include "../board/s31/Tca8418.h"
+#endif
 
 class Keyboard {
 public:
@@ -58,6 +62,23 @@ private:
     uint32_t _phaseStartedUs = 0;
     uint32_t _nextSelectUs = 0;
     bool _initialized = false;
+    bool _enabled = false;
+#elif NUMOS_BOARD_CALC_S31
+    // Same serial test path as on the stock board; rows and columns are the
+    // stock matrix positions.
+    bool injectPhysical(uint8_t row, uint8_t column, KeyAction action);
+
+    // Stops the matrix scan before the calculator turns off.
+    void shutdown();
+
+private:
+    static constexpr uint32_t kRefreshIntervalMs = 5;
+
+    numos::board::Tca8418 _controller;
+    numos::board::KeypadBridge _bridge;
+    numos::input::ProductionKeypadScanner _scanner{
+        numos::board::KeypadBridge::scannerConfig()};
+    uint32_t _lastRefreshMs = 0;
     bool _enabled = false;
 #else
 private:

@@ -52,7 +52,7 @@ public:
     bool isActive() const { return _screen != nullptr; }
     bool navigateBack() { return false; }
 
-#if defined(NATIVE_SIM) || defined(__EMSCRIPTEN__) || NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if defined(NATIVE_SIM) || defined(__EMSCRIPTEN__) || NUMOS_PRODUCT_BOARD
     /** Persist the compact settings record (LittleFS on hardware/IDBFS on web). */
     static bool loadPersistentState();
     static bool savePersistentState();
@@ -60,13 +60,13 @@ public:
 
 private:
     static constexpr int NUM_ITEMS =
-        NUMOS_BOARD_PROD_WROOM1U_N16R8 ? 6 : 5;
+        NUMOS_PRODUCT_BOARD ? 6 : 5;
     static constexpr int LANGUAGE_ITEM = NUM_ITEMS - 1;
     static constexpr int SCREEN_W  = 320;
     static constexpr int SCREEN_H  = 240;
     static constexpr int PAD       = 12;
     static constexpr int ROW_H     =
-        NUMOS_BOARD_PROD_WROOM1U_N16R8 ? 24 : 30;
+        NUMOS_PRODUCT_BOARD ? 24 : 30;
     static constexpr int ROW_GAP   = 2;
     static constexpr int ABOUT_H   = 30;   ///< static two-line build identity row
 

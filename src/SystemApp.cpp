@@ -37,8 +37,13 @@
 #include "demo/DemoProfile.h"
 #endif
 
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
 #include "input/KeySemanticResolver.h"
+#endif
+
+#if NUMOS_BOARD_CALC_S31
+#include <esp_partition.h>
+#include "board/s31/PowerManager.h"
 #endif
 
 #ifdef ARDUINO
@@ -177,6 +182,9 @@ void SystemApp::begin() {
     // Done AFTER menu is ready so user sees the UI, not a black screen.
     // WHY: missing/unavailable records are a read failure, never a reason to
     // create or replace user files during startup.
+#if NUMOS_BOARD_CALC_S31
+    if (mountFilesystem()) {
+#else
     if (LittleFS.begin(
 #if NUMOS_PRODUCTION_DEMO_PROFILE || NUMOS_BOARD_PROD_WROOM1U_N16R8
             // WHY: application-only production updates must never format user
@@ -186,6 +194,7 @@ void SystemApp::begin() {
             true
 #endif
         )) {
+#endif
         _filesystemMounted = true;
 #if NUMOS_PRODUCTION_DEMO_PROFILE
         if (!numos::demo::safeModeActive()) {
@@ -240,7 +249,7 @@ void SystemApp::begin() {
         } else {
             Serial.println("[SYSTEM] LittleFS mounted; variables missing, unreadable or invalid");
         }
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
         const bool settingsLoaded = SettingsApp::loadPersistentState();
         _display.setBacklightLevel(setting_brightness);
         Serial.printf("[SYSTEM] Settings %s, brightness=%u/%u\n",
@@ -261,6 +270,30 @@ void SystemApp::begin() {
 #endif
     }
 }
+
+#if NUMOS_BOARD_CALC_S31
+bool SystemApp::mountFilesystem() {
+    if (LittleFS.begin(false)) return true;
+    // A new chip has no filesystem yet. Format only erased flash, so that a
+    // damaged filesystem keeps its bytes, as on the stock board.
+    const esp_partition_t* partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+    if (!partition) return false;
+    constexpr size_t kSuperblocks = 8192;  // LittleFS keeps two copies there
+    uint8_t chunk[256];
+    for (size_t offset = 0; offset < kSuperblocks; offset += sizeof(chunk)) {
+        if (esp_partition_read(partition, offset, chunk, sizeof(chunk)) !=
+            ESP_OK) {
+            return false;
+        }
+        for (const uint8_t byte : chunk) {
+            if (byte != 0xFF) return false;
+        }
+    }
+    Serial.println("[SYSTEM] First start: formatting LittleFS");
+    return LittleFS.begin(true);
+}
+#endif
 
 // ═════════════════════════════════════════════════
 // initApps() — Populate the app grid (SINGLE definition)
@@ -370,7 +403,7 @@ void SystemApp::update() {
         Serial.println("[RTM] Deferred teardown complete.");
     }
 
-#if !NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if !NUMOS_PRODUCT_BOARD
     _keypad.update();
 #endif
 
@@ -514,6 +547,7 @@ void SystemApp::drawStatusBar() {
 }
 
 void SystemApp::drawStatusBar(const String &title) {
+#if !NUMOS_BOARD_CALC_S31  // needs TFT_eSPI; LVGL draws every live screen
     TFT_eSPI &tft = _display.tft();
 
     tft.fillRect(0, 0, 320, 24, COLOR_HEADER_BG);
@@ -531,12 +565,14 @@ void SystemApp::drawStatusBar(const String &title) {
     String indicator = numos::angleModeIsDeg() ? "DEG" : "RAD";
     int iw = tft.textWidth(indicator);
     tft.drawString(indicator, 270 - iw, 9);
+#endif
 }
 
 // ═══════════════════════════════════════════════════════
 // renderMenu() — Icon grid, draws DIRECTLY to TFT
 // ═══════════════════════════════════════════════════════
 void SystemApp::renderMenu() {
+#if !NUMOS_BOARD_CALC_S31  // needs TFT_eSPI; LVGL draws every live screen
     TFT_eSPI &tft = _display.tft();
 
     // 1. White background
@@ -609,6 +645,7 @@ void SystemApp::renderMenu() {
     drawStatusBar();
 
     tft.setSwapBytes(false);
+#endif
 }
 
 
@@ -631,7 +668,7 @@ void SystemApp::handleKey(const KeyEvent &rawEvent) {
         (ev.code == KeyCode::SHIFT || ev.code == KeyCode::ALPHA) &&
         ui::toolbox::handle(ev)) return;
 
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_PRODUCT_BOARD
     // WHY: electrical scanning only emits the stable physical KeyCode. Plane
     // and context resolution stays here at the shared application seam, so
     // editor-specific strings never enter the GPIO scanner.
@@ -652,6 +689,15 @@ void SystemApp::handleKey(const KeyEvent &rawEvent) {
         ev.code = resolved.code;
         ev.semanticId = static_cast<uint16_t>(resolved.semantic);
         ev.text = resolved.text;
+    }
+#endif
+
+#if NUMOS_BOARD_CALC_S31
+    // SHIFT + AC. The power key does the same.
+    if (ev.semanticId ==
+        static_cast<uint16_t>(numos::input::SemanticId::deep_sleep_off)) {
+        powerOff();
+        return;
     }
 #endif
 
@@ -1207,6 +1253,7 @@ void SystemApp::switchApp(int id) {
 // renderAppView() — Placeholder screen for unfinished apps
 // ═════════════════════════════════════════════════
 void SystemApp::renderAppView() {
+#if !NUMOS_BOARD_CALC_S31  // needs TFT_eSPI; LVGL draws every live screen
     TFT_eSPI &tft = _display.tft();
 
     // White screen
@@ -1247,6 +1294,7 @@ void SystemApp::renderAppView() {
     String hint = "Press MODE to go back";
     int hw = tft.textWidth(hint);
     tft.drawString(hint, (320 - hw) / 2, 220);
+#endif
 }
 
 // ═════════════════════════════════════════════════
@@ -1279,6 +1327,7 @@ void SystemApp::handleKeySteps(const KeyEvent &ev) {
 // renderSteps()
 // ═════════════════════════════════════════════════
 void SystemApp::renderSteps() {
+#if !NUMOS_BOARD_CALC_S31  // needs TFT_eSPI; LVGL draws every live screen
     TFT_eSPI &tft = _display.tft();
 
     tft.fillScreen(TFT_BLACK);
@@ -1301,6 +1350,7 @@ void SystemApp::renderSteps() {
         tft.drawString("^ UP", 280, 28);
     if ((size_t)_stepScroll + 13 < _stepLogger.size())
         tft.drawString("v DOWN", 270, 228);
+#endif
 }
 
 // ═════════════════════════════════════════════════
@@ -1340,7 +1390,16 @@ void SystemApp::renderGraphMode() {
 //   5. Entra en deep sleep
 // ═════════════════════════════════════════════════
 void SystemApp::powerOff() {
-#if NUMOS_BOARD_PROD_WROOM1U_N16R8
+#if NUMOS_BOARD_CALC_S31
+    // Variables are saved whenever they change; only the brightness is pending.
+    if (_mode == Mode::APP_SETTINGS && _settingsApp) {
+        _settingsApp->prepareToLeave();
+    }
+    LittleFS.end();
+    _keypad.shutdown();
+    _display.powerOff();
+    numos::board::powerManager().turnOff();
+#elif NUMOS_BOARD_PROD_WROOM1U_N16R8
     // Production OFF semantics are deliberately deferred until the physical
     // keypad/wake audit. Restore the matrix idle state and release all logical
     // input before the only currently safe action: a dark display.
