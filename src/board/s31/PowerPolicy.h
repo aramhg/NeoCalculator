@@ -68,7 +68,63 @@ private:
     uint32_t _downSinceMs = 0;
 };
 
+// Turns the calculator off before the cell is discharged too deeply.
+class EmptyBatteryDetector {
+public:
+    static constexpr int kEmptyMillivolts = 3200;    // while running
+    static constexpr int kStartMillivolts = 3300;    // needed to turn on
+    static constexpr int kPlausibleMillivolts = 1000;
+    static constexpr uint8_t kSamples = 3;           // ignores load dips
+
+    static bool tooLowToStart(const bool usbPresent, const int millivolts) {
+        return !usbPresent && millivolts >= kPlausibleMillivolts &&
+               millivolts < kStartMillivolts;
+    }
+
+    // One call per gauge reading; a failed reading is 0 mV and changes nothing.
+    bool update(const bool usbPresent, const int millivolts) {
+        if (usbPresent || millivolts >= kEmptyMillivolts) {
+            _low = 0;
+        } else if (millivolts >= kPlausibleMillivolts && _low < kSamples) {
+            ++_low;
+        }
+        return _low >= kSamples;
+    }
+
+private:
+    uint8_t _low = 0;
+};
+
+// Switches off a calculator that nobody uses.
+class IdleTimer {
+public:
+    enum class State { Active, Dimmed, Expired };
+
+    static constexpr uint32_t kOffMs = 10U * 60U * 1000U;
+    static constexpr uint32_t kDimMs = kOffMs - 30U * 1000U;
+
+    State update(const uint32_t nowMs, const bool activity) {
+        // WHY the limit: a long calculation blocks the caller. It must not
+        // count as idle time, or its result would never be seen.
+        constexpr uint32_t kLongestStepMs = 1000;
+        const uint32_t step = nowMs - _lastMs;
+        _lastMs = nowMs;
+        _idleMs += step < kLongestStepMs ? step : kLongestStepMs;
+        if (activity) _idleMs = 0;
+        if (_idleMs >= kOffMs) return State::Expired;
+        return _idleMs >= kDimMs ? State::Dimmed : State::Active;
+    }
+
+private:
+    uint32_t _lastMs = 0;
+    uint32_t _idleMs = 0;
+};
+
 // MAX17048 register conversions.
+constexpr int gaugeMillivolts(const uint16_t vcellRegister) {
+    return int(vcellRegister * 5U / 64U);  // 78.125 uV per bit
+}
+
 constexpr int gaugePercent(const uint16_t socRegister) {
     const int percent = (socRegister + 128) >> 8;
     return percent > 100 ? 100 : percent;

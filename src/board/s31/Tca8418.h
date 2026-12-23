@@ -23,6 +23,9 @@ public:
     void stop();
     // INT is low while events wait.
     bool pending() const;
+    // False once the chip stops answering or has lost its configuration.
+    // Marks it as absent, so that begin() can be tried again.
+    bool healthy();
     // Returns false when the queue is empty or the bus failed.
     bool read(TcaEvent& event);
     // Clears the interrupt; returns true if events were lost.

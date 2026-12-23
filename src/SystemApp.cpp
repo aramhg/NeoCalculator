@@ -260,6 +260,11 @@ void SystemApp::begin() {
 #endif
     } else {
         _filesystemMounted = false;
+#if NUMOS_BOARD_CALC_S31
+        _storageNotice.show("Saved data is damaged.\n\n"
+                            "EXE: erase it and start fresh\n"
+                            "Any other key: go on without saving");
+#endif
 #if NUMOS_PRODUCTION_DEMO_PROFILE
         numos::demo::recordFailure(
             numos::demo::FailureCode::FilesystemMount);
@@ -273,9 +278,9 @@ void SystemApp::begin() {
 
 #if NUMOS_BOARD_CALC_S31
 bool SystemApp::mountFilesystem() {
-    if (LittleFS.begin(false)) return true;
-    // A new chip has no filesystem yet. Format only erased flash, so that a
-    // damaged filesystem keeps its bytes, as on the stock board.
+    if (LittleFS.begin(false) || LittleFS.begin(false)) return true;
+    // A new chip has no filesystem yet. Format only erased flash: a damaged
+    // filesystem is erased only if the user agrees (handleStorageNotice).
     const esp_partition_t* partition = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
     if (!partition) return false;
@@ -292,6 +297,33 @@ bool SystemApp::mountFilesystem() {
     }
     Serial.println("[SYSTEM] First start: formatting LittleFS");
     return LittleFS.begin(true);
+}
+
+bool SystemApp::handleStorageNotice(const KeyEvent &ev) {
+    if (!_storageNotice.visible()) return false;
+    if (ev.action != KeyAction::PRESS) return true;
+    _storageNotice.hide();
+    if (ev.code == KeyCode::EXE) {
+        _filesystemMounted = LittleFS.begin(true);
+        Serial.printf("[SYSTEM] LittleFS erased by the user: %s\n",
+                      _filesystemMounted ? "OK" : "FAILED");
+        if (!_filesystemMounted) {
+            _storageNotice.show("Memory error.\n\nPress any key.\n"
+                                "Nothing will be saved.");
+        }
+    }
+    return true;
+}
+
+void SystemApp::powerOffBatteryEmpty() {
+    ui::SystemNotice notice;
+    notice.show("Battery is empty.\n\nPlease charge.");
+    const uint32_t start = millis();
+    while (millis() - start < 2500) {
+        lv_timer_handler();
+        delay(5);
+    }
+    powerOff();
 }
 #endif
 
@@ -653,6 +685,9 @@ void SystemApp::renderMenu() {
 // handleKey() — Global input dispatcher
 // ═════════════════════════════════════════════════
 void SystemApp::handleKey(const KeyEvent &rawEvent) {
+#if NUMOS_BOARD_CALC_S31
+    if (handleStorageNotice(rawEvent)) return;
+#endif
     if (rawEvent.action == KeyAction::RELEASE && ui::toolbox::handle(rawEvent)) return;
     // Only act on PRESS and REPEAT (no duplicate processing)
     if (rawEvent.action != KeyAction::PRESS &&

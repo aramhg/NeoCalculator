@@ -26,6 +26,7 @@ constexpr uint8_t kRegMatrixColumnsHigh = 0x1F;
 
 constexpr uint8_t kConfigKeyInterrupt = 0x01;
 constexpr uint8_t kConfigOverflowInterrupt = 0x08;
+constexpr uint8_t kConfig = kConfigKeyInterrupt | kConfigOverflowInterrupt;
 constexpr uint8_t kStatusOverflow = 0x08;
 constexpr uint8_t kStatusAll = 0x1F;
 
@@ -60,7 +61,7 @@ bool Tca8418::begin() {
         write(kRegMatrixColumnsLow, uint8_t(usedTcaColumns() & 0xFFU)) &&
         write(kRegMatrixColumnsHigh, uint8_t(usedTcaColumns() >> 8U)) &&
         write(kRegInterruptStatus, kStatusAll) &&
-        write(kRegConfig, kConfigKeyInterrupt | kConfigOverflowInterrupt);
+        write(kRegConfig, kConfig);
     return _present;
 }
 
@@ -74,6 +75,14 @@ void Tca8418::stop() {
     for (int i = 0; i < 10 && read(dropped); ++i) {}
     write(kRegInterruptStatus, kStatusAll);
     _present = false;
+}
+
+bool Tca8418::healthy() {
+    uint8_t config = 0;
+    if (_present && (!read(kRegConfig, config) || config != kConfig)) {
+        _present = false;
+    }
+    return _present;
 }
 
 bool Tca8418::pending() const {

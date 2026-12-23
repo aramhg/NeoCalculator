@@ -18,6 +18,8 @@ enum esp_sleep_ext1_wakeup_mode_t { ESP_EXT1_WAKEUP_ANY_LOW = 0 };
 
 inline uint32_t fakeWakeupCauses = 0;
 inline uint64_t fakeWakePins = 0;
+inline uint64_t fakeWakeStatus = 0;
+inline uint64_t esp_sleep_get_ext1_wakeup_status() { return fakeWakeStatus; }
 
 inline uint32_t esp_sleep_get_wakeup_causes() { return fakeWakeupCauses; }
 inline int esp_sleep_enable_ext1_wakeup_io(const uint64_t pins,

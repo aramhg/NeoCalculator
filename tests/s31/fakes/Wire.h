@@ -53,12 +53,14 @@ struct FakeMax17048 {
     bool batteryPresent = true;
     uint16_t soc = 0x5780;  // 87.5 %
     uint16_t config = 0x971C;
+    uint16_t vcell = 0xC000;  // 3.84 V
 };
 
 struct FakeWire {
     FakeTca8418 keypad;
     FakeMax17048 gauge;
     bool running = false;
+    bool keypadPresent = true;
 
     bool begin(int, int, uint32_t) { return running = true; }
     void end() { running = false; }
@@ -68,6 +70,7 @@ struct FakeWire {
     }
     void write(const uint8_t byte) { _sent.push_back(byte); }
     int endTransmission(bool = true) {
+        if (_address == 0x34 && !keypadPresent) return 2;
         if (_address == 0x34) {
             if (_sent.size() == 2) keypad.write(_sent[0], _sent[1]);
         } else if (_address == 0x36 && gauge.batteryPresent) {
@@ -87,7 +90,9 @@ struct FakeWire {
         } else {
             if (!gauge.batteryPresent) return 0;
             const uint16_t value =
-                _register == 0x04 ? gauge.soc : gauge.config;
+                _register == 0x04   ? gauge.soc
+                : _register == 0x02 ? gauge.vcell
+                                    : gauge.config;
             _received.push_back(uint8_t(value >> 8));
             _received.push_back(uint8_t(value));
         }

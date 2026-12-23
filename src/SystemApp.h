@@ -38,6 +38,7 @@
 #include "ui/GraphView.h"
 #include "ui/Icons.h"
 #include "ui/MainMenu.h"
+#include "ui/SystemNotice.h"
 #include "input/LvglKeypad.h"
 #include "apps/CalculationApp.h"
 #include "apps/GrapherApp.h"
@@ -137,6 +138,9 @@ public:
 #if NUMOS_BOARD_CALC_S31
     /** Mounts LittleFS; formats it only if the partition was never written. */
     static bool mountFilesystem();
+
+    /** Shows a message for a moment, then turns the calculator off. */
+    void powerOffBatteryEmpty();
 #endif
 
 #if NUMOS_PRODUCTION_DEMO_PROFILE
@@ -207,6 +211,10 @@ private:
     int _menuScrollOffset;
     bool _redraw;
     bool _filesystemMounted = false;
+#if NUMOS_BOARD_CALC_S31
+    ui::SystemNotice _storageNotice;
+    bool handleStorageNotice(const KeyEvent &ev);
+#endif
 
     // ── Initialization ──
     void initApps();

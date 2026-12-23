@@ -211,18 +211,27 @@ uint16_t Keyboard::diagnosticActiveColumns(const uint8_t row) const {
 
 void Keyboard::begin() {
     _scanner.reset();
-    _enabled = _controller.begin();
+    _enabled = true;
     Serial.printf("[KEYPAD] TCA8418: %s\n",
-                  _enabled ? "OK" : "NOT FOUND");
+                  _controller.begin() ? "OK" : "NOT FOUND");
 }
 
 void Keyboard::update() {
     if (!_enabled) return;
     const uint32_t now = millis();
+    if (now - _lastHealthMs >= kHealthIntervalMs) {
+        _lastHealthMs = now;
+        if (!_controller.healthy()) {
+            // Key states are unknown after a failure or a chip reset.
+            _bridge.releaseAll(_scanner, now);
+            if (_controller.begin()) Serial.println("[KEYPAD] TCA8418 is back");
+        }
+    }
     if (_controller.pending()) {
         numos::board::TcaEvent event;
         while (_controller.read(event)) {
             _bridge.apply(_scanner, event.code, event.pressed, now);
+            _activity = true;
         }
         if (_controller.acknowledge()) _bridge.releaseAll(_scanner, now);
     }
@@ -236,11 +245,18 @@ bool Keyboard::pollEvent(KeyEvent& event) { return _scanner.pollEvent(event); }
 
 bool Keyboard::injectPhysical(const uint8_t row, const uint8_t column,
                               const KeyAction action) {
+    _activity = true;
     return _scanner.injectEvent(row, column, action);
 }
 
+bool Keyboard::takeActivity() {
+    const bool activity = _activity;
+    _activity = false;
+    return activity;
+}
+
 void Keyboard::setEnabled(const bool enabled) {
-    if (_enabled == enabled || !_controller.present()) return;
+    if (_enabled == enabled) return;
     if (!enabled) forceReleaseAll();
     _enabled = enabled;
 }

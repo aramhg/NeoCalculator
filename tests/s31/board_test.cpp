@@ -56,6 +56,7 @@ void resetBoard() {
     Wire = FakeWire{};
     fakeWakeupCauses = 0;
     fakeWakePins = 0;
+    fakeWakeStatus = 0;
     ui::batteryStatus() = {};
 }
 
@@ -383,15 +384,38 @@ void bootDecisions() {
     CHECK(run([&] { key.begin(); }) == Outcome::Running);
     CHECK(key.wokeByKey());
 
-    // A 5 ms touch goes back to sleep.
+    // A short tap that ended before the firmware started.
     resetBoard();
     fakeWakeupCauses = BIT(ESP_SLEEP_WAKEUP_EXT1);
-    fake.input[kPowerKeyN] = LOW;
-    fake.onTimePasses = [] {
-        if (millis() > 5) fake.input[kPowerKeyN] = HIGH;
-    };
-    PowerManager bounce;
-    CHECK(run([&] { bounce.begin(); }) == Outcome::DeepSleep);
+    fakeWakeStatus = BIT64(kPowerKeyN);
+    PowerManager tap;
+    CHECK(run([&] { tap.begin(); }) == Outcome::Running);
+    CHECK(tap.wokeByKey());
+
+    // USB touched and removed at once: stays off.
+    resetBoard();
+    fakeWakeupCauses = BIT(ESP_SLEEP_WAKEUP_EXT1);
+    fakeWakeStatus = BIT64(kUsbPowerN);
+    PowerManager glitch;
+    CHECK(run([&] { glitch.begin(); }) == Outcome::DeepSleep);
+
+    // Empty battery: stays off, unless USB is connected.
+    resetBoard();
+    fakeWakeupCauses = BIT(ESP_SLEEP_WAKEUP_EXT1);
+    fakeWakeStatus = BIT64(kPowerKeyN);
+    Wire.gauge.vcell = uint16_t(3250 * 64 / 5);
+    PowerManager empty;
+    CHECK(run([&] { empty.begin(); }) == Outcome::DeepSleep);
+    resetBoard();
+    fake.input[kUsbPowerN] = LOW;
+    Wire.gauge.vcell = uint16_t(3250 * 64 / 5);
+    PowerManager emptyOnUsb;
+    CHECK(run([&] { emptyOnUsb.begin(); }) == Outcome::Running);
+    // No gauge, no verdict.
+    resetBoard();
+    Wire.gauge.batteryPresent = false;
+    PowerManager noGauge;
+    CHECK(run([&] { noGauge.begin(); }) == Outcome::Running);
 
     // USB plugged in while off: 1.34 A is chosen, the calculator stays off,
     // and it sleeps again once the cable is gone.
@@ -431,7 +455,7 @@ void powerKeyLongPress() {
         int requests = 0;
         for (uint32_t i = 0; i < ms; i += 2) {
             delay(2);
-            requests += power.update(millis());
+            requests += power.update(millis(), false) == PowerRequest::Off;
         }
         return requests;
     };
@@ -480,7 +504,7 @@ void chargerCurrent() {
     const auto runFor = [&](const uint32_t ms) {
         for (uint32_t i = 0; i < ms; i += 2) {
             delay(2);
-            power.update(millis());
+            power.update(millis(), false);
         }
     };
     runFor(500);
@@ -523,6 +547,88 @@ void chargerCurrent() {
     CHECK(gaugePercent(0x6900) == 100);  // the gauge may report over 100 %
 }
 
+void emptyBatteryAndIdle() {
+    resetBoard();
+    PowerManager power;
+    power.begin();
+    // Returns the time until the first request, or 0.
+    const auto until = [&](const uint32_t ms, const PowerRequest wanted,
+                           const uint32_t activityEveryMs) {
+        for (uint32_t i = 0; i < ms; i += 10) {
+            delay(10);
+            const bool active = activityEveryMs && i % activityEveryMs == 0;
+            if (power.update(millis(), active) == wanted) return i + 10;
+        }
+        return uint32_t(0);
+    };
+    CHECK(gaugeMillivolts(Wire.gauge.vcell) == 3840);
+    CHECK(until(60'000, PowerRequest::BatteryEmpty, 5000) == 0);
+    Wire.gauge.vcell = uint16_t(3150 * 64 / 5);
+    CHECK(until(9'000, PowerRequest::BatteryEmpty, 5000) == 0);  // a dip
+    Wire.gauge.vcell = 0xC000;
+    CHECK(until(20'000, PowerRequest::BatteryEmpty, 5000) == 0);
+    Wire.gauge.vcell = uint16_t(3150 * 64 / 5);
+    CHECK(until(20'000, PowerRequest::BatteryEmpty, 5000) != 0);
+    fake.input[kUsbPowerN] = LOW;
+    CHECK(until(6'000, PowerRequest::None, 0) != 0);
+    CHECK(until(20'000, PowerRequest::BatteryEmpty, 0) == 0);
+
+    // Idle: never on USB, never while keys are used, 10 min otherwise.
+    Wire.gauge.vcell = 0xC000;
+    CHECK(until(1'200'000, PowerRequest::Off, 0) == 0);
+    fake.input[kUsbPowerN] = HIGH;
+    CHECK(until(1'200'000, PowerRequest::Off, 590'000) == 0);
+    power.update(millis(), true);
+    CHECK(until(569'000, PowerRequest::Off, 0) == 0);
+    CHECK(!power.dimmed());
+    CHECK(until(2'000, PowerRequest::Off, 0) == 0);
+    CHECK(power.dimmed());
+    power.update(millis(), true);
+    CHECK(!power.dimmed());
+    // A 15 min calculation blocks loop(): its result stays on the screen.
+    fake.microseconds += 900'000'000ULL;
+    CHECK(power.update(millis(), false) == PowerRequest::None);
+    const uint32_t off = until(700'000, PowerRequest::Off, 0);
+    CHECK(off >= 598'000 && off <= 600'000);
+}
+
+void keypadRecovers() {
+    resetBoard();
+    Wire.keypadPresent = false;
+    Keyboard keyboard;
+    keyboard.begin();
+    CHECK(!keyboard.initialized());
+    const auto runFor = [&](const uint32_t ms) {
+        for (uint32_t i = 0; i < ms; i += 2) {
+            delay(2);
+            keyboard.update();
+        }
+    };
+    runFor(3000);
+    CHECK(!keyboard.initialized());
+    Wire.keypadPresent = true;
+    runFor(1100);
+    CHECK(keyboard.initialized());
+    CHECK(!keyboard.takeActivity());
+    Wire.keypad.key(codeOf(KeyCode::NUM_5), true);
+    runFor(10);
+    CHECK(keyboard.takeActivity());
+    CHECK(!keyboard.takeActivity());
+    CHECK(drain(keyboard).size() == 1);
+
+    // The chip resets by itself while the key is down.
+    Wire.keypad = FakeTca8418{};
+    runFor(1100);
+    CHECK(keyboard.initialized());
+    CHECK(Wire.keypad.registers[0x01] == 0x09);
+    const auto events = drain(keyboard);
+    CHECK(events.size() == 1 && events[0].action == KeyAction::RELEASE);
+
+    keyboard.shutdown();
+    runFor(3000);
+    CHECK(Wire.keypad.registers[0x01] == 0);  // no retry while turning off
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -536,6 +642,8 @@ int main(int argc, char** argv) {
     bootDecisions();
     powerKeyLongPress();
     chargerCurrent();
+    emptyBatteryAndIdle();
+    keypadRecovers();
     std::printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

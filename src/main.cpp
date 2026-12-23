@@ -56,7 +56,9 @@ uint8_t setting_brightness = 96;
 #include "input/PhysicalKeyRoute.h"
 #endif
 #if NUMOS_BOARD_CALC_S31
+#include <algorithm>
 #include "board/s31/PowerManager.h"
+#include "ui/SystemNotice.h"
 #endif
 
 #if NUMOS_BOARD_PROD_WROOM1U_N16R8 && defined(NUMOS_PRODUCTION_BRINGUP)
@@ -445,10 +447,37 @@ void setup() {
 // Heartbeat: imprime un '.' cada 5 segundos para confirmar que la S3 vive
 static unsigned long _lastHeartbeat = 0;
 
+#if NUMOS_BOARD_CALC_S31
+static void servicePower() {
+    using numos::board::PowerRequest;
+    auto& power = numos::board::powerManager();
+
+    static bool dimmed = false;
+    const PowerRequest request =
+        power.update(millis(), g_keypad.takeActivity());
+    if (dimmed != power.dimmed()) {
+        dimmed = power.dimmed();
+        constexpr uint8_t kDimLevel = 16;
+        g_display.setBacklightLevel(dimmed ? std::min(kDimLevel, setting_brightness)
+                                           : setting_brightness);
+    }
+
+    static ui::SystemNotice keypadNotice;
+    if (g_keypad.initialized()) {
+        keypadNotice.hide();
+    } else if (!keypadNotice.visible()) {
+        keypadNotice.show("The keypad does not respond.\n\nTrying again...");
+    }
+
+    if (request == PowerRequest::Off) g_app.powerOff();
+    if (request == PowerRequest::BatteryEmpty) g_app.powerOffBatteryEmpty();
+}
+#endif
+
 void loop() {
 #if NUMOS_BOARD_CALC_S31
     g_keypad.update();
-    if (numos::board::powerManager().update(millis())) g_app.powerOff();
+    servicePower();
 #elif NUMOS_BOARD_PROD_WROOM1U_N16R8
     // WHY: the production scanner is serviced before any potentially long
     // LVGL, serial, or CAS work. A row-select phase yields immediately, and

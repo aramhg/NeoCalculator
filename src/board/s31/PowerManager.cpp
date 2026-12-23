@@ -24,6 +24,7 @@ constexpr uint32_t kChargerPeriodMs = 100;
 constexpr uint32_t kGaugePeriodMs = 5000;
 constexpr uint32_t kKeyDebounceMs = 30;
 
+constexpr uint8_t kGaugeVoltage = 0x02;
 constexpr uint8_t kGaugeSoc = 0x04;
 constexpr uint8_t kGaugeConfig = 0x0C;
 // Default CONFIG with the alert flag cleared and the threshold at 1 %: ALRT is
@@ -108,7 +109,6 @@ void PowerManager::begin() {
     pinMode(kPowerKeyN, INPUT);
     pinMode(kChargingN, INPUT);
     pinMode(kUsbPowerN, INPUT);
-    applyChargeCurrent(false);
     pinMode(kChargerEn1, OUTPUT);
     pinMode(kChargerEn2, OUTPUT);
     applyChargeCurrent(false);
@@ -117,14 +117,21 @@ void PowerManager::begin() {
     const bool wokeFromSleep =
         (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_EXT1)) != 0;
     if (wokeFromSleep) {
-        _wokeByKey = keyHeldFor(kKeyDebounceMs);
+        // WHY not the present level: starting takes longer than a short tap.
+        // The hardware remembers which pin woke the chip.
+        _wokeByKey = keyPressed() ||
+            (esp_sleep_get_ext1_wakeup_status() & BIT64(kPowerKeyN)) != 0;
         if (!_wokeByKey) turnOff();
     }
-    startForcedRestartTimer();
     updateGauge();
+    if (EmptyBatteryDetector::tooLowToStart(usbPresent(),
+                                            _batteryMillivolts)) {
+        turnOff();
+    }
+    startForcedRestartTimer();
 }
 
-bool PowerManager::update(const uint32_t nowMs) {
+PowerRequest PowerManager::update(const uint32_t nowMs, const bool activity) {
     if (nowMs - _lastChargerMs >= kChargerPeriodMs) {
         _lastChargerMs = nowMs;
         updateCharger();
@@ -132,8 +139,15 @@ bool PowerManager::update(const uint32_t nowMs) {
     if (nowMs - _lastGaugeMs >= kGaugePeriodMs) {
         _lastGaugeMs = nowMs;
         updateGauge();
+        _batteryEmpty = _empty.update(usbPresent(), _batteryMillivolts);
     }
-    return _key.update(keyPressed(), nowMs);
+    const bool longPress = _key.update(keyPressed(), nowMs);
+    // On USB power nothing is gained by switching off.
+    const auto idle =
+        _idle.update(nowMs, activity || keyPressed() || usbPresent());
+    _dimmed = idle == IdleTimer::State::Dimmed;
+    if (longPress || idle == IdleTimer::State::Expired) return PowerRequest::Off;
+    return _batteryEmpty ? PowerRequest::BatteryEmpty : PowerRequest::None;
 }
 
 void PowerManager::updateCharger() {
@@ -154,7 +168,10 @@ void PowerManager::updateGauge() {
     // The gauge restarts with the battery, so configure it again after errors.
     if (!_gaugeReady) _gaugeReady = writeGauge(kGaugeConfig, kGaugeConfigValue);
     uint16_t soc = 0;
-    _gaugeReady = _gaugeReady && readGauge(kGaugeSoc, soc);
+    uint16_t voltage = 0;
+    _gaugeReady = _gaugeReady && readGauge(kGaugeSoc, soc) &&
+                  readGauge(kGaugeVoltage, voltage);
+    _batteryMillivolts = _gaugeReady ? gaugeMillivolts(voltage) : 0;
     ui::batteryStatus().percent = _gaugeReady ? gaugePercent(soc) : -1;
 }
 

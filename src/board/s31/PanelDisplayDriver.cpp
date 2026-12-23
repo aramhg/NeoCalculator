@@ -20,8 +20,18 @@ constexpr uint8_t kBacklightBits = 10;
 
 void DisplayDriver::begin() {
     forceBacklightOff();
-    const esp_err_t error = _panel.powerOn();
-    Serial.printf("[LCD] ILI8961 RGB panel: %s\n", esp_err_to_name(error));
+    for (int attempt = 0; attempt < 3 && !_panel.ready(); ++attempt) {
+        const esp_err_t error = _panel.powerOn();
+        Serial.printf("[LCD] ILI8961 RGB panel: %s\n", esp_err_to_name(error));
+    }
+    if (_panel.ready()) return;
+    // No picture is possible: three blinks of the backlight tell the user.
+    for (int blink = 0; blink < 3; ++blink) {
+        setBacklightLevel(numos::display::kMaximumBacklight / 2);
+        delay(200);
+        forceBacklightOff();
+        delay(200);
+    }
 }
 
 void DisplayDriver::initLvgl(void* buffer1, void* buffer2,

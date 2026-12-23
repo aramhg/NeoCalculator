@@ -71,15 +71,21 @@ private:
     // Stops the matrix scan before the calculator turns off.
     void shutdown();
 
+    // True once after a key was used.
+    bool takeActivity();
+
 private:
     static constexpr uint32_t kRefreshIntervalMs = 5;
+    static constexpr uint32_t kHealthIntervalMs = 1000;
 
     numos::board::Tca8418 _controller;
     numos::board::KeypadBridge _bridge;
     numos::input::ProductionKeypadScanner _scanner{
         numos::board::KeypadBridge::scannerConfig()};
     uint32_t _lastRefreshMs = 0;
+    uint32_t _lastHealthMs = 0;
     bool _enabled = false;
+    bool _activity = false;
 #else
 private:
     const int _rowPins[ROWS] = {1, 2, 41, 42, 40};
