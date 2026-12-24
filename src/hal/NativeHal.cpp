@@ -62,7 +62,8 @@
  *   y              → VAR_Y
  *   a              → ANS  (Phase 9A: recuperar ultimo resultado)
  *   f              → DIV (fracción)  [Phase 9E: '/' sigue siendo equivalente]
- *   F5 / =         → FREE_EQ  (S⇔D)
+ *   F5             → FREE_EQ  (S⇔D)
+ *   =              → ENTER in Calculation, the sign "=" elsewhere
  *   n              → NEGATE
  *
  * Notas Phase 9A (solo emulador, sin impacto en firmware):
@@ -1109,7 +1110,10 @@ static void processSdlEvents()
         if (ev.type == SDL_TEXTINPUT) {
             if (ui::toolbox::text(ev.text.text)) continue;
             for (const char* p = ev.text.text; *p; ++p) {
-                const KeyCode tkc = mapTextChar(*p);
+                KeyCode tkc = mapTextChar(*p);
+                // "=" calculates here, as "=" on the calculator does. The other
+                // applications insert the sign; F5 switches exact and decimal.
+                if (*p == '=' && g_mode == AppMode::CALCULATION) tkc = KeyCode::ENTER;
                 if (tkc == KeyCode::NONE) continue;  // letras/otros → vía keysym
                 if (!g_opts.quiet) {
                     std::printf("[KEY] TEXT='%c' code=%d action=PRESS\n",

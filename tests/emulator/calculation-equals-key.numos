@@ -1,0 +1,12 @@
+# "=" typed on the PC keyboard calculates, like "=" on the calculator.
+# In Equations it is still the sign of an equation; F5 switches exact/decimal.
+wait 200
+open_app Calculation
+wait 30
+sdl_text 1
+sdl_text +
+sdl_text 2
+sdl_text =
+wait 40
+assert_no_error
+assert_result 3

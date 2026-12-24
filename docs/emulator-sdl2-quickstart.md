@@ -1101,7 +1101,8 @@ its effect depends on the active app and screen. Unlisted PC keys are unmapped.
 | Left / right `Shift` | `SHIFT` | Calculator modifier; see the layout-aware typing note below |
 | `Tab` | `ALPHA` | Calculator ALPHA modifier |
 | `Insert` | `STO` | Store modifier in apps that support it |
-| `F5` / typed `=` | `FREE_EQ` | Exact/decimal format where supported; inserts equality in equation editors; does not evaluate |
+| `F5` | `FREE_EQ` | Exact/decimal format where supported; inserts equality in equation editors; does not evaluate |
+| typed `=` | `ENTER` in Calculation, `FREE_EQ` elsewhere | Calculates in Calculation; inserts equality in equation editors |
 
 ### Functions, variables and constants
 
