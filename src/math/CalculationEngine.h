@@ -58,6 +58,7 @@
 #include <string>
 
 #include "MathAST.h"
+#include "api/MathTypes.h"
 #include "GeneratedMathNotation.h"
 #include "ExactVal.h"
 #include "giac/GiacEngine.h"
@@ -71,20 +72,11 @@ enum class CalcResultKind : uint8_t {
     TextFallback   // presentation falls back to Giac's printed text
 };
 
-enum class ResultReusePolicy : uint8_t {
-    FullyRoundTrippable,
-    DisplayOnly,
-    NonReusable
-};
-
 enum class ResultSToDPolicy : uint8_t {
     Scalar,
     ElementWise,
     Unavailable
 };
-
-// A display intent with provenance, never a replacement for the canonical value.
-enum class ResultPresentation : uint8_t { Canonical, BothInfinities };
 
 struct CalculationEvaluation {
     MathEngineStatus status = MathEngineStatus::Unsupported;

@@ -47,6 +47,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "../api/MathTypes.h"
 #include "../tutor/Derivation.h"
 
 namespace numos {
@@ -70,81 +71,6 @@ struct MathEngineResult {
     bool ok() const { return status == MathEngineStatus::Ok; }
 };
 
-/**
- * GIAC-B01 — engine-owned structural view of one evaluation result.
- *
- * The tree describes the SHAPE of the Giac result (integer, fraction, sum,
- * power, ...) without exposing giac::gen. Consumers (the Calculation result
- * bridge) turn it into MathAST for Natural Display; anything the tree cannot
- * describe is marked Unsupported so the caller falls back to the printed
- * exactText — never to a re-evaluation.
- *
- * Numeric literals carry their exact printed digits in `text` (big integers
- * included); Symbol/Function carry the identifier/function name.
- */
-enum class EngineNodeKind : uint8_t {
-    Integer,           // text = decimal digits, optional leading '-'
-    Decimal,           // text = printed double literal
-    Rational,          // children = { numerator, denominator }
-    Symbol,            // text = identifier name
-    Add,               // n-ary sum, children in printed order
-    Neg,               // unary minus, 1 child
-    Mul,               // n-ary product
-    Inv,               // reciprocal, 1 child
-    Pow,               // children = { base, exponent }
-    Sqrt,              // 1 child
-    Root,              // children = { radicand, integer degree } (x^(1/n))
-    Function,          // text = function name, children = arguments
-    Pi,                // the constant pi
-    EulerE,            // the constant e (Giac exp(1))
-    ImagUnit,          // the imaginary unit
-    PlusInfinity,
-    MinusInfinity,
-    UnsignedInfinity,
-    Equation,          // children = { lhs, rhs }
-    Assignment,        // children = { variable, value }, display equality
-    List,              // children = elements
-    Set,               // children = deterministic finite set elements
-    Matrix,            // rectangular row-major children; rows/columns metadata
-    Interval,          // children = { lower, upper }; endpoint flags
-    Piecewise,         // children = cond,expr pairs, optional final otherwise expr
-    Complex,           // children = { re, im }
-    Unevaluated,       // 1 child: a valid call that Giac left unevaluated
-    Undefined,         // explicit undefined sentinel (never reusable)
-    Unsupported        // shape outside this contract (text = printed form)
-};
-
-enum class EngineFallbackReason : uint8_t {
-    None,
-    DepthLimit,
-    NodeLimit,
-    ListLimit,
-    SetLimit,
-    MatrixDimensions,
-    MatrixNotRectangular,
-    PiecewiseBranchLimit,
-    CyclicStructure,
-    UnsupportedType,
-    UnsupportedSubtype,
-    UnsupportedFunction,
-    MalformedTypedStructure,
-    AstConversionFailed,
-    RenderedSizeLimit
-};
-
-const char* engineFallbackReasonName(EngineFallbackReason reason);
-
-struct EngineResultNode {
-    EngineNodeKind kind = EngineNodeKind::Unsupported;
-    std::string text;
-    std::vector<EngineResultNode> children;
-    EngineFallbackReason fallbackReason = EngineFallbackReason::None;
-    uint8_t rows = 0;
-    uint8_t columns = 0;
-    bool leftClosed = false;
-    bool rightClosed = false;
-};
-
 struct StructuredResultDiagnostics {
     uint32_t convertedByKind[static_cast<unsigned>(EngineNodeKind::Unsupported) + 1]{};
     uint32_t fallbackByReason[static_cast<unsigned>(EngineFallbackReason::RenderedSizeLimit) + 1]{};
@@ -163,12 +89,6 @@ struct StructuredEngineResult {
     bool hasApproximateTree = false;
     EngineResultNode approximateTree;
     EngineFallbackReason fallbackReason = EngineFallbackReason::None;
-};
-
-enum class AlgebraTransform : uint8_t {
-    Simplify,
-    Expand,
-    Factor
 };
 
 struct TaylorRequest {
@@ -222,49 +142,10 @@ struct CalculusTutorVerification {
  * lhs/rhs separate prevents an app from manufacturing solve syntax or parsing
  * rendered pixels. All Giac-owned types remain private to GiacEngine.cpp.
  */
-enum class SolveDomainPolicy : uint8_t {
-    RealOnly,
-    RealAndComplex
-};
-
-enum class SolutionSetKind : uint8_t {
-    Solutions,
-    NoSolution,
-    AllValues,
-    Unsupported,
-    Periodic
-};
-
-enum class SolveCoverage : uint8_t { Finite, PeriodicComplete, Representatives, Conditional, Unconverted };
 enum class SolveOrigin : uint8_t { GiacSolve, GiacAllTrig };
-struct StructuredPeriodicFamily : AffinePeriodicFamily {
-    EngineResultNode offsetValue, periodValue;
-};
-struct PeriodicRestriction {
-    // Presently only the authored tangent pole exclusion, expression != 0.
-    EngineResultNode expression;
-    std::string exactText;
-    uint8_t side = 0;
-};
-struct SolveBinding { std::string name, value; };
-
 struct SolveEquation {
     std::string lhs;
     std::string rhs;
-};
-
-struct StructuredSolution {
-    std::string variable;
-    EngineResultNode exactValue;
-    std::string exactText;
-    std::string approximateText;
-    bool hasApproximateReal = false;
-    double approximateReal = 0.0;
-};
-
-struct StructuredSolutionGroup {
-    // Ordered exactly as the request's solveVariables.
-    std::vector<StructuredSolution> values;
 };
 
 struct StructuredSolveResult {

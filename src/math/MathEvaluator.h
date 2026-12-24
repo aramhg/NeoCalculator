@@ -52,6 +52,7 @@
 
 #pragma once
 
+#include "AngleMode.h"
 #include "MathAST.h"
 #include "ExactVal.h"
 #include "Constants.h"
@@ -63,17 +64,6 @@
 #endif
 
 namespace vpam {
-
-// ════════════════════════════════════════════════════════════════════════════
-// AngleMode — Modo de ángulo para funciones trigonométricas
-// ════════════════════════════════════════════════════════════════════════════
-enum class AngleMode : uint8_t {
-    DEG,   ///< Grados (por defecto)
-    RAD,   ///< Radianes
-};
-
-/// Variable global de modo de ángulo (accesible desde cualquier módulo)
-extern AngleMode g_angleMode;
 
 // ════════════════════════════════════════════════════════════════════════════
 // ResultMode — Estado de visualización del resultado (3-state S⇔D)

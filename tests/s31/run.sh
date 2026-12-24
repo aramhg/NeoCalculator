@@ -28,3 +28,12 @@ g++ -std=gnu++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize
     "$root/src/math/MathAnalysis.cpp" \
     -o "$out/math_test"
 "$out/math_test"
+
+g++ -std=gnu++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$here/fakes" -I "$root/src" \
+    "$here/api_test.cpp" \
+    "$root/src/math/api/MathApi.cpp" \
+    "$root/src/math/MathAST.cpp" \
+    "$root"/src/math/font/*.cpp \
+    -pthread -o "$out/api_test"
+"$out/api_test"
