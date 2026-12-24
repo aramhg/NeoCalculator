@@ -32,9 +32,8 @@ struct NumberBounds {
 };
 
 /// Of a number without a variable; its functions are in radians. nullopt: not
-/// proved to be a real number, or too large, or not known here. The tree has passed
-/// the structural checks of consistent(); one that has not, with a missing child, a
-/// wrong text or too many levels, is nullopt too.
+/// proved to be a real number, or too large, or not known here. A tree with a node that
+/// is not wellFormed(), or with more than limits::kMaxTreeDepth levels, is nullopt too.
 std::optional<NumberBounds> realBounds(const EngineResultNode& node);
 
 }  // namespace numos::api

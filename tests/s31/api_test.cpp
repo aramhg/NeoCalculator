@@ -1275,7 +1275,7 @@ static void numberBounds() {
           "no bounds outside of the domain");
     // Trees that consistent() refuses before it asks for a sign.
     std::vector<EngineResultNode> broken;
-    for (const char* text : {"", "-", "abc", "1.5", "--1", "1 "})
+    for (const char* text : {"", "-", "abc", "1.5", "--1", "1 ", "007", "-0", "+1"})
         broken.push_back(node(K::Integer, text, {}));
     for (const auto kind : {K::Rational, K::Pow, K::Root})
         for (const size_t count : {0, 1, 3})
@@ -1288,6 +1288,38 @@ static void numberBounds() {
     broken.push_back(node(K::Mul));
     for (const auto kind : {K::Symbol, K::List, K::Decimal, K::Unsupported, K::Complex})
         broken.push_back(node(kind, "", {whole("2")}));
+    // Good nodes with something that does not belong to their kind.
+    const auto spoiled = [&](EngineResultNode good) {
+        check(bool(realBounds(good)), "bounds of a good node");
+        const auto with = [&](auto change) {
+            broken.push_back(good);
+            change(broken.back());
+        };
+        with([](EngineResultNode& n) { n.rows = 1; });
+        with([](EngineResultNode& n) { n.columns = 1; });
+        with([](EngineResultNode& n) { n.leftClosed = true; });
+        with([](EngineResultNode& n) { n.rightClosed = true; });
+        with([](EngineResultNode& n) { n.fallbackReason = EngineFallbackReason::NodeLimit; });
+        if (good.kind != K::Integer && good.kind != K::Function)
+            with([](EngineResultNode& n) { n.text = "2"; });
+        if (good.kind != K::Add && good.kind != K::Mul)
+            with([&](EngineResultNode& n) { n.children.push_back(whole("2")); });
+        // The same inside of a good sum.
+        for (size_t i = broken.size(); i-- > 0 && broken[i].kind == good.kind && good.kind != K::Add;)
+            broken[i] = node(K::Add, "", {whole("1"), broken[i]});
+    };
+    const auto two = [&](K kind, const char* text = "") { return node(kind, text, {whole("2"), whole("3")}); };
+    spoiled(whole("5"));
+    spoiled(node(K::Pi));
+    spoiled(node(K::EulerE));
+    for (const auto kind : {K::Rational, K::Pow, K::Root, K::Add, K::Mul}) spoiled(two(kind));
+    for (const auto kind : {K::Neg, K::Inv, K::Sqrt}) spoiled(node(kind, "", {whole("2")}));
+    spoiled(node(K::Function, "ln", {whole("2")}));
+    broken.push_back(node(K::Rational, "", {node(K::Pi), whole("2")}));
+    broken.push_back(node(K::Rational, "", {whole("2"), whole("0")}));
+    for (const char* degree : {"1", "0", "-2"})
+        broken.push_back(node(K::Root, "", {whole("2"), whole(degree)}));
+    broken.push_back(node(K::Root, "", {whole("2"), node(K::Pi)}));
     auto deep = whole("2");
     for (int i = 0; i < 200; ++i) deep = node(K::Neg, "", {std::move(deep)});
     broken.push_back(std::move(deep));

@@ -21,6 +21,7 @@
  */
 
 #include "MathLimits.h"
+#include "NodeShape.h"
 #include "NumberBounds.h"
 
 #include <algorithm>
@@ -171,8 +172,7 @@ Maybe function(const std::string& name, const Bounds& a) {
 }
 // 15 digits are exact in a double. The digits after them add less than one.
 Maybe integer(const std::string& text) {
-    const size_t sign = !text.empty() && text[0] == '-', digits = text.size() - sign;
-    if (!digits || text.find_first_not_of("0123456789", sign) != std::string::npos) return std::nullopt;
+    const size_t sign = text[0] == '-', digits = text.size() - sign;
     double value = 0;
     for (size_t i = 0; i < std::min<size_t>(digits, 15); ++i) value = value * 10 + (text[sign + i] - '0');
     Maybe out = Bounds{value, digits > 15 ? value + 1 : value};
@@ -182,22 +182,22 @@ Maybe integer(const std::string& text) {
 
 Maybe boundsAt(const EngineResultNode& node, int depth) {
     using K = EngineNodeKind;
-    if (depth > limits::kMaxTreeDepth) return std::nullopt;
+    if (depth > limits::kMaxTreeDepth || !wellFormed(node)) return std::nullopt;
     if (node.kind == K::Integer) return integer(node.text);
     if (node.kind == K::Pi) return pi();
     if (node.kind == K::EulerE) return expAt(1);
-    const size_t children = node.children.size();
-    const bool many = node.kind == K::Add || node.kind == K::Mul;
-    const bool two = node.kind == K::Rational || node.kind == K::Pow || node.kind == K::Root;
-    if (many ? !children : children != (two ? 2 : 1)) return std::nullopt;
+    if (node.children.empty()) return std::nullopt;   // any other leaf is not a number
     Maybe out = boundsAt(node.children[0], depth + 1);
     if (!out) return out;
     if (node.kind == K::Neg) return -out;
     if (node.kind == K::Inv) return inverse(out);
     if (node.kind == K::Sqrt) return power(out, point(0.5));
-    if (node.kind == K::Function) return function(node.text, *out);
-    if (!many && !two) return std::nullopt;
-    for (size_t i = 1; out && i < children; ++i) {
+    if (node.kind == K::Function)
+        return node.children.size() == 1 ? function(node.text, *out) : std::nullopt;
+    if (node.kind != K::Add && node.kind != K::Mul && node.kind != K::Rational &&
+        node.kind != K::Pow && node.kind != K::Root)
+        return std::nullopt;   // [2] is not the number 2
+    for (size_t i = 1; out && i < node.children.size(); ++i) {
         const Maybe next = boundsAt(node.children[i], depth + 1);
         switch (node.kind) {
             case K::Add: out = out + next; break;

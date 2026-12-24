@@ -59,6 +59,7 @@ file(GLOB FONT_SOURCES CONFIGURE_DEPENDS src/math/font/*.cpp)
 numos_s31_test(api_test
     tests/s31/api_test.cpp
     src/math/api/MathApi.cpp
+    src/math/api/NodeShape.cpp
     src/math/api/NumberBounds.cpp
     src/math/MathAST.cpp
     ${FONT_SOURCES})
@@ -204,6 +205,7 @@ add_custom_target(emulator-scripts
 add_executable(giac_contract_test
     tests/s31/giac_contract_test.cpp
     src/math/api/MathApi.cpp
+    src/math/api/NodeShape.cpp
     src/math/api/NumberBounds.cpp
     $<TARGET_OBJECTS:numos_app>)
 target_compile_options(giac_contract_test PRIVATE -O1 -g)
