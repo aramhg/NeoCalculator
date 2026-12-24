@@ -8,7 +8,7 @@
 
 Нужен Python: `pip install esptool` (версия 5.3 или новее).
 
-Первый раз (сохранённые настройки и переменные не стирает):
+Первый раз (стирает сохранённые настройки, если они были):
 
     esptool --chip esp32s31 write-flash 0x0 firmware-full.bin
 
@@ -102,7 +102,7 @@
 
 ## Как собрать
 
-Linux x86-64, нужны python3 (3.12+), ninja, git.
+Linux x86-64, нужны python3 (3.12+) и git.
 
     tools/s31/build.py fetch
     tools/s31/build.py
@@ -112,9 +112,10 @@ Linux x86-64, нужны python3 (3.12+), ninja, git.
 
 ### PlatformIO
 
-    pio run -e calc-s31 -j 6
+    pio run -e calc-s31
+    pio run -e calc-s31 -t upload
 
-Без `-j` PlatformIO запускает компилятор на каждом потоке процессора, это много памяти (до 400 МБ на процесс). Среда закреплена на платформе pioarduino 61.04.00 с тем же ядром Arduino 4.0.0. Флаги компиляции повторяют `tools/s31/build.py`, менять их нужно в обоих местах. Прошить: `pio run -e calc-s31 -t upload`, сохранённые настройки остаются.
+Среда `calc-s31` запускает тот же `tools/s31/build.py` с его инструментами (около 1,2 ГБ при первой сборке) и не трогает пакеты PlatformIO для S3. Прошивка по USB сохраняет настройки. Результат в папке сборки PlatformIO, `~/.piobuild/numOS-build/calc-s31/`.
 
 ### CLion
 

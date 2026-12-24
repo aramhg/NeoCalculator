@@ -8,15 +8,19 @@ runs it through Ninja.
 
     tools/s31/build.py fetch     # once: download the pinned toolchain
     tools/s31/build.py           # build, results in out/s31/
+    tools/s31/build.py upload    # write the built firmware over USB
+    tools/s31/build.py compiledb # compile_commands.json for an IDE
 
-Host: Linux x86-64 with python3, ninja and git.
+Host: Linux x86-64 with python3 and git.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -52,6 +56,10 @@ PACKAGES = (
     ("lvgl",
      "https://codeload.github.com/lvgl/lvgl/tar.gz/refs/tags/v9.5.0",
      "34a955cdf3a2d005507b704e87357af669a114523b6d3f77b5344fdc68717bc6"),
+    ("ninja",
+     "https://github.com/ninja-build/ninja/releases/download/v1.13.2/"
+     "ninja-linux.zip",
+     "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6"),
 )
 
 FLASH_SIZE = "16MB"
@@ -136,6 +144,8 @@ def fetch(toolchain: Path) -> None:
         if zipfile.is_zipfile(archive):
             with zipfile.ZipFile(archive) as bundle:
                 bundle.extractall(partial)
+            if name == "ninja":  # zipfile drops the executable bit
+                (partial / "ninja").chmod(0o755)
         else:
             with tarfile.open(archive) as bundle:
                 bundle.extractall(partial, filter="data")
@@ -155,6 +165,51 @@ def sources(directory: Path, suffixes: tuple[str, ...],
             recursive: bool = True) -> list[Path]:
     walk = directory.rglob("*") if recursive else directory.glob("*")
     return sorted(p for p in walk if p.suffix in suffixes and p.is_file())
+
+
+def esptool_path(toolchain: Path) -> Path:
+    return next((toolchain / "esptool").rglob("esptool"))
+
+
+def upload(toolchain: Path, build: Path, port: str | None) -> int:
+    # Separate images, not firmware-full.bin: its padding would erase the
+    # saved settings between the partition table and the application.
+    command = [esptool_path(toolchain), "--chip", "esp32s31"]
+    if port:
+        command += ["--port", port]
+    command += ["write-flash",
+                hex(BOOTLOADER_OFFSET), build / "bootloader.bin",
+                "0x8000", build / "partitions.bin",
+                hex(APP_OFFSET), build / "firmware.bin"]
+    return subprocess.run(command, check=False).returncode
+
+
+def write_compile_commands(ninja: Path, build: Path, output: Path) -> None:
+    """List the project's own files, with the SDK's @flag files expanded."""
+    listing = subprocess.run(
+        [ninja, "-C", build, "-t", "compdb", "c", "cxx"],
+        check=True, capture_output=True, text=True).stdout
+    flag_files: dict[str, list[str]] = {}
+
+    def expand(argument: str) -> list[str]:
+        if not argument.startswith("@"):
+            return [argument]
+        if argument not in flag_files:
+            flag_files[argument] = shlex.split(Path(argument[1:]).read_text())
+        return flag_files[argument]
+
+    entries = []
+    for entry in json.loads(listing):
+        if not Path(entry["file"]).is_relative_to(ROOT):
+            continue
+        arguments = [part for argument in shlex.split(entry["command"])
+                     for part in expand(argument)]
+        entries.append({"directory": entry["directory"],
+                        "file": entry["file"],
+                        "output": entry["output"],
+                        "command": shlex.join(arguments)})
+    output.write_text(json.dumps(entries, indent=1) + "\n")
+    print(f"{output}: {len(entries)} files")
 
 
 def write_build_info(build: Path) -> None:
@@ -186,7 +241,7 @@ def write_ninja(toolchain: Path, build: Path) -> None:
     sdk = only_child(toolchain / "s31")
     lvgl = only_child(toolchain / "lvgl")
     prefix = only_child(toolchain / "rv") / "bin" / "riscv32-esp-elf-"
-    esptool = next((toolchain / "esptool").rglob("esptool"))
+    esptool = esptool_path(toolchain)
 
     sdk_flags = (
         f"@{sdk}/flags/defines -I{ROOT}/src -iprefix {sdk}/include/ "
@@ -306,11 +361,13 @@ def check_size(firmware: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="build",
-                        choices=("build", "fetch"))
+                        choices=("build", "fetch", "compiledb", "upload"))
     parser.add_argument("--toolchain", type=Path, default=DEFAULT_TOOLCHAIN)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "out" / "s31")
-    parser.add_argument("--ninja", default="ninja",
-                        help="Ninja executable, when it is not on PATH")
+    parser.add_argument("--output", type=Path,
+                        default=ROOT / "compile_commands.json",
+                        help="file that compiledb writes")
+    parser.add_argument("--port", help="serial port for upload")
     parser.add_argument("ninja_args", nargs="*",
                         help="passed to ninja (after --)")
     args = parser.parse_args()
@@ -320,10 +377,16 @@ def main() -> int:
         fetch(toolchain)
         return 0
     build = args.build_dir.resolve()
+    if args.command == "upload":
+        return upload(toolchain, build, args.port)
     build.mkdir(parents=True, exist_ok=True)
     write_build_info(build)
     write_ninja(toolchain, build)
-    status = subprocess.run([args.ninja, "-C", str(build), *args.ninja_args],
+    ninja = Path(shutil.which("ninja") or toolchain / "ninja" / "ninja")
+    if args.command == "compiledb":
+        write_compile_commands(ninja, build, args.output)
+        return 0
+    status = subprocess.run([ninja, "-C", str(build), *args.ninja_args],
                             check=False).returncode
     if status != 0:
         return status

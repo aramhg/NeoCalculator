@@ -82,23 +82,13 @@ endif()
 set(CALC_S31_TOOLCHAIN "${S31_TOOLCHAIN_DEFAULT}" CACHE PATH
     "Directory of the ESP32-S31 toolchain")
 
-# CLion ships its own Ninja and does not put it on PATH.
-find_program(NINJA_PROGRAM ninja)
-if(NOT NINJA_PROGRAM AND CMAKE_GENERATOR MATCHES "Ninja")
-    set(NINJA_PROGRAM "${CMAKE_MAKE_PROGRAM}")
-endif()
-if(NINJA_PROGRAM)
-    set(S31_BUILD "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/s31/build.py"
-        --toolchain "${CALC_S31_TOOLCHAIN}")
-    add_custom_target(firmware-s31
-        COMMAND ${S31_BUILD} fetch
-        COMMAND ${S31_BUILD} --ninja "${NINJA_PROGRAM}" build
-                -- -j "${NUMOS_JOBS}"
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-        USES_TERMINAL VERBATIM)
-else()
-    message(WARNING "Ninja not found, so there is no firmware-s31 target.")
-endif()
+set(S31_BUILD "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/s31/build.py"
+    --toolchain "${CALC_S31_TOOLCHAIN}")
+add_custom_target(firmware-s31
+    COMMAND ${S31_BUILD} fetch
+    COMMAND ${S31_BUILD} build -- -j "${NUMOS_JOBS}"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    USES_TERMINAL VERBATIM)
 
 # --- Desktop emulator ------------------------------------------------------
 find_package(SDL2 QUIET)
