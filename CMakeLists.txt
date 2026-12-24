@@ -180,6 +180,25 @@ target_link_options(numos-emulator PRIVATE -Wl,--gc-sections)
 target_link_libraries(numos-emulator PRIVATE
     numos_lvgl numos_giac SDL2::SDL2 Threads::Threads)
 
+# The same with NeoLanguage, as emulator_pc_neo_smoke in platformio.ini.
+file(GLOB NEO_SOURCES CONFIGURE_DEPENDS src/apps/Neo*.cpp)
+add_executable(numos-emulator-neo EXCLUDE_FROM_ALL
+    ${EMULATOR_MAIN_SOURCES} ${NEO_SOURCES} $<TARGET_OBJECTS:numos_app>)
+add_dependencies(numos-emulator-neo numos_build_info)
+target_compile_definitions(numos-emulator-neo PRIVATE NUMOS_NEO_APP_SMOKE=1)
+target_include_directories(numos-emulator-neo PRIVATE
+    "${PROJECT_BINARY_DIR}/generated")
+target_link_options(numos-emulator-neo PRIVATE -Wl,--gc-sections)
+target_link_libraries(numos-emulator-neo PRIVATE
+    numos_lvgl numos_giac SDL2::SDL2 Threads::Threads)
+
+# All scripts of tests/emulator, under a minute.
+add_custom_target(emulator-scripts
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/emulator/run_scripts.py"
+            "$<TARGET_FILE:numos-emulator>" --neo "$<TARGET_FILE:numos-emulator-neo>"
+    DEPENDS numos-emulator numos-emulator-neo
+    USES_TERMINAL VERBATIM)
+
 # --- Tests of the Giac engine ----------------------------------------------
 add_executable(giac_contract_test
     tests/s31/giac_contract_test.cpp

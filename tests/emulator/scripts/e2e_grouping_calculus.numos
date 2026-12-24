@@ -19,5 +19,5 @@ key right
 key enter
 wait 5
 assert_calculus_status ok
-assert_calculus_result_exact sqrt(pi)/(sqrt(2)/2*(1-i))/2*erf(sqrt(2)/2*(1-i)*x)/(2*i)+i*sqrt(pi)/(sqrt(2)/2*(1+i))/2*erf(sqrt(2)/2*(1+i)*x)/2
+assert_calculus_result_exact -sqrt(pi)/(sqrt(2)/2*(1-i))/2*erf(-sqrt(2)/2*(1-i)*x)/(2*i)-i*sqrt(pi)/(sqrt(2)/2*(1+i))/2*erf(-sqrt(2)/2*(1+i)*x)/2
 dump_calculus G|int_sinx2_rad

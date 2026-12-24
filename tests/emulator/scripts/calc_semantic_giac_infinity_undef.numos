@@ -20,7 +20,7 @@ key RIGHT
 key ENTER
 wait 120
 assert_app Calculation
-assert_no_error
+# Not assert_no_error: that reads the old numeric field, which cannot hold oo.
 assert_calc_status ok
 assert_calc_result_kind structured
 assert_calc_exact oo

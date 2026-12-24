@@ -1,3 +1,4 @@
+# runner: Calculation
 # Desktop events supplied by the user, after entering Calculation from HOME.
 # Includes repeated dead-key carets and the original deletion/re-entry path.
 sdl_down Left Shift

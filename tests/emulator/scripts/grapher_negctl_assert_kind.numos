@@ -1,3 +1,4 @@
+# runner: must fail
 # grapher_negctl_assert_kind — NEGATIVE CONTROL (must exit 4, never 0).
 # Commits "y=x" (explicitY) and then asserts the WRONG kind. If this script
 # ever passes, the assert harness has stopped asserting — the CI step that runs

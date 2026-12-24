@@ -29,9 +29,9 @@ key RIGHT
 key ENTER
 wait 120
 
-# GIAC-B01 semantics: 1/0 is Giac infinity — OK status, text fallback "oo".
+# GIAC-B01 semantics: 1/0 is Giac infinity — OK status, structured "oo".
+# Not assert_no_error: that reads the old numeric field, which cannot hold it.
 assert_app Calculation
-assert_no_error
 assert_calc_engine giac
 assert_calc_status ok
 assert_calc_result_kind structured

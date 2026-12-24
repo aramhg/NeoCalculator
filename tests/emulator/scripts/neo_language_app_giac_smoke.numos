@@ -1,3 +1,4 @@
+# runner: neo
 # GIAC-N01: opt-in NeoLanguageApp lifecycle/console/backend smoke.
 # Run with emulator_pc_neo_smoke; the normal emulator whitelist stays closed.
 wait 450
