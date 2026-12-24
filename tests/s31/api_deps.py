@@ -4,7 +4,8 @@
 
 1. src/math/api reaches no engine, no tutor, no display and no board header,
    directly or through another header.
-2. Only the files in api_exceptions.txt include an engine from the application
+2. math/tutor/Derivation.h, which the API names, reaches no display either.
+3. Only the files in api_exceptions.txt include an engine from the application
    side. A new one is an error, and so is a line that is no longer needed, so
    the list only gets shorter.
 """
@@ -30,11 +31,9 @@ def includes(src, file):
         yield name, found.relative_to(src).as_posix() if found and found.is_relative_to(src) else None
 
 
-def api_errors(src):
-    queue = [(f.relative_to(src).as_posix(), "") for f in sorted((src / "math/api").iterdir())
-             if f.suffix in SOURCES]
-    if not queue:
-        return ["src/math/api is empty"]
+def chain_errors(src, start, allowed=()):
+    """Every forbidden header that the files of start reach."""
+    queue = [(path, "") for path in start]
     seen, errors = set(), []
     while queue:
         path, chain = queue.pop()
@@ -44,10 +43,10 @@ def api_errors(src):
         chain = f"{chain} -> {path}" if chain else path
         for name, found in includes(src, src / path):
             if found is None:
-                if FORBIDDEN_SYSTEM.match(name):
-                    errors.append(f"{chain} -> <{name}>: not allowed in the math API")
-            elif found.startswith(FORBIDDEN_DIRS):
-                errors.append(f"{chain} -> {found}: not allowed in the math API")
+                if FORBIDDEN_SYSTEM.match(name) and name not in allowed:
+                    errors.append(f"{chain} -> <{name}>: not allowed here")
+            elif found.startswith(FORBIDDEN_DIRS) and not found.startswith(tuple(allowed)):
+                errors.append(f"{chain} -> {found}: not allowed here")
             else:
                 queue.append((found, chain))
     return errors
@@ -70,7 +69,13 @@ def main():
     lines = (here / "api_exceptions.txt").read_text(encoding="utf-8").splitlines()
     allowed = {tuple(line.split()) for line in lines if line and not line.startswith("#")}
     uses = application_uses(src)
-    errors = api_errors(src)
+    api = [f.relative_to(src).as_posix() for f in sorted((src / "math/api").iterdir())
+           if f.suffix in SOURCES]
+    errors = [] if api else ["src/math/api is empty"]
+    errors += chain_errors(src, api)
+    # MathSteps is this type. It stays a container of steps, without a screen.
+    errors += chain_errors(src, ["math/tutor/Derivation.h"],
+                           ("math/tutor/", "esp_heap_caps.h"))
     errors += [f"{a} includes {b}: use math/api/MathApi.h" for a, b in sorted(uses - allowed)]
     errors += [f"{a} no longer includes {b}: remove it from api_exceptions.txt"
                for a, b in sorted(allowed - uses)]

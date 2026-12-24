@@ -56,6 +56,28 @@ enum class MathStatus : uint8_t {
     InternalError
 };
 
+/// Why, for a program: an application never reads MathDiagnostics::text to
+/// decide something. New codes go to the end.
+enum class MathErrorCode : uint8_t {
+    None,
+    ParseError,             // InvalidInput: the expression is not complete
+    InvalidRequest,         // InvalidInput: the request breaks a rule below
+    UnsupportedOperation,   // Unsupported
+    DivisionByZero,         // DomainError
+    InvalidDomain,          // DomainError
+    QuantityMismatch,       // DomainError: see MathDiagnostics::quantity
+    ConvergenceFailure,     // EvaluationFailed
+    EngineFailure,          // EvaluationFailed: the engine gave only a text
+    InputTooLarge,          // ResourceLimit, and the codes up to Timeout
+    ResultTooLarge,
+    OutOfMemory,
+    Timeout,
+    InternalFailure         // InternalError
+};
+/// The one status each code belongs to; None is Success. Only Cancelled has no
+/// code of its own and goes with None.
+MathStatus statusOf(MathErrorCode code) noexcept;
+
 // ── Limits ──────────────────────────────────────────────────────────────
 
 /// Every limit is finite and zero is invalid: a test that needs more room
@@ -67,35 +89,59 @@ struct EvaluationLimits {
     uint16_t inputDepth = limits::kMaxTreeDepth;     // rows do not count
     uint16_t resultNodes = limits::kMaxResultNodes;  // of one result tree
     uint16_t resultDepth = limits::kMaxResultDepth;
+    uint32_t samplePoints = 320 * 240;               // of a curve or a whole grid
     uint32_t timeMs = 10000;
     uint32_t memoryBytes = 8u << 20;
 };
 
 // ── Expression and value ────────────────────────────────────────────────
 
-/// A deep copy that nobody changes. Never draw it: MathCanvas writes into the
-/// nodes it draws, even through a const pointer.
-using MathExpression = std::shared_ptr<const vpam::MathNode>;
+struct Frozen;
 
-/// The expression is set only when the status is Success.
+/// A deep copy that nobody can change: only freeze() makes one, so no other
+/// pointer to its nodes exists. Copies of a MathExpression share the nodes.
+/// Never draw it: MathCanvas writes into the nodes it draws, even through a
+/// const pointer.
+class MathExpression {
+public:
+    MathExpression() = default;
+    explicit operator bool() const noexcept { return bool(node_); }
+    const vpam::MathNode* get() const noexcept { return node_.get(); }
+    const vpam::MathNode& operator*() const noexcept { return *node_; }
+    const vpam::MathNode* operator->() const noexcept { return node_.get(); }
+
+private:
+    friend Frozen freeze(const vpam::MathNode&, const EvaluationLimits&) noexcept;
+    std::shared_ptr<const vpam::MathNode> node_;
+};
+
+/// The expression is set only when there is no error.
 struct Frozen {
     MathExpression expression;
-    MathStatus status = MathStatus::InternalError;
+    MathErrorCode error = MathErrorCode::InternalFailure;
 };
-/// ResourceLimit: too deep, too large or no memory. Never a partial copy.
+/// InputTooLarge, OutOfMemory or InternalFailure. Never a partial copy.
 Frozen freeze(const vpam::MathNode& authored, const EvaluationLimits& limits = {}) noexcept;
 
+/// The quantity belongs to the whole value, never to one node of the tree. Null
+/// means that no node has a unit. A matrix or a list whose elements have
+/// different units cannot be written here: it is UnsupportedOperation, not a
+/// value without units.
 struct MathValue {
     EngineResultNode tree;
-    quantity::Owned quantity;   // unit and uncertainty, null for a plain value
+    quantity::Owned quantity;   // unit and uncertainty
 };
 
 // ── Context ─────────────────────────────────────────────────────────────
 
+/// What to do with the approximate value. The exact one is looked for and
+/// returned in every mode.
 enum class AnswerMode : uint8_t {
-    Auto,          // exact, with an approximation when it adds something
-    Exact,         // no approximation is made
-    Approximate    // an approximation too, made from the exact answer
+    Auto,          // made when it adds something to the exact value
+    Exact,         // not made; without an exact value the request fails
+    Approximate    // always made: from the exact value when there is one,
+                   // otherwise by a numeric method. Absent only when the answer
+                   // is not a number, such as x + 1
 };
 
 struct VariableValue {
@@ -110,14 +156,14 @@ struct VariableSnapshot {
     std::vector<VariableValue> values;
 };
 
-/// The settings at the moment of the request. The service moves the request in,
-/// so a later change of a setting or a variable cannot reach it.
+/// The settings at the moment of the request. Everything here is a value of the
+/// request, the variables too, so a change after submit() cannot reach it.
 struct EvaluationContext {
     vpam::AngleMode angle = vpam::AngleMode::DEG;
     SolveDomainPolicy domain = SolveDomainPolicy::RealOnly;
     AnswerMode mode = AnswerMode::Auto;
     uint8_t digits = 12;        // 1-15, of an approximate answer, not of its display
-    std::shared_ptr<const VariableSnapshot> variables;   // null: none is set
+    VariableSnapshot variables;
     EvaluationLimits limits;
 };
 
@@ -172,33 +218,46 @@ struct EvaluationRequest {
     Operation operation;
 };
 
-/// Success, or InvalidInput for a request that breaks a rule above. The worker
-/// asks before it calls an engine.
-MathStatus validate(const EvaluationRequest& request) noexcept;
+/// None, InvalidRequest for a broken rule above, or InputTooLarge for an
+/// expression or a number of points over the limits. The worker asks before it
+/// calls an engine or makes room for the result.
+MathErrorCode validate(const EvaluationRequest& request) noexcept;
 
 // ── Result ──────────────────────────────────────────────────────────────
 
-/// How much of the answer is here? Meaningful after Success.
+/// How much of the answer is here? Meaningful after Success. TextOnly never
+/// means Partial: when a set is known only as a text, nobody knows whether it is
+/// whole, and an application must not say that it is.
 enum class Completeness : uint8_t {
     Complete,           // everything, without conditions
     Unevaluated,        // a valid expression the engine left as it was
     Conditional,        // everything, but under RootSet::restrictions
     Partial,            // some roots or points are missing
-    TextOnly            // some answer has no tree; show its exact text
+    TextOnly            // Values: some value is only a text. RootSet: the whole
+                        // set is only RootSet::exactText
 };
 
 struct MathDiagnostics {
     std::string text;            // after Success a warning, otherwise the reason
-    EngineFallbackReason treeFallback = EngineFallbackReason::None;   // of TextOnly
+    MathErrorCode code = MathErrorCode::InternalFailure;   // None after Success
+    // The reason of the first value without a tree, in the order of the payload
+    // and exact before approximate. None when every value has its tree.
+    EngineFallbackReason treeFallback = EngineFallbackReason::None;
     quantity::Error quantity = quantity::Error::None;
     bool alternativeMethod = false;   // the usual method failed, another answered
     uint32_t elapsedMs = 0;
 };
 
-/// exact is set whenever the engine found it, in every AnswerMode.
-/// approximate may be absent. It is the same value rounded to the digits of the
-/// request, and it never takes the place of a missing exact value.
-/// The texts are printed from the values. Only TextOnly has a text alone.
+/// Two forms of one value. exact is there whenever the engine found it, in every
+/// AnswerMode. approximate may be absent. It is the same value rounded to the
+/// digits of the request and never takes the place of a missing exact one.
+///
+/// A form that was found has a text, always. Its tree is absent when
+/// EngineResultNode cannot describe it, and then the application shows the text:
+///   text and tree   the usual value
+///   text, no tree   Completeness::TextOnly and MathDiagnostics::treeFallback
+///   neither         this form was not found or not asked for
+/// A tree that is present is whole, without an Unsupported node.
 struct Answer {
     std::optional<MathValue> exact, approximate;
     std::string exactText, approximateText;
@@ -213,8 +272,13 @@ struct Values {
 using MathSteps = tutor::Derivation;
 
 /// Each member answers one question, and Completeness says whether the set is
-/// whole. After Success the kind is Unsupported only for TextOnly. A search that
-/// found nothing and proved nothing is Solutions, no groups, Partial.
+/// whole. A search that found nothing and proved nothing is Solutions, no
+/// groups, Partial.
+///
+/// TextOnly: the kind is Unsupported, the lists are empty, exactText is the set.
+/// One root, family or condition without a tree is not TextOnly, so it can be
+/// in a Partial set: its tree is an Unsupported node, its own text is shown and
+/// treeFallback has the reason.
 struct RootSet {
     SolutionSetKind kind = SolutionSetKind::Unsupported;   // what kind of set
     std::vector<StructuredSolutionGroup> groups;       // Solutions: the roots
@@ -226,7 +290,8 @@ struct RootSet {
 };
 
 /// A curve. NaN in y means one thing: the function has no value there. A point
-/// that was not calculated is left out and the result is Partial.
+/// that was not calculated is left out and the result is Partial. Never more
+/// than EvaluationLimits::samplePoints, also with a tolerance.
 struct Samples {
     std::vector<double> x, y;      // the same size; x grows
     std::vector<uint32_t> breaks;  // i: no line from point i - 1 to point i;
@@ -254,9 +319,11 @@ struct MathResult {
     MathDiagnostics diagnostics;
 };
 
-/// Do status, completeness and payload agree by the rules above? The worker
-/// publishes InternalError in place of a result that fails.
-bool consistent(const MathResult& result) noexcept;
+/// Does the result follow the rules above and answer this request? The worker
+/// publishes InternalError in place of a result that does not. Not checked: that
+/// exact and approximate are the same value, and that a missing exact value was
+/// really not found. Those are the engine's duty.
+bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept;
 
 // ── Service ─────────────────────────────────────────────────────────────
 
@@ -264,7 +331,13 @@ bool consistent(const MathResult& result) noexcept;
 ///
 /// The service, not the application, guarantees:
 /// - an accepted request gives exactly one result while its client is open;
-/// - a ClientId or RequestId is never used again until the calculator restarts.
+/// - a ClientId or RequestId is never used again until the calculator restarts;
+/// - every call, and the moment the worker publishes a result, happens at one
+///   point in time, in one order for all of them. Either poll() takes the result
+///   and a later cancel() does nothing, or cancel() comes first and poll() gives
+///   Cancelled. The same holds for a result that is published during cancel() or
+///   close(). One lock over requests, clients and results is enough; it is never
+///   held during a calculation.
 class IMathService {
 public:
     virtual ~IMathService() = default;

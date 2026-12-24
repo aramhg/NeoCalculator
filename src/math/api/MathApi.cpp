@@ -24,6 +24,7 @@
 #include <cmath>
 #include <new>
 #include <type_traits>
+#include <utility>
 
 namespace numos::api {
 namespace {
@@ -36,10 +37,16 @@ static_assert(std::is_nothrow_move_constructible_v<MathResult>);
 static_assert(std::is_nothrow_move_assignable_v<MathResult>);
 static_assert(std::is_copy_constructible_v<MathResult>);
 
-// The worker can neither edit the expression nor the variables.
-static_assert(std::is_const_v<MathExpression::element_type>);
-static_assert(std::is_const_v<
-    decltype(EvaluationContext::variables)::element_type>);
+// Nobody can edit the expression or the variables of a request.
+static_assert(std::is_same_v<decltype(*std::declval<MathExpression&>()), const vpam::MathNode&>);
+static_assert(!std::is_constructible_v<MathExpression, std::shared_ptr<const vpam::MathNode>>);
+static_assert(std::is_same_v<decltype(EvaluationContext::variables), VariableSnapshot>);
+static_assert(std::is_const_v<quantity::Owned::element_type>);
+
+// A tree of results owns its children by value: a move is cheap, a copy is deep.
+static_assert(std::is_nothrow_move_constructible_v<EngineResultNode>);
+static_assert(std::is_nothrow_move_constructible_v<StructuredSolutionGroup>);
+static_assert(std::is_nothrow_move_constructible_v<StructuredPeriodicFamily>);
 
 // Applications see only the service.
 static_assert(std::is_abstract_v<IMathService>);
@@ -72,7 +79,7 @@ struct TreeSize {
 
 bool filled(const EvaluationLimits& l) {
     return l.inputBytes && l.inputNodes && l.inputDepth && l.resultNodes &&
-           l.resultDepth && l.timeMs && l.memoryBytes;
+           l.resultDepth && l.samplePoints && l.timeMs && l.memoryBytes;
 }
 
 bool filled(const SampleRange& range) {
@@ -92,13 +99,13 @@ struct Valid {
         return true;
     }
     bool operator()(const DerivativeOp& op) const {
-        return op.expression && !op.variable.empty();
+        return bool(op.expression) && !op.variable.empty();
     }
     bool operator()(const IntegralOp& op) const {
-        return op.expression && !op.variable.empty() && !op.lower == !op.upper;
+        return bool(op.expression) && !op.variable.empty() && bool(op.lower) == bool(op.upper);
     }
     bool operator()(const SampleOp& op) const {
-        return op.expression && !op.variable.empty() && filled(op.range) &&
+        return bool(op.expression) && !op.variable.empty() && filled(op.range) &&
                std::isfinite(op.tolerance) && op.tolerance >= 0.0 &&
                (op.secondVariable.empty() ||
                 (op.secondVariable != op.variable && filled(op.secondRange)));
@@ -117,48 +124,129 @@ bool valid(const VariableSnapshot& snapshot) {
     return true;
 }
 
+// Every expression of the operation, and the points it asks for.
+struct Fits {
+    const EvaluationLimits& limits;
+
+    bool one(const MathExpression& e) const { return !e || TreeSize{limits}.fits(*e); }
+    bool operator()(const EvaluateOp& op) const { return one(op.expression); }
+    bool operator()(const TransformOp& op) const { return one(op.expression); }
+    bool operator()(const SolveOp& op) const {
+        return std::all_of(op.equations.begin(), op.equations.end(), [this](const auto& e) {
+            return one(e.first) && one(e.second);
+        });
+    }
+    bool operator()(const DerivativeOp& op) const { return one(op.expression) && one(op.at); }
+    bool operator()(const IntegralOp& op) const {
+        return one(op.expression) && one(op.lower) && one(op.upper);
+    }
+    bool operator()(const SampleOp& op) const {
+        const uint64_t rows = op.secondVariable.empty() ? 1 : op.secondRange.points;
+        return one(op.expression) && rows * op.range.points <= limits.samplePoints;
+    }
+};
+
 // A value or NaN; an infinity is not a point.
 bool points(const std::vector<double>& values) {
     return std::none_of(values.begin(), values.end(), [](double v) { return std::isinf(v); });
 }
 
+// The rules of a successful payload, for the operation that was asked.
 struct Agrees {
-    Completeness completeness;
+    const EvaluationRequest& request;
+    const MathResult& result;
+    bool textInstead = false;   // some value has a text and no tree
 
-    bool operator()(std::monostate) const { return false; }
-    bool operator()(const Values& values) const {
-        if (values.items.empty() || completeness == Completeness::Conditional ||
-            completeness == Completeness::Partial)
+    // Counts depth from 0 at the root, as the conversion from an engine does.
+    bool whole(const EngineResultNode& node, uint32_t& nodes, unsigned depth = 0) const {
+        const auto& limits = request.context.limits;
+        if (node.kind == EngineNodeKind::Unsupported || ++nodes > limits.resultNodes ||
+            depth > limits.resultDepth)
             return false;
-        bool textOnly = false;
-        for (const auto& item : values.items) {
-            if (item.exact || item.approximate) continue;
-            if (item.exactText.empty()) return false;
-            textOnly = true;
-        }
-        return textOnly == (completeness == Completeness::TextOnly);
+        return std::all_of(node.children.begin(), node.children.end(),
+                           [&](const EngineResultNode& child) {
+                               return whole(child, nodes, depth + 1);
+                           });
     }
-    bool operator()(const RootSet& set) const {
+    bool whole(const EngineResultNode& node) const {
+        uint32_t nodes = 0;
+        return whole(node, nodes);
+    }
+    // One form of an answer: found with a tree, found as a text, or not found.
+    bool form(const std::optional<MathValue>& value, const std::string& text) {
+        if (value) return !text.empty() && whole(value->tree);
+        if (!text.empty()) textInstead = true;
+        return true;
+    }
+    // A member of a set: a whole tree, or an Unsupported node and a text.
+    bool member(const EngineResultNode& tree, const std::string& text) {
+        if (text.empty()) return false;
+        if (tree.kind != EngineNodeKind::Unsupported) return whole(tree);
+        return textInstead = true;
+    }
+    bool is(Completeness completeness) const { return result.completeness == completeness; }
+    bool exactOnly() const { return request.context.mode == AnswerMode::Exact; }
+
+    bool operator()(std::monostate) { return false; }
+    bool operator()(const Values& values) {
+        if (std::holds_alternative<SolveOp>(request.operation) ||
+            std::holds_alternative<SampleOp>(request.operation))
+            return false;
+        const size_t most = std::holds_alternative<EvaluateOp>(request.operation) ? 2 : 1;
+        if (values.items.empty() || values.items.size() > most ||
+            is(Completeness::Conditional) || is(Completeness::Partial))
+            return false;
+        for (const auto& item : values.items) {
+            if (!form(item.exact, item.exactText) ||
+                !form(item.approximate, item.approximateText))
+                return false;
+            if (item.exactText.empty() && (exactOnly() || item.approximateText.empty()))
+                return false;
+            if (exactOnly() && !item.approximateText.empty()) return false;
+        }
+        return textInstead == is(Completeness::TextOnly);
+    }
+    bool operator()(const RootSet& set) {
+        const auto* op = std::get_if<SolveOp>(&request.operation);
+        if (!op || (set.steps && !op->withSteps) || is(Completeness::Unevaluated)) return false;
         const bool groups = !set.groups.empty(), families = !set.families.empty();
-        if (completeness == Completeness::Unevaluated) return false;
-        if (completeness == Completeness::TextOnly) return !set.exactText.empty();
-        if (completeness == Completeness::Complete && !set.restrictions.empty()) return false;
-        if (completeness == Completeness::Conditional && set.restrictions.empty()) return false;
+        if (is(Completeness::TextOnly))
+            return textInstead = set.kind == SolutionSetKind::Unsupported && !groups &&
+                                 !families && set.restrictions.empty() && !set.exactText.empty();
+        if (is(Completeness::Complete) && !set.restrictions.empty()) return false;
+        if (is(Completeness::Conditional) && set.restrictions.empty()) return false;
+        for (const auto& group : set.groups) {
+            if (group.values.size() != op->unknowns.size()) return false;
+            for (const auto& root : group.values)
+                if (!member(root.exactValue, root.exactText) ||
+                    (exactOnly() && root.hasApproximateReal))
+                    return false;
+        }
+        for (const auto& family : set.families)
+            if (!member(family.offsetValue, family.offset) ||
+                !member(family.periodValue, family.period))
+                return false;
+        for (const auto& condition : set.restrictions)
+            if (!member(condition.expression, condition.exactText)) return false;
         switch (set.kind) {
             case SolutionSetKind::Solutions:
-                return !families && (groups || completeness == Completeness::Partial);
+                return !families && (groups || is(Completeness::Partial));
             case SolutionSetKind::Periodic: return families && !groups;
             case SolutionSetKind::NoSolution:
             case SolutionSetKind::AllValues:
-                return !groups && !families && completeness != Completeness::Partial;
+                return !groups && !families && !is(Completeness::Partial);
             case SolutionSetKind::Unsupported: break;
         }
         return false;
     }
-    bool operator()(const Samples& samples) const {
+    bool operator()(const Samples& samples) {
+        const auto* op = std::get_if<SampleOp>(&request.operation);
         const auto& x = samples.x;
-        if (!sampled() || x.size() != samples.y.size() || !points(samples.y)) return false;
-        if (x.empty() && completeness == Completeness::Complete) return false;
+        if (!op || !op->secondVariable.empty() ||
+            !(is(Completeness::Complete) || is(Completeness::Partial)) ||
+            x.size() != samples.y.size() || x.size() > request.context.limits.samplePoints ||
+            !points(samples.y) || (x.empty() && is(Completeness::Complete)))
+            return false;
         for (size_t i = 0; i < x.size(); ++i)
             if (!std::isfinite(x[i]) || (i && x[i] <= x[i - 1])) return false;
         uint32_t previous = 0;
@@ -168,54 +256,85 @@ struct Agrees {
         }
         return true;
     }
-    bool operator()(const SampleGrid& grid) const {
+    bool operator()(const SampleGrid& grid) {
         // Every place of a grid has a meaning, so a grid is never Partial.
-        return completeness == Completeness::Complete && grid.rows >= 2 && grid.columns >= 2 &&
-               grid.values.size() == size_t(grid.rows) * grid.columns &&
-               std::isfinite(grid.xFrom) && std::isfinite(grid.xTo) && grid.xFrom < grid.xTo &&
-               std::isfinite(grid.yFrom) && std::isfinite(grid.yTo) && grid.yFrom < grid.yTo &&
-               points(grid.values);
-    }
-
-private:
-    bool sampled() const {
-        return completeness == Completeness::Complete || completeness == Completeness::Partial;
+        const auto* op = std::get_if<SampleOp>(&request.operation);
+        return op && !op->secondVariable.empty() && is(Completeness::Complete) &&
+               grid.columns == op->range.points && grid.rows == op->secondRange.points &&
+               grid.xFrom == op->range.from && grid.xTo == op->range.to &&
+               grid.yFrom == op->secondRange.from && grid.yTo == op->secondRange.to &&
+               grid.values.size() == size_t(grid.rows) * grid.columns && points(grid.values);
     }
 };
 
 } // namespace
 
+MathStatus statusOf(MathErrorCode code) noexcept {
+    switch (code) {
+        case MathErrorCode::None: return MathStatus::Success;
+        case MathErrorCode::ParseError:
+        case MathErrorCode::InvalidRequest: return MathStatus::InvalidInput;
+        case MathErrorCode::UnsupportedOperation: return MathStatus::Unsupported;
+        case MathErrorCode::DivisionByZero:
+        case MathErrorCode::InvalidDomain:
+        case MathErrorCode::QuantityMismatch: return MathStatus::DomainError;
+        case MathErrorCode::ConvergenceFailure:
+        case MathErrorCode::EngineFailure: return MathStatus::EvaluationFailed;
+        case MathErrorCode::InputTooLarge:
+        case MathErrorCode::ResultTooLarge:
+        case MathErrorCode::OutOfMemory:
+        case MathErrorCode::Timeout: return MathStatus::ResourceLimit;
+        case MathErrorCode::InternalFailure: break;
+    }
+    return MathStatus::InternalError;
+}
+
 Frozen freeze(const vpam::MathNode& authored, const EvaluationLimits& limits) noexcept {
     // cloneNode() recurses without a limit and throws when memory ends. It
     // would skip a node it cannot make, so the copy is counted as well.
+    Frozen out;
     TreeSize source{limits};
-    if (!source.fits(authored)) return {nullptr, MathStatus::ResourceLimit};
-    try {
-        MathExpression copy(vpam::cloneNode(&authored));
-        TreeSize copied{limits};
-        if (!copy || !copied.fits(*copy) || copied.nodes != source.nodes ||
-            copied.operators != source.operators)
-            return {nullptr, MathStatus::InternalError};
-        return {std::move(copy), MathStatus::Success};
-    } catch (const std::bad_alloc&) {
-        return {nullptr, MathStatus::ResourceLimit};
-    } catch (...) {
-        return {nullptr, MathStatus::InternalError};
+    if (!source.fits(authored)) {
+        out.error = MathErrorCode::InputTooLarge;
+        return out;
     }
+    try {
+        MathExpression copy;
+        copy.node_ = vpam::cloneNode(&authored);
+        TreeSize copied{limits};
+        if (copy && copied.fits(*copy) && copied.nodes == source.nodes &&
+            copied.operators == source.operators) {
+            out.expression = std::move(copy);
+            out.error = MathErrorCode::None;
+        }
+    } catch (const std::bad_alloc&) {
+        out.error = MathErrorCode::OutOfMemory;
+    } catch (...) {
+    }
+    return out;
 }
 
-MathStatus validate(const EvaluationRequest& request) noexcept {
+MathErrorCode validate(const EvaluationRequest& request) noexcept {
     const auto& context = request.context;
-    const bool ok = filled(context.limits) && context.digits >= 1 && context.digits <= 15 &&
-                    (!context.variables || valid(*context.variables)) &&
-                    std::visit(Valid{}, request.operation);
-    return ok ? MathStatus::Success : MathStatus::InvalidInput;
+    if (!filled(context.limits) || context.digits < 1 || context.digits > 15 ||
+        !valid(context.variables) || !std::visit(Valid{}, request.operation))
+        return MathErrorCode::InvalidRequest;
+    return std::visit(Fits{context.limits}, request.operation) ? MathErrorCode::None
+                                                               : MathErrorCode::InputTooLarge;
 }
 
-bool consistent(const MathResult& result) noexcept {
+bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept {
+    const auto& diagnostics = result.diagnostics;
+    if (result.status != (result.status == MathStatus::Cancelled &&
+                                  diagnostics.code == MathErrorCode::None
+                              ? MathStatus::Cancelled
+                              : statusOf(diagnostics.code)))
+        return false;
     if (result.status != MathStatus::Success)
         return std::holds_alternative<std::monostate>(result.payload);
-    return std::visit(Agrees{result.completeness}, result.payload);
+    Agrees agrees{request, result};
+    return std::visit(agrees, result.payload) &&
+           agrees.textInstead == (diagnostics.treeFallback != EngineFallbackReason::None);
 }
 
 } // namespace numos::api

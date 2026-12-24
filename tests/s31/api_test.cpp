@@ -5,9 +5,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <condition_variable>
 #include <deque>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <new>
 #include <string>
 #include <thread>
@@ -133,7 +135,7 @@ static void freezeTests() {
         const std::string dump = vpam::dumpTree(node.get());
         auto drawn = vpam::cloneNode(frozen.expression.get());
         if (drawn) vpam::calculateLayoutChecked(*drawn, vpam::defaultFontMetrics());
-        if (frozen.status != MathStatus::Success || vpam::dumpTree(drawn.get()) != dump) {
+        if (frozen.error != MathErrorCode::None || vpam::dumpTree(drawn.get()) != dump) {
             equal = false;
             std::printf("  differs: %s\n", dump.c_str());
         }
@@ -142,101 +144,217 @@ static void freezeTests() {
             allocationsLeft = limit;
             const auto short_ = freeze(*node);
             allocationsLeft = -1;
-            if (short_.status == MathStatus::Success) break;
+            if (short_.error == MathErrorCode::None) break;
             atomic = atomic && limit < 1000 && !short_.expression &&
-                     short_.status == MathStatus::ResourceLimit;
+                     short_.error == MathErrorCode::OutOfMemory;
             if (!atomic) break;
         }
     }
     constexpr unsigned count = unsigned(vpam::NodeType::Measurement) + 1;
     check(present && seen == (1u << count) - 1, "the test has every node type");
     check(equal, "a frozen copy of every node type is the same and draws the same");
-    check(atomic, "a copy without enough memory is ResourceLimit and leaves nothing");
+    check(atomic, "a copy without enough memory is OutOfMemory and leaves nothing");
 
-    const auto status = [](const vpam::NodePtr& node, EvaluationLimits limits = {}) {
+    const auto error = [](const vpam::NodePtr& node, EvaluationLimits limits = {}) {
         const auto frozen = freeze(*node, limits);
-        return !frozen.expression == (frozen.status != MathStatus::Success)
-                   ? frozen.status : MathStatus::InternalError;
+        return !frozen.expression == (frozen.error != MathErrorCode::None)
+                   ? frozen.error : MathErrorCode::InternalFailure;
     };
-    check(status(nested(limits::kMaxTreeDepth - 1)) == MathStatus::Success &&
-              status(nested(limits::kMaxTreeDepth)) == MathStatus::ResourceLimit,
+    check(error(nested(limits::kMaxTreeDepth - 1)) == MathErrorCode::None &&
+              error(nested(limits::kMaxTreeDepth)) == MathErrorCode::InputTooLarge,
           "nesting is limited as in the engine");
-    check(status(sum(limits::kMaxTreeNodes - 1)) == MathStatus::Success &&
-              status(sum(limits::kMaxTreeNodes)) == MathStatus::ResourceLimit,
+    check(error(sum(limits::kMaxTreeNodes - 1)) == MathErrorCode::None &&
+              error(sum(limits::kMaxTreeNodes)) == MathErrorCode::InputTooLarge,
           "size is limited as in the engine");
     EvaluationLimits small;
     small.inputNodes = 3;
-    check(status(sum(3), small) == MathStatus::ResourceLimit, "a request can lower a limit");
+    check(error(sum(3), small) == MathErrorCode::InputTooLarge, "a request can lower a limit");
 }
 
 // ── Results ─────────────────────────────────────────────────────────────
 
+static MathExpression frozenThird() { return freeze(*third()).expression; }
+
+static EvaluationRequest ask(Operation operation, AnswerMode mode = AnswerMode::Auto) {
+    EvaluationRequest request;
+    request.operation = std::move(operation);
+    request.context.mode = mode;
+    return request;
+}
+
 static MathResult success(decltype(MathResult::payload) payload,
-                          Completeness completeness = Completeness::Complete) {
+                          Completeness completeness = Completeness::Complete,
+                          EngineFallbackReason fallback = EngineFallbackReason::None) {
     MathResult result;
     result.status = MathStatus::Success;
     result.completeness = completeness;
     result.payload = std::move(payload);
+    result.diagnostics.code = MathErrorCode::None;
+    result.diagnostics.treeFallback = fallback;
     return result;
 }
 
+static MathValue integer(const char* text) {
+    MathValue value;
+    value.tree.kind = EngineNodeKind::Integer;
+    value.tree.text = text;
+    return value;
+}
 static Answer exactAnswer(const char* text) {
     Answer answer;
-    answer.exact.emplace();
-    answer.exact->tree.kind = EngineNodeKind::Integer;
-    answer.exact->tree.text = answer.exactText = text;
+    answer.exact = integer(text);
+    answer.exactText = text;
+    return answer;
+}
+static Answer textAnswer(const char* text) {
+    Answer answer;
+    answer.exactText = text;
     return answer;
 }
 
-static void resultTests() {
-    const double nan = std::numeric_limits<double>::quiet_NaN();
-    const double inf = std::numeric_limits<double>::infinity();
+static void statusTests() {
+    const auto evaluate = ask(EvaluateOp{frozenThird()});
     const MathResult fresh;
-    check(fresh.status == MathStatus::InternalError && consistent(fresh),
+    check(fresh.status == MathStatus::InternalError && consistent(evaluate, fresh),
           "an unfilled result is not a success");
-    auto failure = success(Values{{exactAnswer("1")}});
-    check(consistent(failure), "one exact value is a whole answer");
-    failure.status = MathStatus::Cancelled;
-    check(!consistent(failure) && !consistent(success({})),
+    auto result = success(Values{{exactAnswer("1")}});
+    check(consistent(evaluate, result), "one exact value is a whole answer");
+    result.status = MathStatus::Cancelled;
+    check(!consistent(evaluate, result) && !consistent(evaluate, success({})),
           "only a success has a payload, and always");
+    result.payload = {};
+    check(consistent(evaluate, result), "Cancelled has no code of its own");
+    result.status = MathStatus::DomainError;
+    check(!consistent(evaluate, result), "a failure has a code");
+    result.diagnostics.code = MathErrorCode::DivisionByZero;
+    check(consistent(evaluate, result), "a failure with its code");
+    result.status = MathStatus::ResourceLimit;
+    check(!consistent(evaluate, result), "a code belongs to one status");
+    result.diagnostics.code = MathErrorCode::Timeout;
+    check(consistent(evaluate, result), "Timeout is a resource limit");
+    check(!consistent(ask(SolveOp{{{frozenThird(), frozenThird()}}, {"x"}}),
+                      success(Values{{exactAnswer("1")}})),
+          "the payload is the one the operation asks for");
+}
 
-    Answer text;
-    text.exactText = "f(x)";
-    check(!consistent(success(Values{})) && !consistent(success(Values{{text}})) &&
-              consistent(success(Values{{text}}, Completeness::TextOnly)) &&
-              !consistent(success(Values{{Answer{}}}, Completeness::TextOnly)) &&
-              !consistent(success(Values{{exactAnswer("1")}}, Completeness::TextOnly)),
-          "an answer without a tree is TextOnly and has a text");
+static void answerTests() {
+    const auto ok = [](Answer answer, AnswerMode mode = AnswerMode::Auto,
+                       Completeness completeness = Completeness::Complete,
+                       EngineFallbackReason fallback = EngineFallbackReason::None) {
+        return consistent(ask(EvaluateOp{frozenThird()}, mode),
+                          success(Values{{std::move(answer)}}, completeness, fallback));
+    };
+    auto both = exactAnswer("1");
+    both.approximate = integer("1");
+    both.approximateText = "1";
     Answer rounded;
-    rounded.approximate = exactAnswer("2").exact;
-    check(consistent(success(Values{{rounded}})), "an approximation can stand alone");
+    rounded.approximate = both.approximate;
+    rounded.approximateText = "1";
+    check(ok(both) && ok(both, AnswerMode::Approximate) && !ok(both, AnswerMode::Exact),
+          "Exact makes no approximation");
+    check(ok(rounded) && ok(rounded, AnswerMode::Approximate) && !ok(rounded, AnswerMode::Exact),
+          "a number without an exact form answers Auto and Approximate, not Exact");
+    check(ok(exactAnswer("x+1"), AnswerMode::Approximate),
+          "an answer that is not a number has no approximation");
 
+    const auto reason = EngineFallbackReason::NodeLimit;
+    const auto text = Completeness::TextOnly;
+    check(ok(textAnswer("f(x)"), AnswerMode::Auto, text, reason), "a text can be the whole answer");
+    check(!ok(textAnswer("f(x)")) && !ok(textAnswer("f(x)"), AnswerMode::Auto, text) &&
+              !ok(Answer{}, AnswerMode::Auto, text, reason) &&
+              !ok(exactAnswer("1"), AnswerMode::Auto, text, reason) &&
+              !ok(exactAnswer("1"), AnswerMode::Auto, Completeness::Complete, reason),
+          "TextOnly means a text without a tree, with the reason");
+    auto mixed = both;
+    mixed.exact.reset();
+    check(ok(mixed, AnswerMode::Auto, text, reason) && !ok(mixed),
+          "an exact text beside an approximate tree is TextOnly");
+    auto silent = exactAnswer("1");
+    silent.exactText.clear();
+    check(!ok(silent), "a tree has its text");
+    auto broken = exactAnswer("1+?");
+    broken.exact->tree.children.resize(1);
+    check(!ok(broken), "a tree with an Unsupported node is not given");
+    auto deep = exactAnswer("1");
+    for (int i = 0; i < limits::kMaxResultDepth; ++i) {
+        EngineResultNode parent;
+        parent.kind = EngineNodeKind::Neg;
+        parent.children.push_back(std::move(deep.exact->tree));
+        deep.exact->tree = std::move(parent);
+    }
+    const bool deepest = ok(deep);
+    EngineResultNode parent;
+    parent.kind = EngineNodeKind::Neg;
+    parent.children.push_back(std::move(deep.exact->tree));
+    deep.exact->tree = std::move(parent);
+    check(deepest && !ok(deep), "a result tree keeps its depth limit");
+}
+
+static void rootTests() {
+    const auto e = frozenThird();
+    const auto ok = [&](const RootSet& set, Completeness completeness = Completeness::Complete,
+                        EngineFallbackReason fallback = EngineFallbackReason::None,
+                        AnswerMode mode = AnswerMode::Auto) {
+        return consistent(ask(SolveOp{{{e, e}}, {"x"}}, mode), success(set, completeness, fallback));
+    };
+    const auto reason = EngineFallbackReason::NodeLimit;
     RootSet roots;
     roots.kind = SolutionSetKind::Solutions;
-    check(!consistent(success(roots)) && consistent(success(roots, Completeness::Partial)),
+    check(!ok(roots) && ok(roots, Completeness::Partial),
           "nothing found and nothing proved is Partial");
-    roots.groups.resize(1);
-    check(consistent(success(roots)) && !consistent(success(roots, Completeness::Conditional)),
-          "Conditional needs a restriction");
+    StructuredSolution root;
+    root.variable = "x";
+    root.exactText = "2";
+    root.exactValue = integer("2").tree;
+    roots.groups = {{{root}}};
+    check(ok(roots) && !ok(roots, Completeness::Conditional), "Conditional needs a restriction");
+    auto textRoot = roots;
+    textRoot.groups[0].values[0].exactValue = {};
+    check(ok(textRoot, Completeness::Partial, reason) && ok(textRoot, Completeness::Complete, reason) &&
+              !ok(textRoot) && !ok(textRoot, Completeness::TextOnly, reason),
+          "one root without a tree is not TextOnly and can be in a Partial set");
+    textRoot.groups[0].values[0].exactText.clear();
+    check(!ok(textRoot, Completeness::Partial, reason), "a root without a tree has a text");
+    auto numeric = roots;
+    numeric.groups[0].values[0].hasApproximateReal = true;
+    check(ok(numeric) && !ok(numeric, Completeness::Complete, EngineFallbackReason::None,
+                             AnswerMode::Exact),
+          "Exact makes no approximate roots");
+    auto wide = roots;
+    wide.groups[0].values.push_back(root);
+    check(!ok(wide), "a group has one value for each unknown");
     roots.restrictions.resize(1);
-    check(!consistent(success(roots)) && consistent(success(roots, Completeness::Conditional)) &&
-              consistent(success(roots, Completeness::Partial)),
+    roots.restrictions[0].expression = integer("1").tree;
+    roots.restrictions[0].exactText = "1";
+    check(!ok(roots) && ok(roots, Completeness::Conditional) && ok(roots, Completeness::Partial),
           "a restriction is never silent");
     roots.kind = SolutionSetKind::NoSolution;
-    check(!consistent(success(roots, Completeness::Conditional)), "NoSolution has no roots");
+    check(!ok(roots, Completeness::Conditional), "NoSolution has no roots");
     RootSet families;
     families.kind = SolutionSetKind::Periodic;
-    check(!consistent(success(families)), "Periodic needs a family");
+    check(!ok(families), "Periodic needs a family");
     families.families.resize(1);
-    check(consistent(success(families)), "a family is a whole answer");
+    auto& family = families.families[0];
+    family.offset = family.period = "2";
+    family.offsetValue = family.periodValue = integer("2").tree;
+    check(ok(families), "a family is a whole answer");
     RootSet unknown;
     unknown.exactText = "solve(...)";
-    check(!consistent(success(unknown)) && consistent(success(unknown, Completeness::TextOnly)),
-          "an unknown set is TextOnly");
+    check(!ok(unknown) && ok(unknown, Completeness::TextOnly, reason) &&
+              !ok(unknown, Completeness::Partial, reason),
+          "a set that is only a text is TextOnly and not Partial");
+}
 
-    const auto curve = [](std::vector<double> x, std::vector<double> y,
-                          std::vector<uint32_t> breaks = {}) {
-        return consistent(success(Samples{std::move(x), std::move(y), std::move(breaks)}));
+static void sampleTests() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    SampleOp op;
+    op.expression = frozenThird();
+    op.range = {0, 1, 3};
+    auto request = ask(op);
+    const auto curve = [&](std::vector<double> x, std::vector<double> y,
+                           std::vector<uint32_t> breaks = {}) {
+        return consistent(request, success(Samples{std::move(x), std::move(y), std::move(breaks)}));
     };
     check(curve({0, 1, 2}, {5, nan, 7}, {1, 2}), "NaN and breaks are allowed in a curve");
     check(!curve({0, 1, 2}, {5, 6}) && !curve({}, {}), "x and y have the same size");
@@ -246,36 +364,43 @@ static void resultTests() {
     check(!curve({0, 1, 2}, {5, 6, 7}, {0}) && !curve({0, 1, 2}, {5, 6, 7}, {3}) &&
               !curve({0, 1, 2}, {5, 6, 7}, {2, 1}) && !curve({0, 1, 2}, {5, 6, 7}, {1, 1}),
           "a break is between two points and listed once");
+    request.context.limits.samplePoints = 3;
+    check(curve({0, 1, 2}, {5, 6, 7}) && !curve({0, 1, 2, 3}, {5, 6, 7, 8}),
+          "extra points of a tolerance stay under the limit");
 
     SampleGrid grid{2, 3, 0, 1, 0, 1, {1, 2, 3, 4, 5, nan}};
-    check(consistent(success(grid)) && !consistent(success(grid, Completeness::Partial)),
+    check(!consistent(ask(op), success(grid)), "a grid does not answer a curve");
+    op.secondVariable = "y";
+    op.secondRange = {0, 1, 2};
+    check(consistent(ask(op), success(grid)) &&
+              !consistent(ask(op), success(grid, Completeness::Partial)),
           "a grid is whole");
-    grid.rows = 3;
-    check(!consistent(success(grid)), "a grid has rows * columns values");
+    auto shorter = grid;
+    shorter.values.pop_back();
+    auto turned = grid;
+    std::swap(turned.rows, turned.columns);
+    check(!consistent(ask(op), success(shorter)) && !consistent(ask(op), success(turned)),
+          "a grid has rows * columns values, as asked");
 }
 
 // ── Requests ────────────────────────────────────────────────────────────
 
-static MathExpression frozenThird() { return freeze(*third()).expression; }
-
 static void requestTests() {
     const auto ok = [](Operation operation) {
-        EvaluationRequest request;
-        request.operation = std::move(operation);
-        return validate(request) == MathStatus::Success;
+        return validate(ask(std::move(operation))) == MathErrorCode::None;
     };
     const auto e = frozenThird();
     check(ok(EvaluateOp{e}) && !ok(EvaluateOp{}) && ok(TransformOp{AlgebraTransform::Factor, e}) &&
               !ok(TransformOp{}),
           "an expression is required");
-    check(ok(SolveOp{{{e, e}}, {"x"}}) && !ok(SolveOp{{{e, nullptr}}, {"x"}}) &&
+    check(ok(SolveOp{{{e, e}}, {"x"}}) && !ok(SolveOp{{{e, {}}}, {"x"}}) &&
               !ok(SolveOp{{{e, e}}, {}}) && !ok(SolveOp{{}, {"x"}}) &&
               !ok(SolveOp{{{e, e}}, {"x", "x"}}),
           "a system has both sides and different unknowns");
-    check(ok(DerivativeOp{e, "x", nullptr}) && ok(DerivativeOp{e, "x", e}),
+    check(ok(DerivativeOp{e, "x", {}}) && ok(DerivativeOp{e, "x", e}),
           "a derivative is a function or a value at a point");
-    check(ok(IntegralOp{e, "x", nullptr, nullptr}) && ok(IntegralOp{e, "x", e, e}) &&
-              !ok(IntegralOp{e, "x", e, nullptr}) && !ok(IntegralOp{e, "x", nullptr, e}),
+    check(ok(IntegralOp{e, "x", {}, {}}) && ok(IntegralOp{e, "x", e, e}) &&
+              !ok(IntegralOp{e, "x", e, {}}) && !ok(IntegralOp{e, "x", {}, e}),
           "an integral has both bounds or none");
     SampleOp sample;
     sample.expression = e;
@@ -287,15 +412,27 @@ static void requestTests() {
     check(ok(sample), "a grid has two ranges");
     sample.range = {1, 0, 10};
     check(!ok(sample), "a range grows");
+    // 65535 * 65535 does not fit 32 bits of a signed number.
+    sample.range = sample.secondRange = {0, 1, 65535};
+    check(validate(ask(sample)) == MathErrorCode::InputTooLarge, "a huge grid is refused");
+    sample.range = {0, 1, 320};
+    sample.secondRange = {0, 1, 240};
+    check(ok(sample), "a grid of the whole screen fits");
+    sample.secondRange.points = 241;
+    check(!ok(sample), "one row more does not");
 
     EvaluationRequest request;
     request.operation = EvaluateOp{e};
     for (auto field : {&EvaluationLimits::timeMs, &EvaluationLimits::memoryBytes,
-                       &EvaluationLimits::inputBytes}) {
+                       &EvaluationLimits::inputBytes, &EvaluationLimits::samplePoints}) {
         auto unlimited = request;
         unlimited.context.limits.*field = 0;
-        check(validate(unlimited) == MathStatus::InvalidInput, "zero is not 'no limit'");
+        check(validate(unlimited) == MathErrorCode::InvalidRequest, "zero is not 'no limit'");
     }
+    auto tight = request;
+    tight.context.limits.inputNodes = 2;
+    check(validate(tight) == MathErrorCode::InputTooLarge,
+          "an expression frozen with other limits is measured again");
     VariableSnapshot snapshot;
     VariableValue a;
     a.name = 'A';
@@ -303,8 +440,8 @@ static void requestTests() {
     snapshot.values = {a};
     const auto with = [&](const VariableSnapshot& values) {
         auto copy = request;
-        copy.context.variables = std::make_shared<const VariableSnapshot>(values);
-        return validate(copy) == MathStatus::Success;
+        copy.context.variables = values;
+        return validate(copy) == MathErrorCode::None;
     };
     check(with(snapshot), "a snapshot with one variable");
     snapshot.values = {a, a};
@@ -319,24 +456,22 @@ class EchoEngine : public IMathEngine {
 public:
     const char* name() const override { return "echo"; }
     MathResult evaluate(const EvaluateOp&, const EvaluationContext& context) override {
-        return success(Values{{exactAnswer(context.variables->values.at(0).exactText.c_str())}});
+        return success(Values{{exactAnswer(context.variables.values.at(0).exactText.c_str())}});
     }
     MathResult transform(const TransformOp&, const EvaluationContext&) override {
         MathResult result;
         result.status = MathStatus::Unsupported;
+        result.diagnostics.code = MathErrorCode::UnsupportedOperation;
         return result;
     }
 };
 
 static EvaluationRequest thirdRequest() {
-    auto variables = std::make_shared<VariableSnapshot>();
+    auto request = ask(EvaluateOp{frozenThird()});
     VariableValue a;
     a.name = 'A';
     a.exactText = "1/3";
-    variables->values.push_back(a);
-    EvaluationRequest request;
-    request.context.variables = variables;
-    request.operation = EvaluateOp{frozenThird()};
+    request.context.variables.values.push_back(a);
     return request;
 }
 
@@ -361,13 +496,13 @@ static void ownershipTests() {
     check(same, "a frozen expression does not follow the screen");
 
     // A change of A after the snapshot does not reach the request.
-    auto variables = std::make_shared<VariableSnapshot>();
+    VariableSnapshot variables;
     VariableValue a;
     a.name = 'A';
     a.exactText = "1/3";
-    variables->values.push_back(a);
-    request.context.variables = std::make_shared<const VariableSnapshot>(*variables);
-    variables->values[0].exactText = "7";
+    variables.values.push_back(a);
+    request.context.variables = variables;
+    variables.values[0].exactText = "7";
     EchoEngine engine;
     const auto result = engine.evaluate(std::get<EvaluateOp>(request.operation), request.context);
     const auto* values = std::get_if<Values>(&result.payload);
@@ -377,25 +512,48 @@ static void ownershipTests() {
           "an engine has only the abilities it names");
 }
 
-// The smallest service that keeps the contract, on one thread.
+// The smallest service that keeps the contract: one worker thread, one lock.
 class QueueService : public IMathService {
 public:
-    ClientId open() override { return clients_[++lastClient_], lastClient_; }
+    QueueService() : worker_([this] { work(); }) {}
+    ~QueueService() override {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        changed_.notify_all();
+        worker_.join();
+    }
+    ClientId open() override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        clients_[++lastClient_];
+        return lastClient_;
+    }
     void close(ClientId client) override {
+        const std::lock_guard<std::mutex> lock(mutex_);
         clients_.erase(client);
         for (auto it = queue_.begin(); it != queue_.end();)
             it = it->second.client == client ? queue_.erase(it) : it + 1;
+        changed_.notify_all();
     }
     RequestId submit(EvaluationRequest request) override {
+        const std::lock_guard<std::mutex> lock(mutex_);
         if (!clients_.count(request.client)) return 0;
         queue_.emplace_back(++lastRequest_, std::move(request));
+        changed_.notify_all();
         return lastRequest_;
     }
     void cancel(RequestId id) override {
+        const std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = queue_.begin(); it != queue_.end(); ++it) {
             if (it->first != id) continue;
             publish(id, it->second.client, cancelled());
             queue_.erase(it);
+            return;
+        }
+        if (running_ == id) {
+            running_ = 0;   // its result is dropped
+            publish(id, runningClient_, cancelled());
             return;
         }
         for (auto& client : clients_)
@@ -407,6 +565,7 @@ public:
                 }
     }
     bool poll(ClientId client, MathResult& out) override {
+        const std::lock_guard<std::mutex> lock(mutex_);
         const auto found = clients_.find(client);
         if (found == clients_.end() || found->second.empty()) return false;
         out = std::move(found->second.front());
@@ -414,42 +573,77 @@ public:
         return true;
     }
     void settle() {
-        while (!queue_.empty()) {
-            const auto [id, request] = std::move(queue_.front());
-            queue_.pop_front();
-            MathResult result;
-            result.status = validate(request);
-            if (result.status == MathStatus::Success)
-                result = engine_.evaluate(std::get<EvaluateOp>(request.operation), request.context);
-            publish(id, request.client, std::move(result));
-        }
+        std::unique_lock<std::mutex> lock(mutex_);
+        changed_.wait(lock, [this] { return queue_.empty() && !busy_; });
     }
 
 private:
     static MathResult cancelled() {
         MathResult result;
         result.status = MathStatus::Cancelled;
+        result.diagnostics.code = MathErrorCode::None;
         return result;
     }
+    // Under the lock. A closed client gets nothing.
     void publish(RequestId id, ClientId client, MathResult result) {
+        const auto found = clients_.find(client);
+        if (found == clients_.end()) return;
         result.id = id;
         result.client = client;
-        clients_[client].push_back(std::move(result));
+        found->second.push_back(std::move(result));
+    }
+    MathResult calculate(const EvaluationRequest& request) {
+        MathResult result;
+        result.diagnostics.code = validate(request);
+        result.status = statusOf(result.diagnostics.code);
+        if (result.status == MathStatus::Success)
+            result = engine_.evaluate(std::get<EvaluateOp>(request.operation), request.context);
+        return consistent(request, result) ? result : MathResult{};
+    }
+    void work() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            changed_.wait(lock, [this] { return stop_ || !queue_.empty(); });
+            if (stop_) return;
+            const auto [id, request] = std::move(queue_.front());
+            queue_.pop_front();
+            running_ = id;
+            runningClient_ = request.client;
+            busy_ = true;
+            lock.unlock();
+            auto result = calculate(request);
+            lock.lock();
+            if (running_ == id) publish(id, request.client, std::move(result));
+            running_ = 0;
+            busy_ = false;
+            changed_.notify_all();
+        }
     }
     EchoEngine engine_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
     std::deque<std::pair<RequestId, EvaluationRequest>> queue_;
     std::map<ClientId, std::deque<MathResult>> clients_;
-    ClientId lastClient_ = 0;
-    RequestId lastRequest_ = 0;
+    ClientId lastClient_ = 0, runningClient_ = 0;
+    RequestId lastRequest_ = 0, running_ = 0;
+    bool busy_ = false, stop_ = false;
+    std::thread worker_;   // last: it uses the others
 };
 
 int main() {
     freezeTests();
     ownershipTests();
     requestTests();
-    resultTests();
-    QueueService service;
-    servicecontract::run(service, [&] { service.settle(); }, thirdRequest, check);
+    statusTests();
+    answerTests();
+    rootTests();
+    sampleTests();
+    {
+        QueueService service;
+        const auto settle = [&] { service.settle(); };
+        servicecontract::run(service, settle, thirdRequest, check);
+        servicecontract::race(service, settle, thirdRequest, check);
+    }
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }

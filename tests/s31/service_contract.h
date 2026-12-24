@@ -3,6 +3,8 @@
 // one in api_test.cpp now, the math worker when it exists.
 #pragma once
 
+#include <chrono>
+#include <cstdio>
 #include <functional>
 #include <set>
 #include <vector>
@@ -51,7 +53,7 @@ inline void run(IMathService& service, const std::function<void()>& settle,
     settle();
     mine = drain(first);
     check(mine.size() == 1 && mine[0].id == waiting && mine[0].status == MathStatus::Cancelled &&
-              consistent(mine[0]),
+              consistent(request(), mine[0]),
           "a request cancelled twice gives one Cancelled");
 
     const RequestId ready = submit(first);
@@ -96,6 +98,61 @@ inline void run(IMathService& service, const std::function<void()>& settle,
     check(drain(again).size() == 1, "the new client works");
     service.close(again);
     service.close(second);
+}
+
+/// cancel and close while the worker publishes. A real order of the calls cannot
+/// be chosen here, so many rounds try different moments.
+inline void race(IMathService& service, const std::function<void()>& settle,
+                 const std::function<EvaluationRequest()>& request,
+                 const std::function<void(bool, const char*)>& check) {
+    bool once = true, known = true, silent = true;
+    int cancelled = 0, finished = 0;
+    ClientId client = service.open();
+    const auto submit = [&] {
+        auto made = request();
+        made.client = client;
+        return service.submit(std::move(made));
+    };
+    for (int round = 0; round < 3000; ++round) {
+        const RequestId id = submit();
+        MathResult result;
+        int results = 0;
+        const auto take = [&] {
+            while (service.poll(client, result)) {
+                ++results;
+                known = known && result.id == id;
+                if (result.status == MathStatus::Cancelled) ++cancelled;
+                else if (result.status == MathStatus::Success) ++finished;
+                else known = false;
+            }
+        };
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(round % 97);
+        while (std::chrono::steady_clock::now() < until) {}
+        if (round % 3 == 0) take();
+        const bool taken = results > 0;
+        service.cancel(id);
+        if (round % 2) take();
+        settle();
+        take();
+        once = once && results == 1;
+        known = known && (taken || result.status == MathStatus::Cancelled);
+
+        if (round % 4 == 0) {
+            submit();
+            const ClientId old = client;
+            service.close(old);
+            silent = silent && !service.poll(old, result);
+            client = service.open();
+            settle();
+            silent = silent && !service.poll(old, result) && !service.poll(client, result);
+        }
+    }
+    service.close(client);
+    check(once, "a request in a race gives exactly one result");
+    check(known, "an unread result is Cancelled once cancel has returned");
+    check(silent, "close in a race lets nothing through");
+    check(cancelled > 0, "the race had cancelled requests");
+    std::printf("race: %d cancelled, %d finished first\n", cancelled, finished);
 }
 
 } // namespace servicecontract
