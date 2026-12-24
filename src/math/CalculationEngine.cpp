@@ -292,6 +292,7 @@ struct Serializer {
                 const char v = static_cast<const vpam::NodeVariable*>(n)->name();
                 if (v == vpam::VAR_ANS)    { out += "numos_Ans";    return true; }
                 if (v == vpam::VAR_PREANS) { out += "numos_PreAns"; return true; }
+                if (v == 'M')              { out += "numos_M";      return true; }
                 if (inputsymbol::latin(v)) {
                     const char text[]={v,0};out += inputsymbol::toCas(text);
                     return true;
@@ -325,6 +326,16 @@ struct Serializer {
             case NodeType::Call: {
                 const auto* call=static_cast<const vpam::NodeCall*>(n);
                 if(!inputCall(call->name().c_str(),call->childCount())) return fail("unsupported input function");
+                if(call->name()=="perm") {
+                    // This Giac build leaves perm(n,k) unevaluated.
+                    out+="(factorial(";
+                    if(!emitSlot(call->child(0),"incomplete function argument")) return false;
+                    out+=")/factorial(";
+                    if(!emitSlot(call->child(0),"incomplete function argument")) return false;
+                    out+='-';
+                    if(!emitSlot(call->child(1),"incomplete function argument")) return false;
+                    out+="))"; return true;
+                }
                 out+=call->name(); out+='(';
                 for(int i=0;i<call->childCount();++i) {
                     if(i) out+=',';
@@ -577,6 +588,7 @@ bool appendParenthesized(const EngineResultNode& n, vpam::NodeRow* row,
 
 bool mapSymbolChar(std::string_view name, char& out) {
     if (name == "numos_Ans")    { out = vpam::VAR_ANS;    return true; }
+    if (name == "numos_M")      { out = 'M';              return true; }
     if (name == "numos_PreAns") { out = vpam::VAR_PREANS; return true; }
     if (name.size() == 1) {
         const char c = name[0];
@@ -1147,19 +1159,20 @@ int CalculationEngine::sessionIndex(char varName) {
     if (varName >= 'A' && varName <= 'F') return varName - 'A';
     if (varName == vpam::VAR_ANS) return 6;
     if (varName == vpam::VAR_PREANS) return 7;
+    if (varName == 'M') return 8;
     return -1;
 }
 
 const char* CalculationEngine::giacNameFor(char varName) {
     static const char* names[] = {"A", "B", "C", "D", "E", "F",
-                                  "numos_Ans", "numos_PreAns"};
+                                  "numos_Ans", "numos_PreAns", "numos_M"};
     const int idx = sessionIndex(varName);
     return idx >= 0 ? names[idx] : nullptr;
 }
 
 void CalculationEngine::syncVariablesToGiac(std::string& diagnostic) {
     static const char kMirrored[] = {'A', 'B', 'C', 'D', 'E', 'F',
-                                     vpam::VAR_ANS, vpam::VAR_PREANS};
+                                     vpam::VAR_ANS, vpam::VAR_PREANS, 'M'};
     auto& vm = vpam::VariableManager::instance();
     auto& eng = GiacEngine::instance();
     for (char c : kMirrored) {
@@ -1278,7 +1291,7 @@ bool CalculationEngine::storeAns(char varName) {
         vm.saveToFlash();
         return true;
     }
-    if (idx >= 6) return false;
+    if (idx == 6 || idx == 7) return false;
     if (ans.valid && ans.sessionOnly && ans.revision == vm.revision(vpam::VAR_ANS)) {
         SessionExact prepared=ans;
         if(ans.quantity && !vm.clearForSession(varName))return false;
@@ -1292,6 +1305,25 @@ bool CalculationEngine::storeAns(char varName) {
     vm.setVariable(varName, vm.getAns());
     noteVariableStored(varName);
     vm.saveToFlash();
+    return true;
+}
+
+bool CalculationEngine::storeResult(char varName, const CalculationEvaluation& result,
+                                    const vpam::ExactVal* mirror) {
+    const int idx = sessionIndex(varName);
+    if (idx < 0 || idx == 6 || idx == 7 || !result.ok() || result.quantity ||
+        result.reusePolicy == ResultReusePolicy::NonReusable) return false;
+    auto& vm = vpam::VariableManager::instance();
+    SessionExact next;
+    next.valid = true;
+    next.sessionOnly = !mirror;
+    next.presentation = result.presentation;
+    next.text = result.exactText;
+    if (mirror) vm.setVariable(varName, *mirror);
+    next.snapshot = vm.getVariable(varName);
+    next.revision = vm.revision(varName);
+    _session[idx] = std::move(next);
+    if (mirror) vm.saveToFlash();
     return true;
 }
 

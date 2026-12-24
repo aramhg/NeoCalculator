@@ -157,7 +157,7 @@ private:
 
     /// Índice de variable → slot en el array
     /// Mapeo: A=0, B=1, C=2, D=3, E=4, F=5, x=6, y=7, z=8, Ans=9, PreAns=10
-    static constexpr int NUM_VARS = 11;
+    static constexpr int NUM_VARS = 12;
 
     /// Convierte char → índice interno (-1 si inválido)
     static int nameToIndex(char name);

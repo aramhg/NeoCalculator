@@ -75,6 +75,7 @@ void KeyboardManager::reset() {
     _shift = ModifierPhase::Off;
     _alpha = ModifierPhase::Off;
     _store = false;
+    _prefix = Prefix::None;
 }
 
 ModifierState KeyboardManager::state() const {
@@ -89,6 +90,8 @@ ModifierState KeyboardManager::state() const {
 
 const char* KeyboardManager::indicatorText() const {
     if (_store) return "STO";
+    if (isRecall()) return "RCL";
+    if (isHyperbolic()) return isShift() ? "S hyp" : "hyp";
     if (isShift() && isAlpha()) {
         if (_shift == ModifierPhase::Locked &&
             _alpha == ModifierPhase::Locked) {

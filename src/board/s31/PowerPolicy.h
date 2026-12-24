@@ -38,7 +38,8 @@ private:
     uint8_t _stable = 0;
 };
 
-// Power key while the calculator is on: a long press turns it off.
+// Power key while the calculator is on: a long press turns it off, a short one
+// goes back.
 class PowerKeyWatcher {
 public:
     static constexpr uint32_t kHoldMs = 800;
@@ -47,6 +48,8 @@ public:
     // call (the one that switched the calculator on) is ignored.
     bool update(const bool pressed, const uint32_t nowMs) {
         if (!pressed) {
+            // Shorter than a finger can press: contact bounce.
+            _short = _down && _armed && nowMs - _downSinceMs >= kBounceMs;
             _armed = true;
             _down = false;
             return false;
@@ -62,7 +65,17 @@ public:
         return true;
     }
 
+    // True once after a short press.
+    bool takeShortPress() {
+        const bool pressed = _short;
+        _short = false;
+        return pressed;
+    }
+
 private:
+    static constexpr uint32_t kBounceMs = 20;
+
+    bool _short = false;
     bool _armed = false;
     bool _down = false;
     uint32_t _downSinceMs = 0;

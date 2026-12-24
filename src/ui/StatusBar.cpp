@@ -47,6 +47,29 @@ void StatusBar::showActiveNotice(const char* text) {
         lv_label_set_text_static(s_active->_titleLabel, text);
 }
 
+namespace {
+const char* s_keyNotice = nullptr;
+char s_replacedTitle[48];
+}
+
+void StatusBar::showKeyNotice(const char* text) {
+    if (!s_active || !s_active->_titleLabel) return;
+    endKeyNotice();
+    snprintf(s_replacedTitle, sizeof(s_replacedTitle), "%s",
+             lv_label_get_text(s_active->_titleLabel));
+    s_keyNotice = text;
+    lv_label_set_text_static(s_active->_titleLabel, text);
+}
+
+void StatusBar::endKeyNotice() {
+    // The app may have changed its title or closed since then.
+    if (s_keyNotice && s_active && s_active->_titleLabel &&
+        lv_label_get_text(s_active->_titleLabel) == s_keyNotice) {
+        lv_label_set_text(s_active->_titleLabel, s_replacedTitle);
+    }
+    s_keyNotice = nullptr;
+}
+
 StatusBar* StatusBar::s_active = nullptr;
 
 namespace {

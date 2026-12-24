@@ -147,7 +147,8 @@ PowerRequest PowerManager::update(const uint32_t nowMs, const bool activity) {
         _idle.update(nowMs, activity || keyPressed() || usbPresent());
     _dimmed = idle == IdleTimer::State::Dimmed;
     if (longPress || idle == IdleTimer::State::Expired) return PowerRequest::Off;
-    return _batteryEmpty ? PowerRequest::BatteryEmpty : PowerRequest::None;
+    if (_batteryEmpty) return PowerRequest::BatteryEmpty;
+    return _key.takeShortPress() ? PowerRequest::Back : PowerRequest::None;
 }
 
 void PowerManager::updateCharger() {

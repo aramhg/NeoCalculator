@@ -327,6 +327,10 @@ void CalculationApp::handleKey(const KeyEvent& ev) {
     }
 
     if (ev.code == KeyCode::TOOLBOX && !_formatMenu && ev.action == KeyAction::PRESS) {
+        if (ui::toolbox::directInsertPending()) {
+            startEntryAfterResult(ui::toolbox::directInsert().call
+                ? EntryStart::ContinueFromAns : EntryStart::Fresh);
+        }
         ui::toolbox::open(_screen, {this, &_cursor, numos::toolbox::Calculation, [](void* owner) {
             auto* self=static_cast<CalculationApp*>(owner);
             self->clearResult(); self->refreshExpression();
@@ -413,6 +417,12 @@ void CalculationApp::handleKey(const KeyEvent& ev) {
         const char variable = static_cast<char>(
             'A' + static_cast<int>(semantic) -
             static_cast<int>(numos::input::SemanticId::alpha_A));
+        if (km.isStore()) {
+            executeStore(variable);
+            km.reset();
+            _statusBar.update();
+            return;
+        }
         startEntryAfterResult(EntryStart::Fresh);
         _cursor.insertVariable(variable);
         _statusBar.update();
@@ -1285,7 +1295,76 @@ char CalculationApp::alphaKeyToVarName(KeyCode code) {
 // executeStore() — Guarda el Ans actual en la variable indicada
 // ════════════════════════════════════════════════════════════════════════════
 
+#if NUMOS_DELI_KEYPAD
+bool CalculationApp::evaluateEntry() {
+    if (resultIsFresh()) return true;
+    if (editorEmpty()) return true;  // nothing typed: Ans is meant
+    evaluateExpression();
+    return resultIsFresh();
+}
+
+void CalculationApp::addToMemory(const bool subtract) {
+    if (_stepViewerActive || _formatMenu || !evaluateEntry()) return;
+    auto& engine = numos::CalculationEngine::instance();
+    bool stored = false;
+#if defined(__cpp_exceptions)
+    try {
+#endif
+        auto sum = vpam::makeRow();
+        auto* row = static_cast<vpam::NodeRow*>(sum.get());
+        row->appendChild(vpam::makeVariable('M'));
+        row->appendChild(vpam::makeOperator(subtract ? vpam::OpKind::Sub : vpam::OpKind::Add));
+        row->appendChild(vpam::makeVariable(vpam::VAR_ANS));
+        const auto result = engine.evaluate(row);
+        vpam::ExactVal value = result.exactVal;
+        bool numeric = result.exactValValid;
+        if (!numeric && !result.approximateText.empty()) {
+            char* end = nullptr;
+            const double number = std::strtod(result.approximateText.c_str(), &end);
+            numeric = !*end && std::isfinite(number);
+            if (numeric) value = vpam::ExactVal::fromDouble(number);
+        }
+        stored = engine.storeResult('M', result, numeric ? &value : nullptr);
+#if defined(__cpp_exceptions)
+    } catch (const std::bad_alloc&) {}
+#endif
+    ui::StatusBar::showKeyNotice(!stored ? "Cannot add to M" : subtract ? "M-" : "M+");
+}
+
+void CalculationApp::engineeringBack() {
+    if (!_hasResult || _formatMenu) return;
+    if (_resultMode != numos::CalculationFormat::Engineering) engineeringFormat();
+    engineeringFormat(-1);
+}
+
+numos::toolbox::Identity CalculationApp::nextAngleUnit() {
+    // 12 [key] 30 [key] 15 [key] is entered as 12° + 30′ + 15″.
+    constexpr uint16_t kUnits = 0x8000, kDegree = 57, kArcsecond = 59;
+    const auto& caret = _cursor.cursor();
+    const auto typeAt = [&](const int i) {
+        return i >= 0 ? caret.row->child(i)->type() : vpam::NodeType::Empty;
+    };
+    uint16_t unit = kDegree;
+    if (!resultIsFresh() && caret.row && caret.index >= 2 &&
+        typeAt(caret.index - 1) == vpam::NodeType::Number &&
+        typeAt(caret.index - 2) == vpam::NodeType::Unit) {
+        const auto previous = uint16_t(
+            static_cast<const vpam::NodeUnit*>(caret.row->child(caret.index - 2))->atom().unit);
+        if (previous >= kDegree && previous < kArcsecond) {
+            unit = uint16_t(previous + 1);
+            _cursor.moveLeft();
+            _cursor.insertOperator(vpam::OpKind::Add);
+            _cursor.moveRight();
+        }
+    }
+    return {uint16_t(kUnits | unit), 0};
+}
+#endif
+
 void CalculationApp::executeStore(char varName) {
+#if NUMOS_DELI_KEYPAD
+    if (!evaluateEntry()) return;
+#endif
     auto& engine=numos::CalculationEngine::instance();
     const bool spanish=numos::i18n::isSpanish(numos::i18n::productLocale);
 #if defined(__cpp_exceptions)

@@ -609,6 +609,35 @@ bool CursorController::insertFactorial() {
 #endif
 }
 
+bool CursorController::insertCall(const char* name) {
+    EditScope scope(*this);
+    if (!_cur.isValid()) return false;
+#if defined(__cpp_exceptions)
+    try {
+#endif
+        const bool capture = isCapturable(_cur.nodeLeft());
+        auto first = std::make_unique<NodeRow>();
+        first->reserveChildren(1);
+        if (!capture) first->appendChild(makeEmpty());
+        auto second = std::make_unique<NodeRow>();
+        second->appendChild(makeEmpty());
+        auto* firstSlot = first.get();
+        auto* secondSlot = second.get();
+        auto call = makeCall(name);
+        static_cast<NodeCall*>(call.get())->appendArgument(std::move(first));
+        static_cast<NodeCall*>(call.get())->appendArgument(std::move(second));
+        // As above: all allocations come before the user's operand moves.
+        _cur.row->reserveChildren(_cur.row->childCount() + 1);
+        if (capture) firstSlot->appendChild(_cur.row->removeChild(--_cur.index));
+        else replaceEmptyIfNeeded();
+        _cur.row->insertChild(_cur.index++, std::move(call));
+        _cur = {capture ? secondSlot : firstSlot, 0};
+        return true;
+#if defined(__cpp_exceptions)
+    } catch (const std::bad_alloc&) { return false; }
+#endif
+}
+
 void CursorController::insertPower() {
     EditScope scope(*this);
     if (!_cur.isValid()) return;

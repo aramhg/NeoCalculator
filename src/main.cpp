@@ -125,23 +125,31 @@ static void tapMatrixKey(const uint8_t row, const uint8_t col) {
     g_keypad.injectPhysical(row, col, KeyAction::RELEASE);
 }
 
+static numos::input::PhysicalKeyRoute serialRouteFor(const KeyCode code) {
+#if NUMOS_DELI_KEYPAD
+    return numos::board::routeFor(code);
+#else
+    return numos::input::physicalRouteFor(code);
+#endif
+}
+
 static void injectSerialPhysical(const KeyEvent& ev) {
     if (ev.row >= 0 && ev.col >= 0) {
         tapMatrixKey(static_cast<uint8_t>(ev.row), static_cast<uint8_t>(ev.col));
         return;
     }
-    const auto route = numos::input::physicalRouteFor(ev.code);
+    const auto route = serialRouteFor(ev.code);
     if (!route.found) {
         Serial.printf("[SB] code=%d has no production key; use LKEY\n", (int)ev.code);
         return;
     }
     auto& modifiers = vpam::KeyboardManager::instance();
     if (route.shift && !modifiers.isShift()) {
-        const auto shift = numos::input::physicalRouteFor(KeyCode::SHIFT);
+        const auto shift = serialRouteFor(KeyCode::SHIFT);
         tapMatrixKey(shift.row, shift.col);
     }
     if (route.alpha && !modifiers.isAlpha()) {
-        const auto alpha = numos::input::physicalRouteFor(KeyCode::ALPHA);
+        const auto alpha = serialRouteFor(KeyCode::ALPHA);
         tapMatrixKey(alpha.row, alpha.col);
     }
     tapMatrixKey(route.row, route.col);
@@ -469,6 +477,7 @@ static void servicePower() {
         keypadNotice.show("The keypad does not respond.\n\nTrying again...");
     }
 
+    if (request == PowerRequest::Back) g_app.pressBack();
     if (request == PowerRequest::Off) g_app.powerOff();
     if (request == PowerRequest::BatteryEmpty) g_app.powerOffBatteryEmpty();
 }

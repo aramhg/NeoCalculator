@@ -50,6 +50,11 @@
 #define NUMOS_PRODUCT_BOARD 0
 #endif
 
+// Keypad with the legends of the Deli DL-1710, see board/s31/KeyLayout.h.
+#ifndef NUMOS_DELI_KEYPAD
+#define NUMOS_DELI_KEYPAD NUMOS_BOARD_CALC_S31
+#endif
+
 // Status bars show the measured battery percentage and a charging bolt.
 #ifndef NUMOS_BATTERY_BADGE
 #define NUMOS_BATTERY_BADGE NUMOS_BOARD_CALC_S31

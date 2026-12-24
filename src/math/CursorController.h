@@ -151,6 +151,9 @@ public:
      */
     void insertPower();
     bool insertFactorial();
+    /// Two-argument call of MathInputCalls.h. The operand to the left, if any,
+    /// becomes the first argument ("5 nCr 2").
+    bool insertCall(const char* name);
     /// Explicit base 10; multiply only after an operand. Failure leaves the
     /// expression/cursor untouched. Never changes generic power capture.
     bool insertPowerOfTen();

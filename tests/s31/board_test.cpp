@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -62,7 +63,7 @@ void resetBoard() {
 
 uint8_t codeOf(const KeyCode key) {
     for (const auto& entry : kBoardKeys) {
-        if (entry.key == key) return tcaKeyCode(entry);
+        if (entry.carrier == key) return tcaKeyCode(entry);
     }
     return 0;
 }
@@ -105,59 +106,198 @@ void layoutMatchesSchematic(const char* csvPath) {
     CHECK(stock.count(stockIndexOf(KeyCode::GREATER)) == 0);
 }
 
-// ── Every function of the stock keypad must stay reachable ──
+// ── What the keys do ──
 
-std::set<int> reachable(const InputContext context, const bool stock) {
-    std::set<int> result;
+numos::input::ResolvedKey resolveOn(const char* legend, const bool shift,
+                                    const bool alpha,
+                                    const InputContext context) {
     auto& modifiers = vpam::KeyboardManager::instance();
-    for (const auto& mapping : numos::input::kProductionKeypadMap) {
-        if (!stock && mapping.keyCode == KeyCode::GREATER) continue;
-        if (mapping.keyCode == KeyCode::SHIFT ||
-            mapping.keyCode == KeyCode::ALPHA) {
-            continue;
-        }
-        const std::size_t index = stockIndexOf(mapping.keyCode);
-        for (int plane = 0; plane < 4; ++plane) {
-            if (stock) {
-                const auto& planes =
-                    context == InputContext::Code
-                        ? numos::input::kCodePlaneDefinitions
-                    : context == InputContext::Text
-                        ? numos::input::kTextPlaneDefinitions
-                        : numos::input::kMathPlaneDefinitions;
-                result.insert(int(planes[index][std::size_t(plane)].semantic));
-                continue;
-            }
-            modifiers.reset();
-            if (plane == 1 || plane == 3) modifiers.pressShift();
-            if (plane == 2 || plane == 3) modifiers.pressAlpha();
-            result.insert(int(KeySemanticResolver::resolve(
-                                  mapping.keyCode, context, KeyAction::PRESS)
-                                  .semantic));
-        }
-    }
     modifiers.reset();
-    return result;
+    if (shift) modifiers.pressShift();
+    if (alpha) modifiers.pressAlpha();
+    for (const auto& key : kBoardKeys) {
+        if (std::string(key.legend) != legend) continue;
+        const auto resolved =
+            KeySemanticResolver::resolve(key.carrier, context, KeyAction::PRESS);
+        CHECK(!modifiers.isShift());
+        CHECK(!modifiers.isAlpha());
+        modifiers.reset();
+        return resolved;
+    }
+    CHECK(!"no such legend");
+    return {};
 }
 
-void nothingLostWithoutGreaterKey() {
-    for (const auto context :
-         {InputContext::Math, InputContext::Text, InputContext::Code}) {
-        const auto stock = reachable(context, true);
-        const auto board = reachable(context, false);
-        for (const int semantic : stock) {
-            const bool present = board.count(semantic) != 0;
-            const bool twoCharactersInCode =
-                context == InputContext::Code &&
-                (semantic == int(SemanticId::code_greater_equal) ||
-                 semantic == int(SemanticId::code_less_equal));
-            if (!present && !twoCharactersInCode) {
-                std::printf("context %d lost semantic %d\n", int(context),
-                            semantic);
-            }
-            CHECK(present || twoCharactersInCode);
+void printedLegends() {
+    using numos::board::Action;
+    const auto math = InputContext::Math;
+    const auto semantic = [&](const char* legend, const int plane) {
+        return resolveOn(legend, plane == 1, plane == 2, math).semantic;
+    };
+    const auto code = [&](const char* legend, const int plane) {
+        return resolveOn(legend, plane == 1, plane == 2, math).code;
+    };
+    const auto action = [](const Action a) { return SemanticId(uint16_t(a)); };
+
+    // White: digits and operators.
+    const struct { const char* legend; KeyCode code; } kPlain[] = {
+        {"0", KeyCode::NUM_0}, {"1", KeyCode::NUM_1}, {"2", KeyCode::NUM_2},
+        {"3", KeyCode::NUM_3}, {"4", KeyCode::NUM_4}, {"5", KeyCode::NUM_5},
+        {"6", KeyCode::NUM_6}, {"7", KeyCode::NUM_7}, {"8", KeyCode::NUM_8},
+        {"9", KeyCode::NUM_9}, {".", KeyCode::DOT}, {"+", KeyCode::ADD},
+        {"-", KeyCode::SUB}, {"x", KeyCode::MUL}, {"/", KeyCode::DIVIDE},
+        {"=", KeyCode::ENTER}, {"DEL", KeyCode::DEL}, {"AC", KeyCode::AC},
+        {"(-)", KeyCode::NEGATE}, {"EXP", KeyCode::EXP}, {"Ans", KeyCode::ANS},
+        {"sin", KeyCode::SIN}, {"cos", KeyCode::COS}, {"tan", KeyCode::TAN},
+        {"log", KeyCode::LOG}, {"ln", KeyCode::LN}, {"^", KeyCode::POW},
+        {"sqrt", KeyCode::SQRT}, {"a b/c", KeyCode::FRAC},
+        {"(", KeyCode::LPAREN}, {")", KeyCode::RPAREN}, {",", KeyCode::COMMA}};
+    for (const auto& key : kPlain) CHECK(code(key.legend, 0) == key.code);
+    CHECK(semantic("x^2", 0) == action(Action::Square));
+    CHECK(semantic("x^3", 0) == action(Action::Cube));
+    CHECK(semantic("x^-1", 0) == action(Action::Reciprocal));
+    CHECK(semantic("nCr", 0) == action(Action::Combinations));
+    CHECK(semantic("hyp", 0) == action(Action::Hyperbolic));
+    CHECK(semantic("DMS", 0) == action(Action::AngleUnit));
+    CHECK(semantic("RCL", 0) == action(Action::Recall));
+    CHECK(semantic("M+", 0) == action(Action::MemoryAdd));
+    CHECK(semantic("ENG", 0) == SemanticId::engineering_notation);
+    CHECK(semantic("MODE", 0) == SemanticId::go_home);
+
+    // Orange: SHIFT.
+    CHECK(code("x^-1", 1) == KeyCode::FACT);
+    CHECK(semantic("nCr", 1) == action(Action::Permutations));
+    CHECK(semantic("x^3", 1) == action(Action::CubeRoot));
+    CHECK(semantic("^", 1) == action(Action::NthRoot));
+    CHECK(code("a b/c", 1) == KeyCode::FORMAT);
+    CHECK(code("log", 1) == KeyCode::EXP);
+    CHECK(semantic("ln", 1) == action(Action::PowerOfE));
+    CHECK(semantic("sin", 1) == SemanticId::asin);
+    CHECK(semantic("cos", 1) == SemanticId::acos);
+    CHECK(semantic("tan", 1) == SemanticId::atan);
+    CHECK(code("RCL", 1) == KeyCode::STO);
+    CHECK(semantic("ENG", 1) == action(Action::EngineeringBack));
+    CHECK(semantic("M+", 1) == action(Action::MemorySubtract));
+    CHECK(semantic("AC", 1) == SemanticId::deep_sleep_off);
+    CHECK(semantic("0", 1) == action(Action::Round));
+    CHECK(semantic(".", 1) == action(Action::Random));
+    CHECK(code("EXP", 1) == KeyCode::CONST_PI);
+    CHECK(semantic("Ans", 1) == action(Action::ToggleAngleMode));
+    CHECK(semantic("=", 1) == action(Action::Percent));
+
+    // Red: ALPHA.
+    const char* const kLetters[] = {"(-)", "DMS", "hyp", "sin", "cos", "tan"};
+    for (int i = 0; i < 6; ++i) {
+        CHECK(int(semantic(kLetters[i], 2)) == int(SemanticId::alpha_A) + i);
+    }
+    CHECK(semantic("M+", 2) == SemanticId::alpha_M);
+    CHECK(code(")", 2) == KeyCode::VAR_X);
+    CHECK(code(",", 2) == KeyCode::VAR_Y);
+    CHECK(code("ln", 2) == KeyCode::CONST_E);
+
+    // A modifier works for one key, except with these.
+    for (const auto& key : kBoardKeys) {
+        const std::set<KeyCode> kept = {
+            KeyCode::SHIFT, KeyCode::ALPHA, KeyCode::LEFT, KeyCode::RIGHT,
+            KeyCode::UP, KeyCode::DOWN, KeyCode::DEL, KeyCode::AC};
+        if (kept.count(key.carrier)) continue;
+        for (int plane = 1; plane < 4; ++plane) {
+            CHECK(numos::board::planeDefinition(key, math,
+                                                numos::input::KeyPlane(plane))
+                      .consumesModifier);
         }
     }
+
+    // STO and RCL take the letter without ALPHA.
+    auto& modifiers = vpam::KeyboardManager::instance();
+    const KeyCode sine = KeyCode::SIN;
+    modifiers.pressRecall();
+    CHECK(KeySemanticResolver::resolve(sine, math, KeyAction::PRESS).semantic ==
+          SemanticId::alpha_D);
+    CHECK(KeySemanticResolver::resolve(sine, math, KeyAction::PRESS).semantic ==
+          SemanticId::sin);
+    modifiers.pressRecall();
+    CHECK(KeySemanticResolver::resolve(KeyCode::ADD, math, KeyAction::PRESS)
+              .code == KeyCode::ADD);  // no variable: an ordinary key
+    modifiers.pressStore();
+    CHECK(KeySemanticResolver::resolve(sine, math, KeyAction::PRESS).semantic ==
+          SemanticId::alpha_D);
+    modifiers.reset();
+}
+
+// The program editors need every printable character, on one key each.
+void everyCharacterCanBeTyped() {
+    for (const auto context : {InputContext::Code, InputContext::Text}) {
+        std::map<std::string, int> typed;
+        for (const auto& key : kBoardKeys) {
+            for (int plane = 0; plane < 4; ++plane) {
+                const auto resolved = numos::board::planeDefinition(
+                    key, context, numos::input::KeyPlane(plane));
+                if (resolved.text && *resolved.text) ++typed[resolved.text];
+            }
+        }
+        for (char c = ' '; c <= '~'; ++c) {
+            if (c == '`' || c == '~') continue;  // not in the stock layout
+            if (context == InputContext::Text && c >= 'A' && c <= 'Z') continue;
+            if (typed.count(std::string(1, c)) == 0) {
+                std::printf("context %d: no key for %c\n", int(context), c);
+            }
+            CHECK(typed.count(std::string(1, c)) != 0);
+        }
+    }
+}
+
+// Whatever the stock keypad can do in a formula must stay possible, except
+// for its keys that have no effect in any app.
+void nothingLost() {
+    std::set<int> board;
+    std::set<int> codes;
+    for (const auto& key : kBoardKeys) {
+        for (int plane = 0; plane < 4; ++plane) {
+            const auto resolved = numos::board::planeDefinition(
+                key, InputContext::Math, numos::input::KeyPlane(plane));
+            board.insert(int(resolved.semantic));
+            codes.insert(int(resolved.legacyCode));
+        }
+    }
+    for (const auto& planes : numos::input::kMathPlaneDefinitions) {
+        for (const auto& definition : planes) {
+            if (definition.legacyCode == KeyCode::NONE) continue;
+            if (codes.count(int(definition.legacyCode))) continue;
+            // BACK is the power key; Settings has an action of its own;
+            // FREE_EQ only repeats FORMAT.
+            if (definition.legacyCode == KeyCode::BACK ||
+                definition.legacyCode == KeyCode::SETUP ||
+                definition.legacyCode == KeyCode::FREE_EQ) continue;
+            std::printf("lost: semantic %d, code %d\n",
+                        int(definition.semantic), int(definition.legacyCode));
+            CHECK(!"stock function lost");
+        }
+    }
+    for (const auto semantic :
+         {SemanticId::asin, SemanticId::acos, SemanticId::atan,
+          SemanticId::left_bracket, SemanticId::right_bracket,
+          SemanticId::engineering_notation, SemanticId::deep_sleep_off}) {
+        CHECK(board.count(int(semantic)) != 0);
+    }
+    for (int i = 0; i < 26; ++i) {
+        if (i == 23 || i == 24) continue;  // X and Y are the variables x and y
+        CHECK(board.count(int(SemanticId::alpha_A) + i) != 0);
+    }
+}
+
+void serialRoutes() {
+    using numos::board::routeFor;
+    for (const KeyCode code :
+         {KeyCode::NUM_5, KeyCode::ENTER, KeyCode::EXE, KeyCode::LESS,
+          KeyCode::TOOLBOX, KeyCode::CONST_PI, KeyCode::ALPHA_C, KeyCode::MODE,
+          KeyCode::VAR_X, KeyCode::STO, KeyCode::F2}) {
+        CHECK(routeFor(code).found);
+    }
+    const auto route = routeFor(KeyCode::ALPHA_C);
+    CHECK(route.alpha && !route.shift);
+    CHECK(route.row * 10 + route.col == stockIndexOf(KeyCode::TOOLBOX));
+    CHECK(!routeFor(KeyCode::NONE).found);
 }
 
 // ── Keyboard driver with the TCA8418 model ──
@@ -188,9 +328,9 @@ void everyKeyArrives() {
         const auto events = drain(keyboard);
         CHECK(events.size() == 2);
         if (events.size() != 2) continue;
-        CHECK(events[0].code == key.key);
+        CHECK(events[0].code == key.carrier);
         CHECK(events[0].action == KeyAction::PRESS);
-        CHECK(events[1].code == key.key);
+        CHECK(events[1].code == key.carrier);
         CHECK(events[1].action == KeyAction::RELEASE);
         CHECK(digitalRead(kKeyIntN) == HIGH);
     }
@@ -239,14 +379,14 @@ void repeatAndOverflow() {
     CHECK(digitalRead(kKeyIntN) == HIGH);
 }
 
-void shiftLessIsGreater() {
+void shiftReachesResolver() {
     resetBoard();
     Keyboard keyboard;
     keyboard.begin();
     auto& modifiers = vpam::KeyboardManager::instance();
     modifiers.reset();
     ::numos::input::ResolvedKey last;
-    for (const KeyCode key : {KeyCode::SHIFT, KeyCode::LESS}) {
+    for (const KeyCode key : {KeyCode::SHIFT, KeyCode::SIN}) {
         Wire.keypad.key(codeOf(key), true);
         Wire.keypad.key(codeOf(key), false);
         keyboard.update();
@@ -256,8 +396,7 @@ void shiftLessIsGreater() {
                                                 event.action);
         }
     }
-    CHECK(last.semantic == SemanticId::greater_than);
-    CHECK(last.code == KeyCode::GREATER);
+    CHECK(last.semantic == SemanticId::asin);
     CHECK(!modifiers.isShift());
 }
 
@@ -592,6 +731,30 @@ void emptyBatteryAndIdle() {
     CHECK(off >= 598'000 && off <= 600'000);
 }
 
+void shortPressGoesBack() {
+    numos::board::PowerKeyWatcher key;
+    uint32_t now = 0;
+    int back = 0, off = 0;
+    const auto hold = [&](const bool pressed, const uint32_t ms) {
+        for (const uint32_t end = now + ms; now < end; now += 2) {
+            off += key.update(pressed, now);
+            back += key.takeShortPress();
+        }
+    };
+    hold(true, 300);  // still held from switching on
+    hold(false, 100);
+    CHECK(back == 0 && off == 0);
+    hold(true, 100);
+    hold(false, 100);
+    CHECK(back == 1 && off == 0);
+    hold(true, 6);  // bounce
+    hold(false, 100);
+    CHECK(back == 1 && off == 0);
+    hold(true, 1000);
+    hold(false, 100);
+    CHECK(back == 1 && off == 1);
+}
+
 void keypadRecovers() {
     resetBoard();
     Wire.keypadPresent = false;
@@ -634,16 +797,20 @@ void keypadRecovers() {
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     layoutMatchesSchematic(argv[1]);
-    nothingLostWithoutGreaterKey();
+    printedLegends();
+    everyCharacterCanBeTyped();
+    nothingLost();
+    serialRoutes();
     everyKeyArrives();
     repeatAndOverflow();
-    shiftLessIsGreater();
+    shiftReachesResolver();
     panelStartsAndStops();
     bootDecisions();
     powerKeyLongPress();
     chargerCurrent();
     emptyBatteryAndIdle();
     keypadRecovers();
+    shortPressGoesBack();
     std::printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

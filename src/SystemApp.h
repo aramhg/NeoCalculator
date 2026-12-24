@@ -39,6 +39,9 @@
 #include "ui/Icons.h"
 #include "ui/MainMenu.h"
 #include "ui/SystemNotice.h"
+#if NUMOS_BOARD_CALC_S31
+#include "board/s31/KeyActions.h"
+#endif
 #include "input/LvglKeypad.h"
 #include "apps/CalculationApp.h"
 #include "apps/GrapherApp.h"
@@ -141,6 +144,9 @@ public:
 
     /** Shows a message for a moment, then turns the calculator off. */
     void powerOffBatteryEmpty();
+
+    /** Short press of the power key: one step back. */
+    void pressBack();
 #endif
 
 #if NUMOS_PRODUCTION_DEMO_PROFILE
@@ -214,6 +220,8 @@ private:
 #if NUMOS_BOARD_CALC_S31
     ui::SystemNotice _storageNotice;
     bool handleStorageNotice(const KeyEvent &ev);
+    numos::board::ActionHost actionHost();
+    bool _settingsRequested = false;
 #endif
 
     // ── Initialization ──

@@ -13,6 +13,7 @@ namespace numos::board {
 
 enum class PowerRequest {
     None,
+    Back,          // short press
     Off,           // long press, or nobody uses the calculator
     BatteryEmpty,  // tell the user, then turn off
 };

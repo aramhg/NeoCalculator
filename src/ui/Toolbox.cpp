@@ -424,7 +424,35 @@ size_t next(size_t pos) {if(pos>=s->queryLength)return s->queryLength;++pos;whil
 }
 bool active(){return bool(s);}
 bool searching(){return s && s->queryFocus;}
+namespace {
+DirectInsert direct;
+bool insertDirect(const Receiver& receiver) {
+    const auto item=direct;direct={};
+    bool done=false;
+#if defined(__cpp_exceptions)
+    try {
+#endif
+        if(item.call) {
+            done=(receiver.capabilities&Cas) && receiver.cursor->insertCall(item.call);
+        } else {
+            const auto* entry=find(item.entry);
+            if(entry && available(*entry,receiver.capabilities)) {
+                auto prepared=prepare(*entry);
+                done=receiver.cursor->insertPrepared(std::move(prepared.node),prepared.slot,prepared.index);
+            }
+        }
+#if defined(__cpp_exceptions)
+    } catch(const std::bad_alloc&) {}
+#endif
+    if(!done) {StatusBar::showKeyNotice(tr("Not available here","No disponible aquí"));return false;}
+    if(receiver.committed)receiver.committed(receiver.owner);
+    return true;
+}
+}
+void insertNext(const DirectInsert item) {direct=item;}
+const DirectInsert& directInsert() {return direct;}
 bool open(lv_obj_t* parent,Receiver receiver) {
+    if(directInsertPending())return receiver.cursor && insertDirect(receiver);
     TOOLBOX_MEASURE(0);
     if(s || !parent || !receiver.cursor || !receiver.cursor->rootRow())return false;
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN

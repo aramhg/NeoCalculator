@@ -1,6 +1,8 @@
 #include "KeySemanticResolver.h"
 
-#if NUMOS_BOARD_CALC_S31
+#include "../Config.h"
+
+#if NUMOS_DELI_KEYPAD
 #include "../board/s31/KeyLayout.h"
 #endif
 
@@ -33,16 +35,14 @@ std::size_t KeySemanticResolver::mappingIndex(const KeyCode physicalCode) {
     return kInvalidIndex;
 }
 
-const KeyPlaneDefinition& KeySemanticResolver::definition(
+KeyPlaneDefinition KeySemanticResolver::definition(
     const InputContext context,
     const std::size_t index,
     const KeyPlane plane) {
-#if NUMOS_BOARD_CALC_S31
-    // This board has no '>' key; its symbols sit on SHIFT/ALPHA planes.
-    const auto& planes = context == InputContext::Code ? kCodePlaneDefinitions
-                       : context == InputContext::Text ? kTextPlaneDefinitions
-                                                       : kMathPlaneDefinitions;
-    return board::boardPlaneDefinition(planes, index, plane);
+#if NUMOS_DELI_KEYPAD
+    const auto* key = board::keyByCarrier(kProductionKeypadMap[index].keyCode);
+    return key ? board::planeDefinition(*key, context, plane)
+               : KeyPlaneDefinition{SemanticId::none, KeyCode::NONE, "", false};
 #else
     const auto planeIndex = static_cast<std::size_t>(plane);
     switch (context) {
@@ -78,7 +78,16 @@ ResolvedKey KeySemanticResolver::resolve(const KeyCode physicalCode,
                 KeyPlane::Primary};
     }
 
-    const KeyPlane plane = activePlane(modifiers);
+    KeyPlane plane = activePlane(modifiers);
+#if NUMOS_DELI_KEYPAD
+    if ((modifiers.isStore() || modifiers.isRecall()) &&
+        action == KeyAction::PRESS) {
+        // The variable is chosen by its letter; ALPHA is not needed.
+        const auto* key = board::keyByCarrier(physicalCode);
+        if (key && board::holdsVariable(*key)) plane = KeyPlane::Alpha;
+        if (modifiers.isRecall()) modifiers.endPrefix();
+    }
+#else
     // Software result-format menu. Keep the electrical/legend map intact;
     // Shift+FORMAT remains TABLE, Code/Text retain their existing planes.
     if (context == InputContext::Math && physicalCode == KeyCode::FORMAT &&
@@ -86,7 +95,8 @@ ResolvedKey KeySemanticResolver::resolve(const KeyCode physicalCode,
         if (action == KeyAction::PRESS) modifiers.consumeForPlane(true, true);
         return {true, KeyCode::FORMAT_MENU, SemanticId::none, "", plane};
     }
-    const auto& resolved = definition(context, index, plane);
+#endif
+    const auto resolved = definition(context, index, plane);
     ResolvedKey out{
         true,
         // WHY: an implemented semantic with no legacy KeyCode must remain a

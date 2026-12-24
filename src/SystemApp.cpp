@@ -262,7 +262,7 @@ void SystemApp::begin() {
         _filesystemMounted = false;
 #if NUMOS_BOARD_CALC_S31
         _storageNotice.show("Saved data is damaged.\n\n"
-                            "EXE: erase it and start fresh\n"
+                            "[=]: erase it and start fresh\n"
                             "Any other key: go on without saving");
 #endif
 #if NUMOS_PRODUCTION_DEMO_PROFILE
@@ -313,6 +313,39 @@ bool SystemApp::handleStorageNotice(const KeyEvent &ev) {
         }
     }
     return true;
+}
+
+numos::board::ActionHost SystemApp::actionHost() {
+    using numos::board::Editor;
+    const auto sendKey = [](void* self, const KeyCode code) {
+        KeyEvent event{};
+        event.code = code;
+        event.action = KeyAction::PRESS;
+        static_cast<SystemApp*>(self)->handleKey(event);
+    };
+    const auto openSettings = [](void* self) {
+        auto* app = static_cast<SystemApp*>(self);
+        if (app->_mode == Mode::APP_SETTINGS) return;
+        // update() opens Settings once the old app is gone: its screen is
+        // still part of the fade to the menu.
+        if (app->_mode != Mode::MENU) app->returnToMenu();
+        app->_settingsRequested = true;
+    };
+    const Editor editor = _mode == Mode::APP_CALCULATION ? Editor::Calculation
+                        : _mode == Mode::APP_EQUATIONS   ? Editor::Equations
+                        : _mode == Mode::APP_CALCULUS    ? Editor::Calculus
+                        : _mode == Mode::APP_GRAPHER     ? Editor::Grapher
+                                                         : Editor::None;
+    return {this, sendKey, openSettings, editor, _calcApp};
+}
+
+void SystemApp::pressBack() {
+    KeyEvent event{};
+    event.code = KeyCode::BACK;
+    for (const KeyAction action : {KeyAction::PRESS, KeyAction::RELEASE}) {
+        event.action = action;
+        handleKey(event);
+    }
 }
 
 void SystemApp::powerOffBatteryEmpty() {
@@ -434,6 +467,14 @@ void SystemApp::update() {
         _pendingTeardownMode = Mode::MENU;  // mark as done
         Serial.println("[RTM] Deferred teardown complete.");
     }
+
+#if NUMOS_BOARD_CALC_S31
+    if (_settingsRequested && _pendingTeardownMode == Mode::MENU) {
+        _settingsRequested = false;
+        constexpr int kSettingsApp = 10;
+        if (_mode == Mode::MENU) launchApp(kSettingsApp);
+    }
+#endif
 
 #if !NUMOS_PRODUCT_BOARD
     _keypad.update();
@@ -688,6 +729,12 @@ void SystemApp::handleKey(const KeyEvent &rawEvent) {
 #if NUMOS_BOARD_CALC_S31
     if (handleStorageNotice(rawEvent)) return;
 #endif
+#if NUMOS_BOARD_CALC_S31
+    // A release carries only the position of the key. ALPHA + MODE opens the
+    // toolbox; letting MODE go must not count as HOME, which closes it.
+    if (rawEvent.action == KeyAction::RELEASE && rawEvent.row >= 0 &&
+        rawEvent.code == KeyCode::HOME) return;
+#endif
     if (rawEvent.action == KeyAction::RELEASE && ui::toolbox::handle(rawEvent)) return;
     // Only act on PRESS and REPEAT (no duplicate processing)
     if (rawEvent.action != KeyAction::PRESS &&
@@ -721,6 +768,11 @@ void SystemApp::handleKey(const KeyEvent &rawEvent) {
         _shiftActive = modifierStatus.isShift();
         _alphaActive = modifierStatus.isAlpha();
         if (!resolved.dispatch) return;
+#if NUMOS_BOARD_CALC_S31
+        if (numos::board::handleAction(resolved, ev.action, actionHost())) {
+            return;
+        }
+#endif
         ev.code = resolved.code;
         ev.semanticId = static_cast<uint16_t>(resolved.semantic);
         ev.text = resolved.text;

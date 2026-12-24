@@ -42,12 +42,18 @@ public:
                _alpha == ModifierPhase::Locked;
     }
     bool isStore() const { return _store; }
+    // Prefix keys of the Deli keypad; the next key ends them.
+    bool isRecall() const { return _prefix == Prefix::Recall; }
+    bool isHyperbolic() const { return _prefix == Prefix::Hyperbolic; }
 
     void pressShift();
     void longPressShift();
     void pressAlpha();
     void longPressAlpha();
     void pressStore();
+    void pressRecall() { reset(); _prefix = Prefix::Recall; }
+    void pressHyperbolic() { reset(); _prefix = Prefix::Hyperbolic; }
+    void endPrefix() { _prefix = Prefix::None; }
 
     // Compatibility behavior: consume all active one-shot modifiers.
     void consumeModifier();
@@ -71,6 +77,8 @@ private:
     ModifierPhase _shift;
     ModifierPhase _alpha;
     bool _store;
+    enum class Prefix : uint8_t { None, Recall, Hyperbolic };
+    Prefix _prefix = Prefix::None;
 };
 
 } // namespace vpam

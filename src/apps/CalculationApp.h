@@ -49,6 +49,7 @@
 #include <vector>
 #include <memory>
 #include <string>
+#include "../Config.h"
 #include "../math/MathAST.h"
 #include "../math/CursorController.h"
 #include "../math/MathEvaluator.h"
@@ -102,6 +103,11 @@ public:
 
     /** Close the topmost app-owned surface. False means SystemApp may exit. */
     bool navigateBack();
+#if NUMOS_DELI_KEYPAD
+    void addToMemory(bool subtract);              // M+ and M-
+    void engineeringBack();                       // SHIFT + ENG
+    numos::toolbox::Identity nextAngleUnit();     // degrees, minutes, seconds
+#endif
 
 #ifdef NATIVE_SIM
     // ── Sonda de prueba (SOLO emulador, read-only) ────────────────────────
@@ -289,6 +295,9 @@ private:
 
     /// Ejecuta la acción STO: guarda Ans en la variable indicada
     void executeStore(char varName);
+#if NUMOS_DELI_KEYPAD
+    bool evaluateEntry();
+#endif
 
     // ── Educational step-by-step helpers ─────────────────────────────────
     void generateEduSteps();          ///< Generate step-by-step breakdown

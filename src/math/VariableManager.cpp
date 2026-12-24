@@ -73,6 +73,7 @@ int VariableManager::nameToIndex(char name) {
         case 'z': return 8;
         case VAR_ANS:    return 9;
         case VAR_PREANS: return 10;
+        case 'M': return 11;  // after the others: older files stay readable
         default:  return -1;
     }
 }
@@ -134,6 +135,7 @@ const char* VariableManager::variableLabel(char name) {
         case 'D': return "D";
         case 'E': return "E";
         case 'F': return "F";
+        case 'M': return "M";
         case 'x': return "x";
         case 'y': return "y";
         case 'z': return "z";
@@ -194,7 +196,7 @@ bool VariableManager::validatePersistentValue(const ExactVal& value) {
 bool VariableManager::saveToFlash() { return writeSnapshot(); }
 
 bool VariableManager::clearForSession(char name) {
-    const int index=nameToIndex(name);if(index<0 || index>=6)return false;
+    const int index=nameToIndex(name);if(index<0 || (index>=6 && name!='M'))return false;
     // Prepare the error value before touching the file; moving it cannot fail.
     ExactVal empty=ExactVal::makeError("Session only");
     if(!writeSnapshot(index))return false;

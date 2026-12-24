@@ -22,7 +22,7 @@ public:
 
 private:
     static std::size_t mappingIndex(KeyCode physicalCode);
-    static const KeyPlaneDefinition& definition(InputContext context,
+    static KeyPlaneDefinition definition(InputContext context,
                                                 std::size_t index,
                                                 KeyPlane plane);
 };

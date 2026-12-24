@@ -135,6 +135,8 @@ public:
     /// Store the canonical Ans. Non-scalar values are session-only: this does
     /// not encode a stale scalar into the persistent ExactVal file.
     bool storeAns(char varName);
+    /// Stores a result without making it Ans. Not for physical quantities.
+    bool storeResult(char varName, const CalculationEvaluation&, const vpam::ExactVal* mirror);
     bool commitQuantityAns(quantity::Owned);
     bool commitResultAns(const CalculationEvaluation&,const vpam::ExactVal* mirror);
     bool ansIsQuantity() const;
@@ -171,13 +173,13 @@ private:
         quantity::Owned quantity; // immutable canonical value, session only
     };
 
-    static int sessionIndex(char varName);           // A-F,'#','$' -> 0..7
+    static int sessionIndex(char varName);           // A-F,'#','$',M -> 0..8
     static const char* giacNameFor(char varName);    // 'A'..'F', numos_Ans...
     void syncVariablesToGiac(std::string& diagnostic);
     ResultPresentation inputPresentation(const vpam::MathNode* root) const;
     static bool resolveQuantity(const void*,char,quantity::Value&);
 
-    SessionExact _session[8];
+    SessionExact _session[9];
 };
 
 } // namespace numos

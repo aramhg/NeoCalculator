@@ -21,6 +21,16 @@ struct Receiver {
     bool filterUnitFamilies=false;
 };
 bool open(lv_obj_t* parent, Receiver receiver);
+// A key that stands for one toolbox entry. While set, open() inserts the entry
+// into the receiver's formula and shows no window. A call (a function of
+// MathInputCalls.h) takes the operand before the cursor as first argument.
+struct DirectInsert {
+    numos::toolbox::Identity entry{};
+    const char* call=nullptr;
+};
+void insertNext(DirectInsert);
+const DirectInsert& directInsert();
+inline bool directInsertPending() {return directInsert().entry.id || directInsert().call;}
 bool active();
 bool searching();
 bool handle(const KeyEvent&);  // true means exclusively consumed, including releases
