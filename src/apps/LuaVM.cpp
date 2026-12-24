@@ -70,6 +70,9 @@ bool LuaVM::init(MnaMatrix* mna, MCUComponent* mcu) {
         return false;
     }
     luaL_openlibs(static_cast<lua_State*>(_luaState));
+    // The locale belongs to the whole program. With a decimal comma every number that is
+    // written or read after the script would be wrong.
+    luaL_dostring(static_cast<lua_State*>(_luaState), "os.setlocale = nil");
     // Install instruction counter hook: yield every 500k instructions (~5ms)
     lua_sethook(static_cast<lua_State*>(_luaState), luaCountHook, LUA_MASKCOUNT, 500000);
     snprintf(_errorMsg, sizeof(_errorMsg), "Lua ready");

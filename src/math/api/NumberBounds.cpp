@@ -182,7 +182,7 @@ Maybe integer(const std::string& text) {
 
 Maybe boundsAt(const EngineResultNode& node, int depth) {
     using K = EngineNodeKind;
-    if (depth > limits::kMaxTreeDepth || !wellFormed(node)) return std::nullopt;
+    if (depth > limits::kMaxTreeDepth || !wellFormedNode(node)) return std::nullopt;
     if (node.kind == K::Integer) return integer(node.text);
     if (node.kind == K::Pi) return pi();
     if (node.kind == K::EulerE) return expAt(1);

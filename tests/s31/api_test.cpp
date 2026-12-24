@@ -3,6 +3,7 @@
 // the service guarantees. Host only; built with NUMOS_MATH_AST_TEST_ALLOCATOR.
 
 #include <cfloat>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -2111,6 +2112,40 @@ static void serviceEngines() {
           "without an engine nothing is supported");
 }
 
+// The decimal point of the program is not the one of a number in a result.
+static void localeTests() {
+    const auto accepted = [] {
+        const auto decimal = [](const std::string& text) {
+            Answer answer = exactAnswer("7");
+            answer.approximate = MathValue{node(EngineNodeKind::Decimal, text.c_str()), nullptr};
+            answer.approximateText = text;
+            return consistent(ask(EvaluateOp{frozenThird()}), success(Values{{answer}}));
+        };
+        const std::string small = "0." + std::string(400, '0') + "1", large = "1" + std::string(400, '0');
+        bool ok = true;
+        for (const std::string& text : {std::string("0.5"), std::string("-12.25"), std::string("1.5e-30"),
+                                        std::string("1.7976931348623157e308"), std::string("0.017976931348623157E+310"),
+                                        std::string("17976931348623157.0e292"), std::string("1.5e-99999999999999999999"),
+                                        small, small + "e400", large + ".5e-200", std::string("0.0e999")})
+            ok = ok && decimal(text);
+        for (const std::string& text : {std::string("0,5"), std::string("1.8e308"), std::string("0.18e309"),
+                                        std::string("1.5e999"), std::string("1.5e99999999999999999999"),
+                                        std::string(".5"), std::string("5."), std::string("1.5e"), std::string("+1.5"),
+                                        std::string("1.5 "), std::string("0x1.8"), std::string("nan"), large + ".5"})
+            ok = ok && !decimal(text);
+        return ok;
+    };
+    check(accepted(), "the texts of a decimal number");
+    const std::string before = std::setlocale(LC_ALL, nullptr);
+    const char* found = nullptr;
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "ru_RU.UTF-8", "ru_RU.utf8", "ru_RU", "German"})
+        if (!found) found = std::setlocale(LC_ALL, name);
+    const bool comma = found && *std::localeconv()->decimal_point == ',';
+    if (comma) check(accepted(), "the same with a decimal comma in the locale");
+    std::setlocale(LC_ALL, before.c_str());
+    if (!comma) std::printf("no locale with a decimal comma here: not tested\n");
+}
+
 int main() {
     freezeTests();
     ownershipTests();
@@ -2124,6 +2159,7 @@ int main() {
     familyMatrix();
     nodeMatrix();
     numberBounds();
+    localeTests();
     enumMatrix();
     requestMatrix();
     quantityMatrix();

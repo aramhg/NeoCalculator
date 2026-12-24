@@ -41,6 +41,23 @@ bool infinite(const EngineResultNode& node) {
            node.kind == EngineNodeKind::UnsignedInfinity;
 }
 
+// Is the number small enough for a double? strtod() reads the decimal point that the
+// locale of the program has, so it gets the number without one: 1.5e3 is 15e2.
+bool fitsDouble(std::string text) {
+    const size_t e = text.find_first_of("eE");
+    long long exponent = 0;
+    if (e != std::string::npos) {
+        exponent = std::clamp(std::strtoll(text.c_str() + e + 1, nullptr, 10), -1000000000LL, 1000000000LL);
+        text.resize(e);
+    }
+    const size_t point = text.find('.');
+    if (point != std::string::npos) {
+        exponent -= static_cast<long long>(text.size() - point - 1);
+        text.erase(point, 1);
+    }
+    text += "e" + std::to_string(exponent);
+    return std::isfinite(std::strtod(text.c_str(), nullptr));
+}
 // -12, 0.5, 1.5e-30: no plus in front and a digit on both sides of the point.
 bool decimalText(const std::string& text) {
     if (text.empty()) return false;
@@ -52,7 +69,7 @@ bool decimalText(const std::string& text) {
         if (at < text.size() && (text[at] == '+' || text[at] == '-')) ++at;
         if (!digits(text, at)) return false;
     }
-    return at == text.size() && std::isfinite(std::strtod(text.c_str(), nullptr));
+    return at == text.size() && fitsDouble(text);
 }
 // A part of a fraction: 3, i, -i or 2+3i. Giac writes 1/(2+i) with such a part.
 bool wholeNumber(const EngineResultNode& node) {
@@ -95,7 +112,7 @@ bool integerText(const std::string& text) {
     return digits(text, at) && at == text.size() && (text[first] != '0' || text == "0");
 }
 
-bool wellFormed(const EngineResultNode& node) {
+bool wellFormedNode(const EngineResultNode& node) {
     using K = EngineNodeKind;
     const size_t children = node.children.size();
     const std::string& text = node.text;

@@ -29,9 +29,10 @@ namespace numos::api {
 /// Each integer has one spelling: no -0 and no 007, so "0" is the only zero.
 bool integerText(const std::string& text);
 
-/// The text, the number of children and the other fields that go with the kind. Of the
-/// children only what the kind asks of them, such as the integers of a fraction: ask it
-/// for every node of a tree, the parent first.
-bool wellFormed(const EngineResultNode& node);
+/// Of this node only: the text, the number of children and the other fields that go with
+/// the kind. Of a child only the kind that is needed here: the parts of a fraction are
+/// integers, but whether their texts are digits is not asked. So it says nothing about a
+/// tree until it has been asked for every node, the parent first.
+bool wellFormedNode(const EngineResultNode& node);
 
 }  // namespace numos::api

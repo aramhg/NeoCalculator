@@ -495,7 +495,7 @@ struct Agrees {
     // Counts depth from 0 at the root, as the conversion from an engine does.
     bool whole(const EngineResultNode& node, bool exact, uint32_t& nodes, unsigned depth) const {
         const auto& limits = request.context.limits;
-        if (!wellFormed(node) || (exact && node.kind == EngineNodeKind::Decimal) ||
+        if (!wellFormedNode(node) || (exact && node.kind == EngineNodeKind::Decimal) ||
             ++nodes > limits.resultNodes || depth > limits.resultDepth)
             return false;
         return std::all_of(node.children.begin(), node.children.end(),
