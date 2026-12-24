@@ -11,25 +11,11 @@
 #include <cstddef>
 #include <string_view>
 
+#include "../api/MathLimits.h"
+
 namespace numos::enginecontract {
 
-inline constexpr int kMaxTreeDepth = 40;
-inline constexpr int kMaxTreeNodes = 400;
-inline constexpr std::size_t kMaxSourceBytes = 2000;
-
-// MATH-RESULTS-01: presentation limits are deliberately lower than Giac's
-// general expression limits.  They bound both conversion-time ownership and
-// the fixed-capacity geometry used by MathAST layout on the ESP32-S3.
-inline constexpr int kMaxResultDepth = 12;
-inline constexpr int kMaxResultNodes = 256;
-inline constexpr int kMaxListElements = 32;
-inline constexpr int kMaxSetElements = 32;
-inline constexpr int kMaxMatrixRows = 6;
-inline constexpr int kMaxMatrixColumns = 6;
-inline constexpr int kMaxMatrixCells = 36;
-inline constexpr int kMaxPiecewiseBranches = 6;
-inline constexpr int kMaxRenderedWidth = 4096;
-inline constexpr int kMaxRenderedHeight = 1024;
+using namespace limits;   // the values live in the public API
 
 // WHY: all public adapters accept the same ASCII identifier grammar.  Maximum
 // length and reserved-name policy remain caller-owned because those contracts

@@ -31,8 +31,8 @@ namespace numos {
 /**
  * GIAC-B01 — engine-owned structural view of one evaluation result.
  *
- * The tree describes the SHAPE of the Giac result (integer, fraction, sum,
- * power, ...) without exposing giac::gen. Consumers (the Calculation result
+ * The tree describes the SHAPE of the result (integer, fraction, sum,
+ * power, ...) without exposing any engine type. Consumers (the Calculation result
  * bridge) turn it into MathAST for Natural Display; anything the tree cannot
  * describe is marked Unsupported so the caller falls back to the printed
  * exactText — never to a re-evaluation.
@@ -54,7 +54,7 @@ enum class EngineNodeKind : uint8_t {
     Root,              // children = { radicand, integer degree } (x^(1/n))
     Function,          // text = function name, children = arguments
     Pi,                // the constant pi
-    EulerE,            // the constant e (Giac exp(1))
+    EulerE,            // the constant e
     ImagUnit,          // the imaginary unit
     PlusInfinity,
     MinusInfinity,
@@ -67,7 +67,7 @@ enum class EngineNodeKind : uint8_t {
     Interval,          // children = { lower, upper }; endpoint flags
     Piecewise,         // children = cond,expr pairs, optional final otherwise expr
     Complex,           // children = { re, im }
-    Unevaluated,       // 1 child: a valid call that Giac left unevaluated
+    Unevaluated,       // 1 child: a valid call the engine left unevaluated
     Undefined,         // explicit undefined sentinel (never reusable)
     Unsupported        // shape outside this contract (text = printed form)
 };

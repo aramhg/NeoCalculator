@@ -63,6 +63,8 @@ numos_s31_test(api_test
     ${FONT_SOURCES})
 find_package(Threads REQUIRED)
 target_link_libraries(api_test PRIVATE Threads::Threads)
+# api_test ends the memory of a copy at a chosen allocation.
+target_compile_definitions(api_test PRIVATE NUMOS_MATH_AST_TEST_ALLOCATOR)
 
 foreach(test IN ITEMS math_test api_test)
     target_compile_options(${test} PRIVATE -fno-sanitize-recover=undefined)
@@ -71,6 +73,7 @@ endforeach()
 add_test(NAME board COMMAND board_test "${S31_TESTS}/keys-9x6.csv")
 add_test(NAME math COMMAND math_test)
 add_test(NAME api COMMAND api_test)
+add_test(NAME api_dependencies COMMAND "${Python3_EXECUTABLE}" "${S31_TESTS}/api_deps.py")
 add_custom_target(s31-tests DEPENDS board_test math_test api_test)
 
 # --- ESP32-S31 firmware ----------------------------------------------------

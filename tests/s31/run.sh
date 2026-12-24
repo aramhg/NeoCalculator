@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Host tests of the ESP32-S31 board code. Needs g++ only.
+# Host tests of the ESP32-S31 board code and the math API. Needs g++ and Python 3.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -29,8 +29,10 @@ g++ -std=gnu++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize
     -o "$out/math_test"
 "$out/math_test"
 
+python3 "$here/api_deps.py"
+
 g++ -std=gnu++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -I "$here/fakes" -I "$root/src" \
+    -DNUMOS_MATH_AST_TEST_ALLOCATOR -I "$here/fakes" -I "$root/src" \
     "$here/api_test.cpp" \
     "$root/src/math/api/MathApi.cpp" \
     "$root/src/math/MathAST.cpp" \

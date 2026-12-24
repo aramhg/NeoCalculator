@@ -18,12 +18,13 @@
  * never included by an application.
  *
  * An engine returns nullptr for an ability it does not have. It fills status,
- * completeness, payload and diagnostics; the worker fills id and client.
+ * completeness, payload and diagnostics; the worker fills id and client and
+ * checks the result with consistent() before it publishes it.
  */
 
 #pragma once
 
-#include "MathApi.h"
+#include "../api/MathApi.h"
 
 namespace numos::api {
 
@@ -51,7 +52,7 @@ public:
 class IMathEngine {
 public:
     virtual ~IMathEngine() = default;
-    virtual EngineId id() const = 0;
+    virtual const char* name() const = 0;   // for the worker's log only
     virtual MathResult evaluate(const EvaluateOp&, const EvaluationContext&) = 0;
     virtual MathResult transform(const TransformOp&, const EvaluationContext&) = 0;
     virtual ISolver* solver() { return nullptr; }
