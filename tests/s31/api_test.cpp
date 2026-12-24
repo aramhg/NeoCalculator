@@ -2,14 +2,18 @@
 // The math API contract: what a request owns, what a result may say, and what
 // the service guarantees. Host only; built with NUMOS_MATH_AST_TEST_ALLOCATOR.
 
+#include <atomic>
 #include <cfloat>
 #include <clocale>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <new>
 #include <random>
 #include <set>
@@ -2178,6 +2182,66 @@ static void serviceStop() {
     std::printf("stop: %d cancelled, %d finished, %d refused\n", cancelled, finished, refused);
 }
 
+// The end of a service whose worker has its own loop around runOne(): stop(), join the
+// worker, destroy. The address and thread sanitizers watch the objects.
+static void serviceEnd() {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool inside = false, go = false;
+    ScriptedEngine engine;
+    engine.answer = [&] {
+        std::unique_lock<std::mutex> lock(mutex);
+        inside = true;
+        changed.notify_all();
+        changed.wait(lock, [&] { return go; });
+        return success(Values{{exactAnswer("7")}});
+    };
+    for (const bool read : {true, false}) {
+        inside = go = false;
+        engine.evaluated = 0;
+        auto service = std::make_unique<MathService>(std::vector<IMathEngine*>{&engine});
+        const ClientId client = service->open();
+        std::vector<RequestId> ids;
+        for (int i = 0; i < 3; ++i) {
+            auto request = thirdRequest();
+            request.client = client;
+            ids.push_back(service->submit(std::move(request)));
+        }
+        std::atomic<bool> leave{false};
+        std::thread worker([&] {
+            while (!leave) if (!service->runOne()) std::this_thread::yield();
+        });
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            changed.wait(lock, [&] { return inside; });
+        }
+        // The engine cannot return yet, so stop() came back during runOne().
+        leave = true;
+        service->stop();
+        const bool running = service->busy();
+        MathResult result;
+        bool right = service->poll(client, result) && result.id == ids[1] && result.status == MathStatus::Cancelled;
+        service->stop();
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            go = true;
+            changed.notify_all();
+        }
+        worker.join();
+        check(running && right && !service->busy() && engine.evaluated == 1,
+              "stop() does not wait for runOne(), the join of the worker does");
+        // The results of the first and the third request are ready and not read.
+        service->stop();
+        if (read) {
+            right = service->poll(client, result) && result.id == ids[0] && result.status == MathStatus::Success;
+            right = right && service->poll(client, result) && result.id == ids[2] &&
+                    result.status == MathStatus::Cancelled && !service->poll(client, result);
+            check(right, "another stop() leaves the unread results as they are");
+        }
+        service.reset();
+    }
+}
+
 static void serviceEngines() {
     ScriptedEngine first, second;
     MathService service({&first, &second});
@@ -2243,6 +2307,14 @@ static void serviceEngines() {
     second.answer = [] { return refusal(MathErrorCode::ConvergenceFailure); };
     result = calls([] { return refusal(MathErrorCode::UnsupportedOperation); });
     check(result.diagnostics.code == MathErrorCode::ConvergenceFailure, "also when it was not the first");
+    result = calls([] { return refusal(MathErrorCode::ConvergenceFailure); }, &other);
+    const bool failed = other && result.status == statusOf(MathErrorCode::ConvergenceFailure) &&
+                        result.payload.index() == 0;
+    second.answer = [] { return refusal(MathErrorCode::UnsupportedOperation); };
+    result = calls([] { return refusal(MathErrorCode::UnsupportedOperation); }, &other);
+    check(failed && other && result.diagnostics.code == MathErrorCode::UnsupportedOperation &&
+              result.payload.index() == 0,
+          "when every engine refuses, the one result is a refusal");
 
     // Every operation goes to its own ability, of the first engine that has it.
     second.abilities = true;
@@ -2330,6 +2402,7 @@ int main() {
     stepsTests();
     serviceQueue();
     serviceStop();
+    serviceEnd();
     serviceEngines();
     {
         EchoEngine engine;

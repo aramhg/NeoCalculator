@@ -528,7 +528,8 @@ public:
     virtual void close(ClientId client) = 0;
 
     /// 0 when the client is not open, the queue is full or the service has stopped for
-    /// good, and then no result follows. An invalid request is accepted and answered with InvalidInput.
+    /// good, and then no result follows. An invalid request is accepted and answered
+    /// with InvalidInput.
     virtual RequestId submit(EvaluationRequest request) = 0;
 
     /// The one result of the request becomes Cancelled, even if another was

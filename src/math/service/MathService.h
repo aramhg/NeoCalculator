@@ -20,6 +20,11 @@
  * The UI task calls the five functions of IMathService. One other task, the worker,
  * calls work(), or runOne() when it has its own loop. Only the worker calls engines,
  * so an engine needs no lock.
+ *
+ * The end belongs to the code that made the service and its worker: call stop(), wait
+ * until the worker task has ended, and only then destroy the service, after it the
+ * engines. stop() is not a join. A worker with its own loop needs its own sign to leave
+ * it: runOne() says only that nothing waits.
  */
 
 #pragma once
@@ -61,9 +66,14 @@ public:
     void work();
     /// From any task, for good. At one point in time every waiting request becomes
     /// Cancelled, and submit() gives 0 from then on. A calculation that runs ends as
-    /// usual, its result too, and then work() returns. poll(), cancel() and close() go
-    /// on, so every accepted request still has its one result. The service may be
-    /// destroyed only after both stop() and work() have returned.
+    /// usual, its result too, and then work() returns; from runOne() the worker comes
+    /// back in the same way. poll(), cancel() and close() go on, so every accepted
+    /// request still has its one result. A second call changes nothing.
+    ///
+    /// Does not wait for the calculation: when stop() returns, the worker may still be
+    /// inside work() or runOne() and use this object. The service may be destroyed only
+    /// when the worker task has ended, or will never call it again, and no other task is
+    /// inside one of its functions, stop() included.
     void stop();
 
 private:
