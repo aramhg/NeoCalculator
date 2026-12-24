@@ -11,11 +11,13 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
 
 #include "math/engines/MathEngines.h"
+#include "math/tutor/TraceAllocator.h"
 #include "service_contract.h"
 
 using namespace numos;
@@ -490,19 +492,59 @@ static void requestTests() {
     check(!ok(sample), "a range grows");
     // 65535 * 65535 does not fit 32 bits of a signed number.
     sample.range = sample.secondRange = {0, 1, 65535};
-    check(validate(ask(sample)) == MathErrorCode::InputTooLarge, "a huge grid is refused");
+    check(validate(ask(sample)) == MathErrorCode::ResultTooLarge, "a huge grid is refused");
     sample.range = {0, 1, 320};
     sample.secondRange = {0, 1, 240};
     check(ok(sample), "a grid of the whole screen fits");
     sample.secondRange.points = 241;
-    check(!ok(sample), "one row more does not");
+    check(validate(ask(sample)) == MathErrorCode::ResultTooLarge, "one row more does not");
     sample.secondRange.points = 2;
     auto poor = ask(sample);
     poor.context.limits.resultBytes = 2 * 320 * sizeof(double);
     const bool enough = validate(poor) == MathErrorCode::None;
     --poor.context.limits.resultBytes;
-    check(enough && validate(poor) == MathErrorCode::InputTooLarge,
+    check(enough && validate(poor) == MathErrorCode::ResultTooLarge,
           "points that alone need more than the result may take are refused before");
+
+    poor.context.limits.inputNodes = 1;
+    check(validate(poor) == MathErrorCode::InputTooLarge, "the expression comes before the points");
+
+    // Coordinates that rounding would join.
+    const auto range = [&](double from, double to, uint16_t points) {
+        SampleOp op;
+        op.expression = e;
+        op.range = {from, to, points};
+        return validate(ask(op));
+    };
+    const double huge = std::numeric_limits<double>::max();
+    check(range(1e15, 1e15 + 320, 320) == MathErrorCode::None &&
+              range(1e16, 1e16 + 320, 320) == MathErrorCode::InvalidRequest &&
+              range(1, std::nextafter(1, 2), 2) == MathErrorCode::InvalidRequest &&
+              range(0, 5e-324, 2) == MathErrorCode::InvalidRequest &&
+              range(0, 1e-300, 320) == MathErrorCode::None &&
+              range(-huge, huge, 320) == MathErrorCode::InvalidRequest,
+          "a range has room for different points");
+    sample.range = {0, 1, 3};
+    sample.secondRange = {1e16, 1e16 + 4, 5};
+    check(validate(ask(sample)) == MathErrorCode::InvalidRequest, "also the second range");
+    // At the smallest accepted step the usual formulas give different points.
+    bool growing = true;
+    unsigned tried = 0;
+    std::mt19937_64 random(1);
+    for (int i = 0; i < 20000; ++i) {
+        const double from = std::ldexp(double(int64_t(random())), int(random() % 80) - 70);
+        const uint16_t points = uint16_t(2 + random() % 600);
+        const double unit = std::nextafter(std::fabs(from), huge) - std::fabs(from);
+        const double to = from + unit * (points - 1) * (4 + double(random() % 1000) / 80);
+        if (range(from, to, points) != MathErrorCode::None) continue;
+        ++tried;
+        const double step = (to - from) / (points - 1);
+        for (int k = 1; k < points; ++k)
+            growing = growing && from + step * k > from + step * (k - 1) &&
+                      from + (to - from) * k / (points - 1) >
+                          from + (to - from) * (k - 1) / (points - 1);
+    }
+    check(growing && tried > 1000, "accepted ranges give growing coordinates");
 
     EvaluationRequest request;
     request.operation = EvaluateOp{e};
@@ -526,12 +568,136 @@ static void requestTests() {
         copy.context.variables = values;
         return validate(copy) == MathErrorCode::None;
     };
+    check(!with(snapshot), "a scalar that nobody filled is not a value");
+    a.scalar.approximate = true;
+    a.scalar.approxVal = std::sqrt(2.0);
+    snapshot.values = {a};
     check(with(snapshot), "a snapshot with one variable");
     snapshot.values = {a, a};
     check(!with(snapshot), "a variable has one value");
-    a.scalarIsExact = a.scalar.approximate = true;
+    a.scalarIsExact = true;
     snapshot.values = {a};
     check(!with(snapshot), "a rounded scalar is not exact");
+    a.scalar = {};
+    a.scalar.num = 5;
+    snapshot.values = {a};
+    check(with(snapshot), "an exact scalar");
+    a.scalar.den = 0;
+    snapshot.values = {a};
+    check(!with(snapshot), "an exact scalar has a denominator");
+    a.scalar = {};
+    a.scalar.ok = false;
+    snapshot.values = {a};
+    check(!with(snapshot), "an error is not exact");
+    a.scalarIsExact = false;
+    snapshot.values = {a};
+    check(with(snapshot), "a value without a real number");
+}
+
+// ── The size of a result ────────────────────────────────────────────────
+
+// The smallest budget a result fits in.
+static uint32_t sizeOf(const MathResult& result) {
+    uint32_t low = 0, high = 1u << 24;
+    if (!withinResultBudget(result, high)) return UINT32_MAX;
+    while (low < high) {
+        const uint32_t middle = low + (high - low) / 2;
+        if (withinResultBudget(result, middle)) high = middle;
+        else low = middle + 1;
+    }
+    return low;
+}
+
+static void budgetTests() {
+    constexpr uint32_t e = kElementBytes;
+    check(sizeOf(MathResult{}) == 0 && withinResultBudget(MathResult{}, 0), "nothing takes nothing");
+    auto answer = exactAnswer("12345");
+    check(sizeOf(success(Values{{answer}})) == 2 * e + 10, "an answer, its text and its tree");
+    auto reserved = success(Values{{answer}});
+    std::get<Values>(reserved.payload).items[0].exactText.reserve(5000);
+    check(sizeOf(reserved) == 2 * e + 10, "spare capacity does not count");
+    auto warned = success(Values{{answer}});
+    warned.diagnostics.text = "1234567";
+    check(sizeOf(warned) == 2 * e + 17, "a warning counts");
+
+    auto value = std::make_shared<quantity::Value>();
+    value->coefficient = "981/100";
+    answer.exact->quantity = value;
+    check(sizeOf(success(Values{{answer}})) == 3 * e + 17, "a quantity counts");
+    auto uncertainty = std::make_shared<scientific::Uncertainty>();
+    uncertainty->count = 3;
+    value->uncertainty = uncertainty;
+    check(sizeOf(success(Values{{answer}})) == 6 * e + 17, "so do the sources of its uncertainty");
+
+    RootSet set;
+    set.exactText = "1234";
+    StructuredSolution root;
+    root.variable = "x";
+    root.exactText = root.approximateText = "2";
+    root.exactValue = integer("2").tree;
+    set.groups.push_back({{root, root}});
+    uint32_t expected = 4 + e + 2 * (2 * e + 4);
+    check(sizeOf(success(set)) == expected, "roots");
+    StructuredPeriodicFamily family;
+    family.variable = family.lhs = "x";
+    family.offset = "0";
+    family.period = "pi";
+    set.families.push_back(family);
+    expected += 3 * e + 5;
+    check(sizeOf(success(set)) == expected, "families");
+    set.restrictions.push_back({integer("1").tree, "1", 0});
+    set.bindings.push_back({"A", "1/3"});
+    expected += 2 * e + 2 + e + 4;
+    check(sizeOf(success(set)) == expected, "restrictions and variables");
+    // Without a weight for each element these would be almost free.
+    RootSet many;
+    many.groups.assign(40000, StructuredSolutionGroup{{StructuredSolution{}}});
+    check(!withinResultBudget(success(many), EvaluationLimits{}.resultBytes),
+          "very many small elements are not small");
+
+    check(sizeOf(success(Samples{{1, 2, 3}, {1, 2, 3}, {1}})) == 52, "points of a curve");
+    check(sizeOf(success(SampleGrid{2, 2, 0, 1, 0, 1, {1, 2, 3, 4}})) == 32, "points of a grid");
+
+    const auto chain = [](unsigned depth) {
+        EngineResultNode node;
+        for (unsigned i = 0; i < depth; ++i) {
+            EngineResultNode outer;
+            outer.children.push_back(std::move(node));
+            node = std::move(outer);
+        }
+        Answer out;
+        out.exact = MathValue{std::move(node), nullptr};
+        return success(Values{{out}});
+    };
+    check(withinResultBudget(chain(kDeepestTree), UINT32_MAX) &&
+              !withinResultBudget(chain(kDeepestTree + 1), UINT32_MAX),
+          "a tree too deep for the stack is refused");
+}
+
+// The application frees old steps while the worker makes new ones.
+static void stepsTests() {
+    using Bytes = tutor::Vector<char>;
+    auto old = std::make_unique<std::vector<Bytes>>();
+    for (int i = 0; i < 100; ++i) old->emplace_back(1000);
+    bool made = true;
+    {
+        tutor::ConstructionBudget budget;
+        std::vector<Bytes> steps;
+        const auto make = [&](int count) {
+            try {
+                for (int i = 0; i < count; ++i) steps.emplace_back(1000);
+                return true;
+            } catch (const std::bad_alloc&) {
+                return false;
+            }
+        };
+        std::thread application([&] { old.reset(); });
+        made = make(60);
+        application.join();
+        made = made && make(60);
+        check(made, "steps freed by another task do not disturb new ones");
+        check(!make(20), "the limit of new steps still holds");
+    }
 }
 
 // Answers an evaluation with the exact variable A and has no other ability.
@@ -554,6 +720,9 @@ static EvaluationRequest thirdRequest() {
     VariableValue a;
     a.name = 'A';
     a.exactText = "1/3";
+    a.scalar.num = 1;
+    a.scalar.den = 3;
+    a.scalarIsExact = true;
     request.context.variables.values.push_back(a);
     return request;
 }
@@ -583,6 +752,9 @@ static void ownershipTests() {
     VariableValue a;
     a.name = 'A';
     a.exactText = "1/3";
+    a.scalar.num = 1;
+    a.scalar.den = 3;
+    a.scalarIsExact = true;
     variables.values.push_back(a);
     request.context.variables = variables;
     variables.values[0].exactText = "7";
@@ -721,6 +893,8 @@ int main() {
     answerTests();
     rootTests();
     sampleTests();
+    budgetTests();
+    stepsTests();
     {
         QueueService service;
         const auto settle = [&] { service.settle(); };

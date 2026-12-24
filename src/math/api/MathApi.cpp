@@ -82,9 +82,17 @@ bool filled(const EvaluationLimits& l) {
            l.resultDepth && l.samplePoints && l.timeMs && l.resultBytes && l.engineBytes;
 }
 
+// Every way to calculate a point is wrong by a few units in the last place.
+bool distinct(const SampleRange& range) {
+    const double length = range.to - range.from;
+    const double end = std::max(std::fabs(range.from), std::fabs(range.to));
+    const double unit = end - std::nextafter(end, 0.0);
+    return std::isfinite(length) && length / (range.points - 1) >= 8.0 * unit;
+}
+
 bool filled(const SampleRange& range) {
     return std::isfinite(range.from) && std::isfinite(range.to) &&
-           range.from < range.to && range.points >= 2;
+           range.from < range.to && range.points >= 2 && distinct(range);
 }
 
 struct Valid {
@@ -116,7 +124,10 @@ bool valid(const VariableSnapshot& snapshot) {
     const auto& values = snapshot.values;
     for (auto it = values.begin(); it != values.end(); ++it) {
         if (!it->name || (it->exactText.empty() && !it->quantity)) return false;
-        if (it->scalarIsExact && (!it->scalar.ok || it->scalar.approximate)) return false;
+        const auto& scalar = it->scalar;
+        if (scalar.ok ? it->scalarIsExact == scalar.approximate : it->scalarIsExact) return false;
+        if (scalar.ok && !(scalar.approximate ? std::isfinite(scalar.approxVal) : scalar.den > 0))
+            return false;
         if (std::any_of(values.begin(), it,
                         [&](const VariableValue& other) { return other.name == it->name; }))
             return false;
@@ -124,7 +135,7 @@ bool valid(const VariableSnapshot& snapshot) {
     return true;
 }
 
-// Every expression of the operation, and the points it asks for.
+// Every expression of the operation.
 struct Fits {
     const EvaluationLimits& limits;
 
@@ -140,62 +151,82 @@ struct Fits {
     bool operator()(const IntegralOp& op) const {
         return one(op.expression) && one(op.lower) && one(op.upper);
     }
-    bool operator()(const SampleOp& op) const {
-        const bool curve = op.secondVariable.empty();
-        const uint64_t values = uint64_t(op.range.points) * (curve ? 1 : op.secondRange.points);
-        const uint64_t bytes = values * sizeof(double) * (curve ? 2 : 1);   // x and y, or G
-        return one(op.expression) && values <= limits.samplePoints && bytes <= limits.resultBytes;
-    }
+    bool operator()(const SampleOp& op) const { return one(op.expression); }
 };
+
+bool pointsFit(const Operation& operation, const EvaluationLimits& limits) {
+    const auto* op = std::get_if<SampleOp>(&operation);
+    if (!op) return true;
+    const bool curve = op->secondVariable.empty();
+    const uint64_t values = uint64_t(op->range.points) * (curve ? 1 : op->secondRange.points);
+    const uint64_t bytes = values * 8 * (curve ? 2 : 1);   // x and y, or G
+    return values <= limits.samplePoints && bytes <= limits.resultBytes;
+}
 
 // A value or NaN; an infinity is not a point.
 bool points(const std::vector<double>& values) {
     return std::none_of(values.begin(), values.end(), [](double v) { return std::isinf(v); });
 }
 
-// What a payload keeps in memory. Counted by size, not by capacity.
-struct Bytes {
-    uint64_t operator()(std::monostate) const { return 0; }
-    uint64_t operator()(const Values& values) const {
-        uint64_t sum = 0;
-        for (const auto& item : values.items) {
-            sum += sizeof item + item.exactText.size() + item.approximateText.size();
-            if (item.exact) sum += tree(item.exact->tree);
-            if (item.approximate) sum += tree(item.approximate->tree);
-        }
-        return sum;
+// Takes the content of a result from what is left of the budget. Subtracting
+// cannot overflow, and it stops as soon as nothing is left.
+struct Budget {
+    uint64_t left;
+
+    bool take(uint64_t count, uint64_t each = 1) {
+        if (count > left / each) return false;
+        left -= count * each;
+        return true;
     }
-    uint64_t operator()(const RootSet& set) const {
-        uint64_t sum = set.exactText.size();
-        for (const auto& group : set.groups)
-            for (const auto& root : group.values)
-                sum += sizeof root + root.variable.size() + root.exactText.size() +
-                       root.approximateText.size() + tree(root.exactValue);
-        for (const auto& family : set.families)
-            sum += sizeof family + family.variable.size() + family.lhs.size() +
-                   family.offset.size() + family.period.size() + tree(family.offsetValue) +
-                   tree(family.periodValue);
-        for (const auto& condition : set.restrictions)
-            sum += sizeof condition + condition.exactText.size() + tree(condition.expression);
-        for (const auto& binding : set.bindings)
-            sum += sizeof binding + binding.name.size() + binding.value.size();
-        return sum;
+    template <class... Texts> bool element(const Texts&... texts) {
+        return take(kElementBytes) && (take(texts.size()) && ...);
     }
-    uint64_t operator()(const Samples& samples) const {
-        return (uint64_t(samples.x.size()) + samples.y.size()) * sizeof(double) +
-               uint64_t(samples.breaks.size()) * sizeof(uint32_t);
+    bool tree(const EngineResultNode& node, unsigned depth = 0) {
+        if (depth > kDeepestTree || !element(node.text)) return false;
+        return std::all_of(node.children.begin(), node.children.end(),
+                           [&](const EngineResultNode& child) { return tree(child, depth + 1); });
     }
-    uint64_t operator()(const SampleGrid& grid) const {
-        return uint64_t(grid.values.size()) * sizeof(double);
+    bool value(const std::optional<MathValue>& value) {
+        if (!value) return true;
+        if (!tree(value->tree)) return false;
+        const auto& quantity = value->quantity;
+        return !quantity || (element(quantity->coefficient) &&
+                             (!quantity->uncertainty ||
+                              take(quantity->uncertainty->count, kElementBytes)));
     }
 
-private:
-    // Called after the rules, so the depth of a tree is already limited.
-    static uint64_t tree(const EngineResultNode& node) {
-        uint64_t sum = sizeof node + node.text.size();
-        for (const auto& child : node.children) sum += tree(child);
-        return sum;
+    bool operator()(std::monostate) { return true; }
+    bool operator()(const Values& values) {
+        for (const auto& item : values.items)
+            if (!element(item.exactText, item.approximateText) || !value(item.exact) ||
+                !value(item.approximate))
+                return false;
+        return true;
     }
+    bool operator()(const RootSet& set) {
+        if (!take(set.exactText.size())) return false;
+        for (const auto& group : set.groups) {
+            if (!element()) return false;
+            for (const auto& root : group.values)
+                if (!element(root.variable, root.exactText, root.approximateText) ||
+                    !tree(root.exactValue))
+                    return false;
+        }
+        for (const auto& family : set.families)
+            if (!element(family.variable, family.lhs, family.offset, family.period) ||
+                !tree(family.offsetValue) || !tree(family.periodValue))
+                return false;
+        for (const auto& condition : set.restrictions)
+            if (!element(condition.exactText) || !tree(condition.expression)) return false;
+        for (const auto& binding : set.bindings)
+            if (!element(binding.name, binding.value)) return false;
+        return true;
+    }
+    bool operator()(const Samples& samples) {
+        return take(samples.x.size(), 8) && take(samples.y.size(), 8) &&
+               take(samples.breaks.size(), 4);
+    }
+    bool operator()(const SampleGrid& grid) { return take(grid.values.size(), 8); }
 };
 
 // The rules of a successful payload, for the operation that was asked.
@@ -371,8 +402,15 @@ MathErrorCode validate(const EvaluationRequest& request) noexcept {
     if (!filled(context.limits) || context.digits < 1 || context.digits > 15 ||
         !valid(context.variables) || !std::visit(Valid{}, request.operation))
         return MathErrorCode::InvalidRequest;
-    return std::visit(Fits{context.limits}, request.operation) ? MathErrorCode::None
-                                                               : MathErrorCode::InputTooLarge;
+    if (!std::visit(Fits{context.limits}, request.operation)) return MathErrorCode::InputTooLarge;
+    return pointsFit(request.operation, context.limits) ? MathErrorCode::None
+                                                        : MathErrorCode::ResultTooLarge;
+}
+
+bool withinResultBudget(const MathResult& result, uint32_t resultBytes) noexcept {
+    Budget budget{resultBytes};
+    return budget.take(result.diagnostics.text.size()) &&
+           std::visit([&](const auto& payload) { return budget(payload); }, result.payload);
 }
 
 bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept {
@@ -385,7 +423,7 @@ bool consistent(const EvaluationRequest& request, const MathResult& result) noex
     if (validate(request) != MathErrorCode::None) return false;
     Agrees agrees{request, result};
     return std::visit(agrees, result.payload) &&
-           std::visit(Bytes{}, result.payload) <= request.context.limits.resultBytes &&
+           withinResultBudget(result, request.context.limits.resultBytes) &&
            agrees.textInstead == (diagnostics.treeFallback != EngineFallbackReason::None);
 }
 

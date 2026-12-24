@@ -45,7 +45,7 @@ int main() {
     if (steadyAttempts < 6) return 5;
     bool diagnosticFaultObserved = false;
     for (size_t target = steadyAttempts - 5; target <= steadyAttempts; ++target) {
-        const size_t retainedBefore = traceAllocations.live;
+        const auto retainedBefore = traceAllocations.live;
         attempts = failures = 0; failAt = target;
         bool escaped = false;
         Status status = Status::Unsupported;

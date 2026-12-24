@@ -75,9 +75,10 @@ enum class MathErrorCode : uint8_t {
     InvalidDomain,
     QuantityMismatch,       // see MathDiagnostics::quantity
     ConvergenceFailure,
-    EngineFailure,          // the engine gave only a text
-    InputTooLarge,
-    ResultTooLarge,
+    EngineFailure,          // the engine could not produce the answer; an
+                            // answer that is only a text is a Success, TextOnly
+    InputTooLarge,          // an expression over inputBytes, inputNodes, inputDepth
+    ResultTooLarge,         // over samplePoints or resultBytes, asked for or found
     OutOfMemory,            // also over EvaluationLimits::engineBytes
     Timeout,
     InternalFailure
@@ -102,9 +103,9 @@ struct EvaluationLimits {
     uint32_t samplePoints = 320 * 240;   // size of a curve or a grid, not a budget
     uint32_t timeMs = 10000;
 
-    // Guaranteed for every engine: no larger result is ever published. Points
-    // are checked before they are allocated, the rest by consistent(). Counted
-    // are points, trees and texts; steps have the limits of the tutor.
+    // Guaranteed for every engine: no larger result is ever published. This is
+    // the size of the content by withinResultBudget(), the same on every device,
+    // not the heap it takes: spare capacity and the allocator come on top.
     uint32_t resultBytes = 2u << 20;
 
     // A budget, not a guarantee. An engine that counts its own allocations stops
@@ -117,10 +118,12 @@ struct EvaluationLimits {
 
 struct Frozen;
 
-/// A deep copy that nobody can change: only freeze() makes one, so no other
+/// A deep copy that nobody may change: only freeze() makes one, so no other
 /// pointer to its nodes exists. Copies of a MathExpression share the nodes.
+/// The compiler protects only the root, because MathNode::child() and parent()
+/// give nodes that are not const. Whoever reads the tree must not write into it.
 /// Never draw it: MathCanvas writes into the nodes it draws, even through a
-/// const pointer.
+/// const pointer. A view draws a cloneNode() of it.
 ///
 /// A default one is empty. * and -> need a filled one, so test it with bool
 /// first; get() of an empty one is null. validate() refuses an empty expression
@@ -176,8 +179,14 @@ enum class AnswerMode : uint8_t {
 struct VariableValue {
     char name = 0;              // A-F, M, vpam::VAR_ANS, vpam::VAR_PREANS
     std::string exactText;      // the value; the scalar only repeats it
-    vpam::ExactVal scalar;      // for numeric engines, often rounded
-    bool scalarIsExact = false; // false: exact work reads exactText
+    // For numeric engines, one of three:
+    //   scalarIsExact          the same value as exactText
+    //   scalar.approximate     approxVal is the nearest double
+    //   !scalar.ok             no real number: a complex one, a matrix, a quantity
+    // ExactVal::fromDouble() is none of them: it cuts to ten decimals, makes 0 of
+    // 1e-12 and calls the result exact.
+    vpam::ExactVal scalar;
+    bool scalarIsExact = false;
     quantity::Owned quantity;   // exact coefficient text, unit, uncertainty
 };
 /// Each name at most once. x, y and z stay free symbols.
@@ -223,7 +232,9 @@ struct IntegralOp {
     std::string variable = "x";
     MathExpression lower, upper;   // both empty: an antiderivative; one: invalid
 };
-/// Finite, from < to. Both ends are points.
+/// Finite, from < to, and to - from is finite too. Both ends are points. The
+/// step is at least 8 units in the last place of the larger end, so that rounding
+/// never makes two coordinates equal; a smaller one is InvalidRequest.
 struct SampleRange {
     double from = 0.0, to = 0.0;
     uint16_t points = 0;           // at least 2
@@ -249,10 +260,13 @@ struct EvaluationRequest {
     Operation operation;
 };
 
-/// None, InvalidRequest for a broken rule above, or InputTooLarge for an
-/// expression or a number of points over the limits, or points that alone need
-/// more than resultBytes. The products are 64-bit. The worker asks before it
-/// calls an engine or makes room for the result.
+/// None, or the first of these. The worker asks before it calls an engine or
+/// makes room for the result.
+///   InvalidRequest   a rule above is broken
+///   InputTooLarge    an expression is over inputNodes or inputDepth. inputBytes
+///                    is known only when an engine writes the expression out
+///   ResultTooLarge   more points than samplePoints, or points that alone need
+///                    more than resultBytes. The products are 64-bit
 MathErrorCode validate(const EvaluationRequest& request) noexcept;
 
 // ── Result ──────────────────────────────────────────────────────────────
@@ -338,11 +352,12 @@ struct RootSet {
 /// A curve. NaN in y means one thing: the function has no value there. A point
 /// that was not calculated is left out and the result is Partial. With a
 /// tolerance the engine adds points, but never goes over samplePoints: it stops
-/// there even if the tolerance is not reached, and the result is Partial.
+/// there even if the tolerance is not reached, and the result is Partial. A new
+/// point that rounds to the x of its neighbour is not added.
 /// NaN and breaks are independent: a NaN already interrupts the line, so it needs
 /// no break beside it.
 struct Samples {
-    std::vector<double> x, y;      // the same size; x grows
+    std::vector<double> x, y;      // the same size; x is strictly increasing
     std::vector<uint32_t> breaks;  // i: no line from point i - 1 to point i;
                                    // growing, from 1 to size - 1
 };
@@ -369,8 +384,26 @@ struct MathResult {
     MathDiagnostics diagnostics;
 };
 
+/// Is the content of the result at most resultBytes? Counted, with sums that
+/// cannot overflow:
+///   every text                         its bytes, MathDiagnostics::text too
+///   x, y and values of a grid          8 for each number
+///   breaks                             4 for each
+///   every answer, node, root, family,  kElementBytes for each: they hold numbers
+///   restriction, binding, quantity     and flags, and their count has no other limit
+///   and source of an uncertainty
+/// Not counted: MathSteps, which the tutor keeps under its own limit of 64 KB, and
+/// the fixed fields of MathResult and of the payload. A tree deeper than
+/// kDeepestTree is not within any budget.
+///
+/// The worker asks this first and answers ResultTooLarge when it is false.
+inline constexpr uint32_t kElementBytes = 64;
+inline constexpr uint32_t kDeepestTree = 256;
+bool withinResultBudget(const MathResult& result, uint32_t resultBytes) noexcept;
+
 /// Does the result follow the rules above and answer this request?
-///   Success      code None, a valid request, and the payload it asks for
+///   Success      code None, a valid request, the payload it asks for, and
+///                withinResultBudget()
 ///   Cancelled    code None, no payload
 ///   any other    a code of that status, no payload
 /// The worker publishes InternalError in place of a result that fails. Not

@@ -1824,7 +1824,7 @@ tutor::Derivation GiacEngine::explainEquations(const tutor::Snapshot &request,
     if (!guard.entered())
         return d;
     const auto start = std::chrono::steady_clock::now();
-    const size_t priorLive = traceAllocations.live;
+    const ptrdiff_t priorLive = traceAllocations.live;
     traceAllocations.peak = priorLive;
     ConstructionBudget constructionBudget;
     try {
