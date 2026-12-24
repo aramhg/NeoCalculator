@@ -6,20 +6,29 @@
 namespace numos {
 /// One family of roots of an equation with one unknown:
 ///     variable = offset + k * period,   k is any integer
-/// lhs is the left side of this line; today it is always the variable itself. offset
-/// and period are exact closed expressions: no variable and no k. period is greater
-/// than zero, and offset is any one of the roots, not the smallest positive one.
+/// lhs is the left side of this line; today it is always the variable itself.
 ///
-/// degrees is the unit of the variable and so of offset and period: true for 30 and
-/// 360, false for pi/6 and 2*pi. Inside offset inverse functions still give radians,
-/// as in 180*atan(2)/pi. It repeats the angle mode of the request.
+/// offset and period are exact closed real expressions: numbers, pi, e and functions
+/// of them, without any variable and without k. A stored variable of the equation is
+/// already replaced by its value. period is greater than zero, and the engine declines
+/// to give a family for which it cannot prove that. offset is any one of the roots,
+/// not the smallest positive one.
+///
+/// degrees is the unit of the variable, and so of offset and period: true for
+/// 30 + 360k, false for pi/6 + 2*pi*k. It is not about display. The variable has the
+/// unit in which the equation was read, so degrees is always the angle mode of the
+/// request. Inverse functions inside offset give radians in both cases, and the
+/// factor stands beside them: 180*atan(2)/pi.
 ///
 /// k is not a name that a user can write: the view chooses a letter, and another
 /// letter is the same family. binderScope and binderId say which k is meant: the
-/// same pair is the same k. All families of one answer have one binderScope, which
-/// the engine derives from the equation; it is not a number to show or to store.
+/// same pair is the same k. All families of one answer have one binderScope. The
+/// engine derives it from the equation; 0 means that it was not set and is not valid
+/// in an answer. Families are alternatives, a root is in one or in another, so they
+/// can all use one k and have the same binderId. It is not a number to show or store.
 ///
-/// StructuredPeriodicFamily adds the trees of offset and period.
+/// StructuredPeriodicFamily adds the trees of offset and period. The engine makes the
+/// tree and the text of each from one expression, never one from the other.
 enum class IntegerDomain : uint8_t { AllIntegers };
 struct AffinePeriodicFamily {
     std::string variable, lhs, offset, period;
@@ -27,13 +36,5 @@ struct AffinePeriodicFamily {
     uint16_t binderId = 1;
     IntegerDomain domain = IntegerDomain::AllIntegers;
     bool degrees = false;
-};
-enum class SetComparison : uint8_t { Unknown, Equivalent, Different };
-struct PeriodicLimits {
-    static constexpr unsigned families = 4;     // more: the engine declines, see SolveCoverage
-    static constexpr unsigned residues = 64;
-    static constexpr unsigned nodes = 512;
-    static constexpr unsigned depth = 32;
-    static constexpr unsigned payload = 16384;
 };
 }

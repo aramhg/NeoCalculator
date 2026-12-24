@@ -160,6 +160,23 @@ enum class SolveCoverage : uint8_t {
     Finite, PeriodicComplete, Representatives, Conditional, Unconverted, Searched
 };
 
+/// Do two lists of families describe the same roots? The tutor compares its own
+/// answer with the one of Giac.
+enum class SetComparison : uint8_t { Unknown, Equivalent, Different };
+
+/// When the periodic solver gives up; the equation then goes to the ordinary solver
+/// and its answer has SolveCoverage::Representatives. nodes and depth are about the
+/// equation and the expressions of Giac. The trees of a family keep to the limits of
+/// every other result, MathLimits.h.
+struct PeriodicLimits {
+    static constexpr unsigned families = 4;     // of one answer
+    static constexpr unsigned residues = 64;    // roots in one common period, when two
+                                                // lists of families are compared
+    static constexpr unsigned nodes = 512;
+    static constexpr unsigned depth = 32;
+    static constexpr unsigned payload = 16384;  // bytes of the whole answer
+};
+
 struct StructuredSolveResult {
     MathEngineStatus status = MathEngineStatus::Unsupported;
     SolutionSetKind setKind = SolutionSetKind::Unsupported;

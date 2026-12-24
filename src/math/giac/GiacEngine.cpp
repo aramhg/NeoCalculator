@@ -621,9 +621,11 @@ void genToNode(const giac::gen& g, giac::context* ctx,
             }
             // Generic named function call (sin, cos, ln, log10, abs, ...).
             const char* name = s.ptr() ? s.ptr()->s : nullptr;
-            if (name && *name) {
-                const size_t arity = f.type == giac::_VECT ? f._VECTptr->size() : 1;
-                out.kind = relationName(name) && arity == 2 ? EngineNodeKind::Relation
+            // Not an operator without a kind of its own, such as f@g.
+            const size_t arity = f.type == giac::_VECT ? f._VECTptr->size() : 1;
+            const bool relation = name && arity == 2 && relationName(name);
+            if (relation || (name && (std::isalpha(static_cast<unsigned char>(*name)) || *name == '_'))) {
+                out.kind = relation ? EngineNodeKind::Relation
                            : logicName(name, arity)         ? EngineNodeKind::Logic
                                                             : EngineNodeKind::Function;
                 out.text = name;

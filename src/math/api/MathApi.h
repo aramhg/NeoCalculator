@@ -94,10 +94,15 @@ MathStatus statusOf(MathErrorCode code) noexcept;
 /// the board. Going over a limit gives ResourceLimit, with two exceptions: a
 /// result tree that is too large leaves its text (TextOnly), and points that a
 /// tolerance adds stop at samplePoints (Partial).
+///
+/// inputNodes and inputDepth count what stands in the expression. A sign such as +
+/// or = is not counted as a node, and a row, which only holds others, adds no depth.
+/// So that neither is without a limit, an expression has at most 2 * inputNodes
+/// signs, and at most 2 * inputDepth + 2 nodes one inside another with the rows.
 struct EvaluationLimits {
     uint32_t inputBytes = limits::kMaxSourceBytes;   // serialized for an engine
-    uint16_t inputNodes = limits::kMaxTreeNodes;     // operators do not count
-    uint16_t inputDepth = limits::kMaxTreeDepth;     // rows do not count
+    uint16_t inputNodes = limits::kMaxTreeNodes;     // see below
+    uint16_t inputDepth = limits::kMaxTreeDepth;     // see below
     uint16_t resultNodes = limits::kMaxResultNodes;  // of one result tree
     uint16_t resultDepth = limits::kMaxResultDepth;
     uint32_t samplePoints = 320 * 240;   // size of a curve or a grid, not a budget
@@ -257,7 +262,9 @@ struct SampleOp {
     SampleRange range;
     std::string secondVariable;    // empty: a curve, and secondRange is unused
     SampleRange secondRange;
-    double tolerance = 0.0;        // 0: evenly spaced points only; curves only
+    // How far, in units of y, the drawn line may be from the curve. The engine adds
+    // points between the evenly spaced ones to reach it; 0 adds none. Curves only.
+    double tolerance = 0.0;
     bool findBreaks = true;        // curves only
 };
 using Operation = std::variant<EvaluateOp, TransformOp, SolveOp,
@@ -306,6 +313,9 @@ struct MathDiagnostics {
     // Only the first reason why a tree is absent, in the order of the payload and
     // exact before approximate; others are not reported. None when every tree is
     // there. Which part has no tree is seen in the part itself, never here.
+    // Roots, families and restrictions have their own reason, and this one must be
+    // the same. An Answer or a whole set that is only a text has no node to hold a
+    // reason, so it stands only here.
     EngineFallbackReason treeFallback = EngineFallbackReason::None;
     quantity::Error quantity = quantity::Error::None;
     bool alternativeMethod = false;   // the usual method failed, another answered
@@ -361,7 +371,11 @@ using MathSteps = tutor::Derivation;
 ///   AllValues     Complete, Conditional: no groups, no families
 ///   Unsupported   TextOnly: exactText, no groups, families or conditions
 /// Conditional needs conditions, Complete has none, Partial may have them.
-/// Unevaluated is never a set.
+/// Unevaluated is never a set. NoSolution and AllValues with conditions speak only of
+/// the values where every restriction holds: 0/x = 0 is true for all x but 0. Outside
+/// of them the equation has no meaning, and so no root.
+///
+/// steps go with every kind too, but only when they were asked for.
 ///
 /// exactText and bindings go with every kind. exactText is the set as the engine
 /// printed it, to be shown or logged. Beside groups or families it is optional, and
@@ -430,6 +444,7 @@ struct MathResult {
 /// Not counted: the fixed fields of MathResult and of the payload, and MathSteps.
 /// Those have a limit of their own, tutor::Limits::retainedBytes, and steps over
 /// it are not within any budget, nor is a tree deeper than kDeepestTree.
+/// This is about bytes only: resultNodes and resultDepth are for consistent().
 ///
 /// The worker asks this first and answers ResultTooLarge when it is false.
 inline constexpr uint32_t kElementBytes = 64;
@@ -444,8 +459,9 @@ bool withinResultBudget(const MathResult& result, uint32_t resultBytes) noexcept
 /// The worker publishes InternalError in place of a result that fails. Not
 /// checked, because the result alone does not show it: that exact and
 /// approximate are the same value, that a missing exact value was really not
-/// found, and that a NaN is really a place without a value. Those are the
-/// engine's duty.
+/// found, that a NaN is really a place without a value, that a break is where the
+/// curve really breaks, and that a line stays within the tolerance. That needs the
+/// function itself. Those are the engine's duty.
 bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept;
 
 // ── Service ─────────────────────────────────────────────────────────────

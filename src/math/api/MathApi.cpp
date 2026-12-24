@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -77,6 +78,17 @@ struct TreeSize {
         return true;
     }
 };
+
+// cloneNode() can lose or replace a node only by a mistake in it. The content of
+// each node type is compared in api_test.
+bool sameShape(const vpam::MathNode& a, const vpam::MathNode& b) {
+    if (a.type() != b.type() || a.childCount() != b.childCount()) return false;
+    for (int i = 0; i < a.childCount(); ++i) {
+        const auto *one = a.child(i), *other = b.child(i);
+        if (!one != !other || (one && !sameShape(*one, *other))) return false;
+    }
+    return true;
+}
 
 bool filled(const EvaluationLimits& l) {
     return l.inputBytes && l.inputNodes && l.inputDepth && l.resultNodes &&
@@ -246,6 +258,68 @@ bool isInteger(const EngineResultNode& node, const char* text) {
     return node.kind == EngineNodeKind::Integer && node.text == text;
 }
 
+// Skips decimal digits from `at`; false if there is none.
+bool digits(const std::string& text, size_t& at) {
+    const size_t from = at;
+    while (at < text.size() && text[at] >= '0' && text[at] <= '9') ++at;
+    return at > from;
+}
+bool integerText(const std::string& text) {
+    if (text.empty()) return false;
+    size_t at = text[0] == '-' ? 1 : 0;
+    return digits(text, at) && at == text.size();
+}
+// -12, 0.5, 1.5e-30: no plus in front and a digit on both sides of the point.
+bool decimalText(const std::string& text) {
+    if (text.empty()) return false;
+    size_t at = text[0] == '-' ? 1 : 0;
+    if (!digits(text, at)) return false;
+    if (at < text.size() && text[at] == '.' && !digits(text, ++at)) return false;
+    if (at < text.size() && (text[at] == 'e' || text[at] == 'E')) {
+        ++at;
+        if (at < text.size() && (text[at] == '+' || text[at] == '-')) ++at;
+        if (!digits(text, at)) return false;
+    }
+    return at == text.size() && std::isfinite(std::strtod(text.c_str(), nullptr));
+}
+bool functionName(const std::string& text) {
+    const auto letter = [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+    };
+    return !text.empty() && letter(text[0]) &&
+           std::all_of(text.begin(), text.end(),
+                       [&](unsigned char c) { return letter(c) || (c >= '0' && c <= '9'); });
+}
+// A part of a fraction: 3, i, -i or 2+3i. Giac writes 1/(2+i) with such a part.
+bool wholeNumber(const EngineResultNode& node) {
+    if (node.kind == EngineNodeKind::Integer || node.kind == EngineNodeKind::ImagUnit) return true;
+    if (node.kind == EngineNodeKind::Neg)
+        return node.children.size() == 1 && node.children[0].kind == EngineNodeKind::ImagUnit;
+    return node.kind == EngineNodeKind::Complex &&
+           std::all_of(node.children.begin(), node.children.end(), [](const EngineResultNode& part) {
+               return part.kind == EngineNodeKind::Integer;
+           });
+}
+
+// An exact real number: no variable, no i, no list or relation. The kinds are
+// listed, so that a new one is not a number until somebody says so.
+bool closedNumber(const EngineResultNode& node) {
+    using K = EngineNodeKind;
+    switch (node.kind) {
+        case K::Integer: case K::Rational: case K::Pi: case K::EulerE: case K::Add: case K::Neg:
+        case K::Mul: case K::Inv: case K::Pow: case K::Sqrt: case K::Root: case K::Function:
+            return std::all_of(node.children.begin(), node.children.end(), closedNumber);
+        default: return false;
+    }
+}
+// Zero or less at first sight. That a longer expression is positive is proved by the
+// engine.
+bool notPositive(const EngineResultNode& node) {
+    if (node.kind == EngineNodeKind::Integer) return node.text == "0" || node.text[0] == '-';
+    if (node.kind == EngineNodeKind::Neg) return true;
+    return node.kind == EngineNodeKind::Rational && notPositive(node.children[0]);
+}
+
 // The text, the children and the other fields that go with the kind.
 bool wellFormed(const EngineResultNode& node) {
     using K = EngineNodeKind;
@@ -256,11 +330,8 @@ bool wellFormed(const EngineResultNode& node) {
         (node.kind != K::Interval && (node.leftClosed || node.rightClosed)))
         return false;
     switch (node.kind) {
-        case K::Integer:
-            return !children && text.find_first_not_of("0123456789", text[0] == '-') ==
-                                    std::string::npos && text.size() > size_t(text[0] == '-');
-        case K::Decimal:   // not "infinity"
-            return !children && text.find_first_of("0123456789") != std::string::npos;
+        case K::Integer: return !children && integerText(text);
+        case K::Decimal: return !children && decimalText(text);
         case K::Symbol: return !children && !text.empty();
         case K::Boolean: return !children && (text == "true" || text == "false");
         case K::Pi:
@@ -278,7 +349,9 @@ bool wellFormed(const EngineResultNode& node) {
         case K::Equation:
         case K::Assignment:
         case K::Complex: return children == 2;
-        case K::Rational: return children == 2 && !isInteger(node.children[1], "0");
+        case K::Rational:
+            return children == 2 && wholeNumber(node.children[0]) &&
+                   wholeNumber(node.children[1]) && !isInteger(node.children[1], "0");
         case K::Root: {
             if (children != 2 || node.children[1].kind != K::Integer) return false;
             const std::string& degree = node.children[1].text;
@@ -300,7 +373,7 @@ bool wellFormed(const EngineResultNode& node) {
             return children >= 2;
         case K::Add:
         case K::Mul: return children >= 1;
-        case K::Function: return !text.empty();
+        case K::Function: return functionName(text);
         case K::List:
         case K::Set: return true;
         case K::Matrix: return children && children == size_t(node.rows) * node.columns;
@@ -339,7 +412,8 @@ struct Agrees {
     }
     static bool absent(const EngineResultNode& node) {
         return node.kind == EngineNodeKind::Unsupported && node.text.empty() &&
-               node.children.empty();
+               node.children.empty() && !node.rows && !node.columns && !node.leftClosed &&
+               !node.rightClosed;
     }
     // A member of a set: a whole tree, or no tree and the reason. Always a text.
     bool member(const EngineResultNode& tree, const std::string& text) {
@@ -348,6 +422,9 @@ struct Agrees {
         if (!absent(tree) || tree.fallbackReason == EngineFallbackReason::None) return false;
         if (reason == EngineFallbackReason::None) reason = tree.fallbackReason;
         return textInstead = true;
+    }
+    static bool number(const EngineResultNode& tree) {
+        return tree.kind == EngineNodeKind::Unsupported || closedNumber(tree);
     }
     bool root(const StructuredSolution& root) {
         const bool approximate = !root.approximateText.empty();
@@ -401,12 +478,11 @@ struct Agrees {
         for (const auto& family : set.families)
             if (op->unknowns.size() != 1 || family.variable != op->unknowns[0] ||
                 family.lhs.empty() || family.domain != IntegerDomain::AllIntegers ||
-                family.binderScope != set.families[0].binderScope ||
+                !family.binderScope || family.binderScope != set.families[0].binderScope ||
                 family.degrees != (request.context.angle == vpam::AngleMode::DEG) ||
-                !member(family.offsetValue, family.offset) ||
-                !member(family.periodValue, family.period) ||
-                isInteger(family.periodValue, "0") ||
-                family.periodValue.kind == EngineNodeKind::Neg)
+                !member(family.offsetValue, family.offset) || !number(family.offsetValue) ||
+                !member(family.periodValue, family.period) || !number(family.periodValue) ||
+                notPositive(family.periodValue))
                 return false;
         for (const auto& condition : set.restrictions)
             if (!member(condition.expression, condition.exactText)) return false;
@@ -430,18 +506,17 @@ struct Agrees {
             !points(samples.y) || (x.empty() && is(Completeness::Complete)))
             return false;
         const auto& range = op->range;
-        uint32_t next = 0;   // of the evenly spaced points
-        bool all = true;
-        for (size_t i = 0; i < x.size(); ++i) {
+        for (size_t i = 0; i < x.size(); ++i)
             if (!(x[i] >= range.from && x[i] <= range.to) || (i && x[i] <= x[i - 1])) return false;
-            while (next < range.points && sampleAt(range, uint16_t(next)) < x[i]) {
-                all = false;
-                ++next;
-            }
-            if (next < range.points && sampleAt(range, uint16_t(next)) == x[i]) ++next;
-            else if (op->tolerance == 0.0) return false;
+        // How many of the evenly spaced points are there. Both lists grow.
+        size_t found = 0;
+        for (uint32_t next = 0, i = 0; next < range.points && i < x.size(); ++next) {
+            const double wanted = sampleAt(range, uint16_t(next));
+            while (i < x.size() && x[i] < wanted) ++i;
+            if (i < x.size() && x[i] == wanted) ++found;
         }
-        if (is(Completeness::Complete) && !(all && next == range.points)) return false;
+        if (is(Completeness::Complete) && found != range.points) return false;
+        if (op->tolerance == 0.0 && found != x.size()) return false;
         uint32_t previous = 0;
         for (const uint32_t index : samples.breaks) {
             if (index <= previous || index >= x.size()) return false;
@@ -489,8 +564,7 @@ double sampleAt(const SampleRange& range, uint16_t index) noexcept {
 }
 
 Frozen freeze(const vpam::MathNode& authored, const EvaluationLimits& limits) noexcept {
-    // cloneNode() recurses without a limit and throws when memory ends. It
-    // would skip a node it cannot make, so the copy is counted as well.
+    // cloneNode() recurses without a limit and throws when memory ends.
     Frozen out;
     TreeSize source{limits};
     if (!source.fits(authored)) {
@@ -500,15 +574,14 @@ Frozen freeze(const vpam::MathNode& authored, const EvaluationLimits& limits) no
     try {
         MathExpression copy;
         copy.node_ = vpam::cloneNode(&authored);
-        TreeSize copied{limits};
-        if (copy && copied.fits(*copy) && copied.nodes == source.nodes &&
-            copied.operators == source.operators) {
+        if (copy && sameShape(authored, *copy)) {
             out.expression = std::move(copy);
             out.error = MathErrorCode::None;
         }
     } catch (const std::bad_alloc&) {
         out.error = MathErrorCode::OutOfMemory;
     } catch (...) {
+        out.error = MathErrorCode::InternalFailure;
     }
     return out;
 }

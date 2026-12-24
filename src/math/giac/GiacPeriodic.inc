@@ -65,7 +65,7 @@ size_t periodicTreeBytes(const EngineResultNode& n,unsigned depth=0){
     for(const auto& c:n.children)bytes+=periodicTreeBytes(c,depth+1);return bytes;
 }
 void periodicTree(const giac::gen& g,giac::context* ctx,EngineResultNode& node){
-    int budget=PeriodicLimits::nodes;genToNode(g,ctx,node,0,budget);
+    int budget=kTreeNodeBudget;genToNode(g,ctx,node,0,budget);
     if(firstFallbackReason(node)!=EngineFallbackReason::None)throw PeriodicDeclined{};
 }
 // Match exactly an observed producer identifier, not its spelling. No user
@@ -188,6 +188,7 @@ bool tryPeriodicSolve(giac::context* ctx,const giac::gen& authoredLeft,const gia
         result.binderScope=periodicHash(periodicHash(1469598103934665603ull,authoredLeft.print(ctx)),authoredRight.print(ctx));
         result.binderScope=periodicHash(result.binderScope,variable.print(ctx)+std::to_string(generation)+(degrees?"deg":"rad"));
         for(const auto& b:result.bindings)result.binderScope=periodicHash(result.binderScope,b.name+"="+b.value);
+        if(!result.binderScope)result.binderScope=1; // 0 means not set
         const bool impossible=!composed&&kind!=giac::at_tan&&(giac::is_strictly_positive(target-1,ctx)||giac::is_strictly_positive(-1-target,ctx));
         if(raw._VECTptr->empty()){
             if(!impossible&&!composed)throw PeriodicDeclined{};

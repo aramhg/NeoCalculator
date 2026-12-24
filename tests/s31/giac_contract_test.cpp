@@ -9,6 +9,7 @@
 #include "math/giac/GiacEngine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -74,6 +75,19 @@ MathResult success(decltype(MathResult::payload) payload) {
 StructuredEngineResult evaluated(const std::string& text) {
     return engine().evaluateStructured(text.c_str(), true);
 }
+// The tree as text. Giac may turn the terms of a sum round when it reads a text
+// again, so their order is left out.
+std::string spelled(const EngineResultNode& node) {
+    std::vector<std::string> parts;
+    for (const auto& child : node.children) parts.push_back(spelled(child));
+    if (node.kind == K::Add) std::sort(parts.begin(), parts.end());
+    std::string out = std::to_string(static_cast<int>(node.kind)) + ":" + node.text + "(";
+    for (const auto& part : parts) out += part + " ";
+    return out + ")";
+}
+EngineResultNode evaluatedRadians(const std::string& text) {
+    return engine().evaluateStructured(text.c_str(), true, GiacEngine::EvaluationAngle::Radians).tree;
+}
 bool evaluationFits(const StructuredEngineResult& r) {
     Answer answer;
     const auto tree = whole(r.tree);
@@ -92,7 +106,7 @@ bool evaluationFits(const StructuredEngineResult& r) {
 void evaluations() {
     const char* const exact[] = {
         "1/3+1/7", "sqrt(2)+sqrt(3)", "-1/2", "2^200", "2^(1/3)", "(-8)^(1/3)", "x^(-1/3)", "x^(2/3)",
-        "pi/4", "exp(1)", "exp(i*pi/7)", "(2+3*i)^2", "x^2-4", "abs(x)", "f(x)", "f(1,2)", "f([1,2])",
+        "pi/4", "exp(1)", "exp(i*pi/7)", "(2+3*i)^2", "1/(2+i)", "(1+i)/2", "(3+4*i)/(5-2*i)", "x!", "rand", "x^2-4", "abs(x)", "f(x)", "f(1,2)", "f([1,2])",
         "max(x,y)", "norm([x,y])", "x>2", "x<=2", "x>1 and x<3", "x<1 or x>3", "not(x>1)", "true", "1<2",
         "solve(x^2>4,x)", "solve(x^2<=4,x)", "piecewise(x>0,1,-1)", "piecewise(x>0,x,x<0,-x,0)",
         "piecewise(x>0,1)", "x and y", "(x>1) and y", "not(x)", "0..inf", "1..3", "-inf..inf", "[]",
@@ -110,7 +124,7 @@ void evaluations() {
         const auto r = evaluated(text);
         check(r.base.ok() && r.base.hasDouble && evaluationFits(r), std::string("rounded: ") + text);
     }
-    for (const char* text : {"seq(k,k,1,200)", "5 mod 3", "piecewise(x,1,2)"}) {
+    for (const char* text : {"seq(k,k,1,200)", "5 mod 3", "piecewise(x,1,2)", "f@g"}) {
         const auto r = evaluated(text);
         check(r.base.ok() && whole(r.tree).kind == K::Unsupported && evaluationFits(r),
               std::string("only a text: ") + text);
@@ -194,6 +208,28 @@ void sets() {
             check(set.fits && set.result.completeness == c.completeness && count,
                   name + ": " + std::to_string(members) + " members, completeness " +
                       std::to_string(int(set.result.completeness)) + (set.fits ? "" : ", not consistent"));
+            for (const auto& family : set.raw.families) {
+                check(spelled(evaluatedRadians(family.offset)) == spelled(family.offsetValue) &&
+                          spelled(evaluatedRadians(family.period)) == spelled(family.periodValue),
+                      name + ": the text and the tree of a family agree");
+                // Each member is put into the equation, in the unit of the request.
+                for (const char* k : {"-3", "0", "1", "10"}) {
+                    const std::string x = degrees
+                        ? "((" + family.offset + ")+(" + k + ")*(" + family.period + "))*pi/180"
+                        : "((" + family.offset + ")+(" + k + ")*(" + family.period + "))";
+                    const auto put = [&](std::string side) {
+                        for (size_t at = 0; (at = side.find('x', at)) != std::string::npos; at += x.size())
+                            side.replace(at, 1, x);
+                        return side;
+                    };
+                    const auto difference = engine().evaluateStructured(
+                        ("evalf(" + put(c.left) + "-(" + put(c.right) + "))").c_str(), false,
+                        GiacEngine::EvaluationAngle::Radians);
+                    check(difference.base.ok() && std::fabs(std::strtod(difference.base.exactText.c_str(),
+                                                                        nullptr)) < 1e-6,
+                          name + ": k = " + k + " leaves " + difference.base.exactText);
+                }
+            }
             for (const auto& condition : set.raw.restrictions) {
                 const auto again = evaluated(condition.exactText);
                 check(equal(again.tree, condition.expression) &&

@@ -42,8 +42,9 @@ namespace numos {
  */
 enum class EngineNodeKind : uint8_t {
     Integer,           // text = decimal digits, optional leading '-'
-    Decimal,           // text = printed finite double
-    Rational,          // children = { numerator, denominator }, denominator not 0
+    Decimal,           // text = finite double: 0.5, -12, 1.5e-30
+    Rational,          // children = { numerator, denominator }, each an Integer,
+                       // i, -i or a Complex of Integers; denominator not 0
     Symbol,            // text = identifier name
     Add,               // n-ary sum, children in printed order
     Neg,               // unary minus, 1 child
@@ -52,7 +53,8 @@ enum class EngineNodeKind : uint8_t {
     Pow,               // children = { base, exponent }
     Sqrt,              // 1 child
     Root,              // children = { radicand, degree } (x^(1/n)), an Integer from 2
-    Function,          // text = function name, children = arguments
+    Function,          // text = name: letters, digits, _; children = arguments,
+                       // also none: rand()
     Pi,                // the constant pi
     EulerE,            // the constant e
     ImagUnit,          // the imaginary unit

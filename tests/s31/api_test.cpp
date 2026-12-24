@@ -86,6 +86,13 @@ static std::vector<vpam::NodePtr> everyType() {
     out.push_back(makeSubscript(row(makeVariable('x')), number("1")));
     out.push_back(makeBigOp(BigOpKind::Union, number("1"), number("2"), number("3")));
     out.push_back(makeSymbol("alpha"));
+    out.push_back(std::make_unique<NodeSymbol>("and", true, MathClass::REL));
+    out.push_back(makeFunction(FuncKind::Ln, number("8")));
+    static_cast<NodeFunction*>(out.back().get())->setGeneratedOperatorSpacing(true);
+    out.push_back(makeRoot(number("5"), nullptr));
+    out.push_back(makeMatrix(1, 3));
+    for (uint8_t i = 0; i < 3; ++i)
+        static_cast<NodeMatrix*>(out.back().get())->setCell(0, i, number(i ? "1" : "2"));
     out.push_back(makeSpecialValue(SpecialValueKind::Undefined));
     out.push_back(makeCollection(CollectionKind::Set));
     static_cast<NodeCollection*>(out.back().get())->appendElement(number("1"));
@@ -138,6 +145,69 @@ static vpam::NodePtr sum(int terms) {
     return out;
 }
 
+// Everything a node says, except its place on the screen. No default: a new type
+// of node must be added here.
+static bool sameContent(const vpam::MathNode& a, const vpam::MathNode& b) {
+    using namespace vpam;
+    if (a.type() != b.type() || a.childCount() != b.childCount() || a.mathClass() != b.mathClass())
+        return false;
+    for (int i = 0; i < a.childCount(); ++i) {
+        const auto *one = a.child(i), *other = b.child(i);
+        if (!one != !other || (one && !sameContent(*one, *other))) return false;
+    }
+    const auto same = [&](auto type, auto... get) {
+        using Node = std::remove_pointer_t<decltype(type)>;
+        const auto &x = static_cast<const Node&>(a), &y = static_cast<const Node&>(b);
+        return (((x.*get)() == (y.*get)()) && ...);
+    };
+    switch (a.type()) {
+        case NodeType::Row:
+        case NodeType::Empty:
+        case NodeType::Fraction:
+        case NodeType::Power:
+        case NodeType::LogBase:
+        case NodeType::DefIntegral:
+        case NodeType::Summation:
+        case NodeType::Subscript:
+        case NodeType::Unevaluated: return true;
+        case NodeType::Number: return same((NodeNumber*)0, &NodeNumber::value);
+        case NodeType::Operator: return same((NodeOperator*)0, &NodeOperator::op);
+        case NodeType::Root: return same((NodeRoot*)0, &NodeRoot::hasDegree);
+        case NodeType::Paren: return same((NodeParen*)0, &NodeParen::delimKind);
+        case NodeType::Function:
+            return same((NodeFunction*)0, &NodeFunction::funcKind,
+                        &NodeFunction::generatedOperatorSpacing);
+        case NodeType::Constant: return same((NodeConstant*)0, &NodeConstant::constKind);
+        case NodeType::Variable: return same((NodeVariable*)0, &NodeVariable::name);
+        case NodeType::PeriodicDecimal:
+            return same((NodePeriodicDecimal*)0, &NodePeriodicDecimal::intPart,
+                        &NodePeriodicDecimal::nonRepeat, &NodePeriodicDecimal::repeat,
+                        &NodePeriodicDecimal::isNegative);
+        case NodeType::BigOp: return same((NodeBigOp*)0, &NodeBigOp::bigOpKind);
+        case NodeType::Symbol: return same((NodeSymbol*)0, &NodeSymbol::name, &NodeSymbol::upright);
+        case NodeType::SpecialValue:
+            return same((NodeSpecialValue*)0, &NodeSpecialValue::specialKind);
+        case NodeType::Collection: return same((NodeCollection*)0, &NodeCollection::collectionKind);
+        case NodeType::Equation: return same((NodeEquation*)0, &NodeEquation::equationKind);
+        case NodeType::Matrix: return same((NodeMatrix*)0, &NodeMatrix::rows, &NodeMatrix::columns);
+        case NodeType::Interval:
+            return same((NodeInterval*)0, &NodeInterval::leftClosed, &NodeInterval::rightClosed);
+        case NodeType::Piecewise: {
+            const auto &x = static_cast<const NodePiecewise&>(a), &y = static_cast<const NodePiecewise&>(b);
+            if (x.branchCount() != y.branchCount()) return false;
+            for (uint8_t i = 0; i < x.branchCount(); ++i)
+                if (x.branch(i).otherwise != y.branch(i).otherwise) return false;
+            return true;
+        }
+        case NodeType::Call: return same((NodeCall*)0, &NodeCall::name);
+        case NodeType::Unit: return same((NodeUnit*)0, &NodeUnit::atom);
+        case NodeType::QuantityReference:
+            return same((NodeQuantityReference*)0, &NodeQuantityReference::atom);
+        case NodeType::Measurement: return same((NodeMeasurement*)0, &NodeMeasurement::sourceId);
+    }
+    return false;
+}
+
 static void freezeTests() {
     auto types = everyType();
     unsigned seen = 0;
@@ -151,7 +221,8 @@ static void freezeTests() {
         const std::string dump = vpam::dumpTree(node.get());
         auto drawn = vpam::cloneNode(frozen.expression.get());
         if (drawn) vpam::calculateLayoutChecked(*drawn, vpam::defaultFontMetrics());
-        if (frozen.error != MathErrorCode::None || vpam::dumpTree(drawn.get()) != dump) {
+        if (frozen.error != MathErrorCode::None || vpam::dumpTree(drawn.get()) != dump ||
+            !sameContent(*node, *frozen.expression)) {
             equal = false;
             std::printf("  differs: %s\n", dump.c_str());
         }
@@ -475,8 +546,19 @@ static void shapeTests() {
         answer.approximateText = text;
         return consistent(ask(EvaluateOp{frozenThird()}), success(Values{{std::move(answer)}}));
     };
-    good = good && number("-1.5e-30");
-    bad = bad || number("") || number("infinity");
+    for (const char* text : {"0", "-0.0", "12", "0.5", "-1.5e-30", "1e+20", "1.79769313486e+308"})
+        good = good && number(text);
+    for (const char* text : {"", "infinity", "nan", "-", ".", ".5", "1.", "+1", "--1", "1.2.3", "1e",
+                             "1e+", "1xyz", "abc1", " 1", "1 ", "0x10", "1e400", "1,5"})
+        bad = bad || number(text);
+    for (const char* text : {"-", "", "+1", "1-", "--1", "1 "}) bad = bad || ok(node(K::Integer, text));
+    const auto whole = node(K::Complex, "", two), part = node(K::ImagUnit);
+    good = good && ok(node(K::Rational, "", {one, whole})) && ok(node(K::Rational, "", {part, one})) &&
+           ok(node(K::Rational, "", {node(K::Neg, "", {part}), one})) && ok(node(K::Function, "log10", two));
+    bad = bad || ok(node(K::Rational, "", {node(K::Symbol, "x"), one})) ||
+          ok(node(K::Rational, "", {one, node(K::Add, "", two)})) ||
+          ok(node(K::Rational, "", {one, node(K::Neg, "", {one})})) || ok(node(K::Function, "@", two)) ||
+          ok(node(K::Function, "2x", two)) || ok(node(K::Function, "a b", two));
     check(good, "every kind is accepted with its own text and children");
     check(!bad, "a kind with a wrong text or number of children is a damaged tree");
 }
@@ -525,6 +607,13 @@ static void rootTests() {
     }
     textRoot.groups[0].values[0].exactText.clear();
     check(!ok(textRoot, Completeness::Partial, reason), "a root without a tree has a text");
+    {
+        auto sized = roots;
+        sized.groups[0].values[0].exactValue = noTree(reason);
+        const bool clean = ok(sized, Completeness::Partial, reason);
+        sized.groups[0].values[0].exactValue.rows = 1;
+        check(clean && !ok(sized, Completeness::Partial, reason), "no tree has no size either");
+    }
     auto unclassified = roots;
     unclassified.kind = SolutionSetKind::Unsupported;
     check(!ok(unclassified) && !ok(unclassified, Completeness::Partial) &&
@@ -591,6 +680,7 @@ static void rootTests() {
     auto& family = families.families[0];
     family.variable = family.lhs = "x";
     family.degrees = true;   // as the request
+    family.binderScope = 5;
     family.offset = family.period = "2";
     family.offsetValue = family.periodValue = integer("2").tree;
     check(ok(families), "a family is a whole answer");
@@ -609,8 +699,27 @@ static void rootTests() {
                       f.period = "-2";
                       f.periodValue = node(EngineNodeKind::Neg, "", {integer("2").tree});
                   }) &&
+                  broken([](Family& f) {
+                      f.period = "-2/3";
+                      f.periodValue = node(EngineNodeKind::Rational, "",
+                                           {integer("-2").tree, integer("3").tree});
+                  }) &&
+                  broken([](Family& f) { f.binderScope = 0; }) &&
                   broken([](Family& f) { f.offsetValue = node(EngineNodeKind::Decimal, "0.5"); }),
               "a family belongs to the unknown and the unit of the request");
+        const auto offset = [&](EngineResultNode tree) {
+            return !broken([&](Family& f) { f.offsetValue = std::move(tree); });
+        };
+        using K = EngineNodeKind;
+        const auto pi = node(K::Pi), two_ = integer("2").tree;
+        check(offset(node(K::Mul, "", {pi, node(K::Inv, "", {two_})})) &&
+                  offset(node(K::Function, "atan", {node(K::Sqrt, "", {two_})})) &&
+                  !offset(node(K::Symbol, "a")) &&
+                  !offset(node(K::Add, "", {node(K::Symbol, "a"), pi})) &&
+                  !offset(node(K::Function, "atan", {node(K::Symbol, "k")})) &&
+                  !offset(node(K::ImagUnit)) && !offset(node(K::PlusInfinity)) &&
+                  !offset(node(K::List, "", {two_})),
+              "offset and period are closed real numbers");
         auto two = families;
         two.families.push_back(two.families[0]);
         const bool same = ok(two);
@@ -703,6 +812,31 @@ static void sampleTests() {
     request.context.limits.samplePoints = 3;
     check(curve({0, .5, 1}, {5, 6, 7}) && !curve({0, .25, .5, 1}, {5, 6, 7, 8}),
           "extra points of a tolerance stay under the limit");
+
+    // Every choice of points on a small grid with extra places between, against a
+    // direct search for each wanted point.
+    request.context.limits.samplePoints = 100;
+    bool same = true;
+    int whole = 0, some = 0;
+    for (const double tolerance : {0.0, .1}) {
+        std::get<SampleOp>(request.operation).tolerance = tolerance;
+        for (unsigned mask = 0; mask < 512; ++mask) {   // 0, 1/8 .. 1; the grid is 0, 1/2, 1
+            std::vector<double> x;
+            for (int i = 0; i < 9; ++i)
+                if (mask >> i & 1) x.push_back(i / 8.0);
+            const auto has = [&](double value) { return std::count(x.begin(), x.end(), value) == 1; };
+            const bool all = has(0) && has(.5) && has(1);
+            const bool others = std::any_of(x.begin(), x.end(), [](double v) {
+                return v != 0 && v != .5 && v != 1;
+            });
+            const bool allowed = tolerance > 0 || !others;
+            same = same && partial(x) == allowed &&
+                   curve(x, std::vector<double>(x.size())) == (allowed && all);
+            whole += allowed && all;
+            some += allowed;
+        }
+    }
+    check(same && whole == 65 && some == 520, "Complete has every wanted point, in any selection");
 
     SampleGrid grid{2, 3, 0, 1, 0, 1, {1, 2, 3, 4, 5, nan}};
     check(!consistent(ask(op), success(grid)), "a grid does not answer a curve");
