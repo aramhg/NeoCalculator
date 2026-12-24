@@ -1376,7 +1376,8 @@ bool rootsTooMany(const giac::gen& g, giac::context* ctx) {
     if (degree > 8) return true;
     int budget = 4096;
     std::string name;
-    return nested > 1 && scanIdents(g, {}, 0, budget, name, ctx) != IdentScan::Valid;
+    // sqrt(1+x)*sqrt(1+sqrt(4+x)) has degree 8 too.
+    return (nested > 1 || degree == 8) && scanIdents(g, {}, 0, budget, name, ctx) != IdentScan::Valid;
 }
 
 // _simplify() can lose a part of a number: which one depends on the order of addresses in

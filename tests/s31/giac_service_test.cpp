@@ -467,6 +467,7 @@ void nestedRootsEnd() {
     values(run(EvaluateOp{ex("sqrt(2+sqrt(3))+sqrt(2-sqrt(3))")}), "sqrt(6)", nullptr, "two nested roots are one");
     for (const char* f : {"sqrt(1+sqrt(x))+sqrt(2+sqrt(x))", "sqrt(1+sqrt(x))+sqrt(1+sqrt(x+1))",
                           "sqrt(1+sqrt(x))*sqrt(1+sqrt(x+1))", "sqrt(1+sqrt(x))+sqrt(2+sqrt(y))",
+                          "sqrt(1+x)*sqrt(1+sqrt(4+x))", "sqrt(1+x)+sqrt(1+sqrt(4+x))",
                           "sqrt(x+sqrt(x+1))+sqrt(x+sqrt(x+2))", "sqrt(1+x)+sqrt(1+sqrt(x))+sqrt(2+sqrt(x+1))"}) {
         check(run(EvaluateOp{ex(f)}).status == MathStatus::Success, std::string("evaluate ") + f);
         for (const auto kind : {AlgebraTransform::Simplify, AlgebraTransform::Expand})
