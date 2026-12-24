@@ -1320,6 +1320,15 @@ bool offTheRealAxis(const giac::gen& g, giac::context* ctx) {
     return std::fabs(value.imag()) > 8 * number.error;
 }
 
+bool isRoot(const giac::gen& g) {
+    if (g.type != giac::_SYMB) return false;
+    const auto& function = g._SYMBptr->sommet;
+    const giac::gen& inner = g._SYMBptr->feuille;
+    return function == giac::at_sqrt || function == giac::at_surd || function == giac::at_NTHROOT ||
+           (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
+            inner._VECTptr->back().type != giac::_INT_);
+}
+
 // How many roots are inside each other: 2 for sqrt(1+sqrt(x)).
 int nestedRoots(const giac::gen& g, int depth = 0) {
     if (depth > kWalkMaxDepth) return depth;
@@ -1331,23 +1340,50 @@ int nestedRoots(const giac::gen& g, int depth = 0) {
         return most;
     }
     if (g.type != giac::_SYMB) return 0;
-    const auto& function = g._SYMBptr->sommet;
-    const giac::gen& inner = g._SYMBptr->feuille;
-    const bool pair = inner.type == giac::_VECT && inner._VECTptr->size() == 2;
-    const bool root = function == giac::at_sqrt || function == giac::at_surd || function == giac::at_NTHROOT ||
-                      (function == giac::at_pow && pair && inner._VECTptr->back().type != giac::_INT_);
-    return nestedRoots(inner, depth + 1) + root;
+    return nestedRoots(g._SYMBptr->feuille, depth + 1) + isRoot(g);
 }
 // Giac writes nested roots as one root of a polynomial, whose degree doubles with each of
 // them: 3 take it seconds and 4 hours, and nothing can stop it. Such an expression stays
 // as it is.
 bool rootsTooDeep(const giac::gen& g) { return nestedRoots(g) > 2; }
 
+// The different roots of an expression, up to 8.
+void collectRoots(const giac::gen& g, std::vector<giac::gen>& out, int depth = 0) {
+    if (depth > kWalkMaxDepth || out.size() >= 8) return;
+    if (g.type == giac::_VECT)
+        for (const auto& child : *g._VECTptr) collectRoots(child, out, depth + 1);
+    if (g.type != giac::_SYMB) return;
+    if (isRoot(g) && std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
+    collectRoots(g._SYMBptr->feuille, out, depth + 1);
+}
+// The n of an n-th root, and more than any when it is not a small whole number.
+double rootOrder(const giac::gen& root) {
+    if (root._SYMBptr->sommet == giac::at_sqrt) return 2;
+    if (root._SYMBptr->sommet != giac::at_pow) return 9;
+    const giac::gen& exponent = root._SYMBptr->feuille._VECTptr->back();
+    return exponent.type == giac::_FRAC && exponent._FRACptr->den.type == giac::_INT_ ? exponent._FRACptr->den.val : 9;
+}
+// The degree of that polynomial grows also with every nested root beside another. With a
+// free name sqrt(1+sqrt(x))+sqrt(2+sqrt(x)) never ends. Of numbers, three square roots
+// are quick: sqrt(2+sqrt(3))+sqrt(2-sqrt(3)) is sqrt(6). Three cube roots take seconds.
+bool rootsTooMany(const giac::gen& g, giac::context* ctx) {
+    std::vector<giac::gen> roots;
+    collectRoots(g, roots);
+    const auto nested = std::count_if(roots.begin(), roots.end(), [](const giac::gen& root) { return nestedRoots(root) > 1; });
+    if (nested < 1) return false;
+    double degree = 1;
+    for (const auto& root : roots) degree *= rootOrder(root);
+    if (degree > 8) return true;
+    int budget = 4096;
+    std::string name;
+    return nested > 1 && scanIdents(g, {}, 0, budget, name, ctx) != IdentScan::Valid;
+}
+
 // _simplify() can lose a part of a number: which one depends on the order of addresses in
 // memory, so the same input is right in one program and wrong in another. The number is
 // looked at before and after, and a simpler one with another value is not taken.
 giac::gen simplifiedSafely(const giac::gen& g, giac::context* ctx) {
-    if (rootsTooDeep(g)) return g;
+    if (rootsTooDeep(g) || rootsTooMany(g, ctx)) return g;
     const giac::gen simple = giac::_simplify(g, ctx);
     if (simple == g) return simple;
     const Measured before = measure(g, ctx);

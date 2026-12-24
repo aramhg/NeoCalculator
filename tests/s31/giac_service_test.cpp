@@ -449,6 +449,31 @@ void nestedRootsEnd() {
         run(SolveOp{{{f, ex("frac(3,2)")}}, {"x"}});
         check(std::chrono::steady_clock::now() - start < std::chrono::seconds(10), "nested roots take too long: " + text);
     }
+    // Few levels, but several of them: these crashed or did not end.
+    const auto start2 = std::chrono::steady_clock::now();
+    const auto number = [](const char* text, double wanted) {
+        const auto r = run(EvaluateOp{ex(text)});
+        const auto* v = std::get_if<Values>(&r.payload);
+        check(v && std::fabs(std::strtod(v->items[0].approximateText.c_str(), nullptr) - wanted) < 1e-11,
+              std::string("several nested roots: ") + text + told(r));
+    };
+    const double p = std::sqrt(1 + std::sqrt(2.0)), q = std::sqrt(1 + std::sqrt(3.0));
+    number("frac(1,sqrt(2)*sqrt(1+sqrt(2)))+frac(1,sqrt(3)*sqrt(1+sqrt(3)))", 1 / (std::sqrt(2.0) * p) + 1 / (std::sqrt(3.0) * q));
+    number("frac(1+frac(1,sqrt(2)),sqrt(1+sqrt(2)))+frac(1+frac(1,sqrt(3)),sqrt(1+sqrt(3)))",
+           (1 + 1 / std::sqrt(2.0)) / p + (1 + 1 / std::sqrt(3.0)) / q);
+    number("(1+2^(frac(1,3)))^(frac(1,3))+(2+2^(frac(1,3)))^(frac(1,3))",
+           std::cbrt(1 + std::cbrt(2.0)) + std::cbrt(2 + std::cbrt(2.0)));
+    number("sqrt(1+sqrt(2))+sqrt(1+sqrt(3))+sqrt(1+sqrt(5))", p + q + std::sqrt(1 + std::sqrt(5.0)));
+    values(run(EvaluateOp{ex("sqrt(2+sqrt(3))+sqrt(2-sqrt(3))")}), "sqrt(6)", nullptr, "two nested roots are one");
+    for (const char* f : {"sqrt(1+sqrt(x))+sqrt(2+sqrt(x))", "sqrt(1+sqrt(x))+sqrt(1+sqrt(x+1))",
+                          "sqrt(1+sqrt(x))*sqrt(1+sqrt(x+1))", "sqrt(1+sqrt(x))+sqrt(2+sqrt(y))",
+                          "sqrt(x+sqrt(x+1))+sqrt(x+sqrt(x+2))", "sqrt(1+x)+sqrt(1+sqrt(x))+sqrt(2+sqrt(x+1))"}) {
+        check(run(EvaluateOp{ex(f)}).status == MathStatus::Success, std::string("evaluate ") + f);
+        for (const auto kind : {AlgebraTransform::Simplify, AlgebraTransform::Expand})
+            check(run(TransformOp{kind, ex(f)}).status == MathStatus::Success, std::string("transform ") + f);
+    }
+    check(std::chrono::steady_clock::now() - start2 < std::chrono::seconds(10), "several nested roots take too long");
+
     std::string powers = "x";
     for (int i = 0; i < 9; ++i) powers = "(" + powers + ")^(frac(1,2))";
     SampleOp plane{ex(powers + "+y"), "x", {1, 2, 5}};
