@@ -3673,6 +3673,12 @@ namespace giac {
       d=polynome( monomial<gen>(gcd(p.constant_term(),q.constant_term(),context0),i));
       return ;
     }
+    if (p.dim!=q.dim){
+      // NumOS: a constant with fewer variables, seen in a coefficient, was read as if it
+      // had all of them. 1 is a common divisor of anything.
+      d=polynome(monomial<gen>(plus_one,p.dim));
+      return ;
+    }
     d.dim=p.dim;
     d.coord.clear();
     index_t pback=p.coord.back().index.iref(),qback=q.coord.back().index.iref();

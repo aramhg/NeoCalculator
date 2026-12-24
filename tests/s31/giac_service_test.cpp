@@ -590,6 +590,12 @@ void realIntegrands(const Integral& integral) {
     real("x*ln(x)", "0", "1", -0.25);
     real("tan(x)", "0", "frac(pi,4)", std::log(2.0) / 2);
 
+    // GIAC-11: Giac called itself for ever in the first three and read beside a list in the last.
+    real("sqrt(abs(x^2-frac(3,2)))", "0", "2", 1.95452484874);
+    real("frac(sqrt(x),x^2+x-frac(1,3))", "1", "2", 0.379185566953);
+    real("sqrt(abs(x^2+x-frac(4,3)))", "0", "2", 2.29514465525);
+    refused(integral("acos(x)-ln(x^2-frac(pi,4))", "0-1", "1"), MathErrorCode::InvalidDomain, "an integral that crashed");
+
     const auto complex = [&](const char* f, const char* a, const char* b) {
         const auto r = integral(f, a, b);
         refused(r, MathErrorCode::InvalidDomain, std::string("complex values of ") + f + " from " + a + " to " + b);

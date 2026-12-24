@@ -1925,6 +1925,10 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                       ? compactNumber(giac::_integrate(giac::makesequence(authored, variable, places[1],
                                                                           places[2]), ctx), ctx)
                       : giac::_integrate(giac::makesequence(authored, variable), ctx);
+            // With rootof() in it, the area has neither a tree nor a number.
+            if (giac::gen number; !giac::lop(out, giac::at_rootof).empty() && numericArea(number) &&
+                                  isNumber(number, ctx))
+                out = number;
             if (realArea && !giac::is_undef(out)) {
                 if (offTheRealAxis(out, ctx)) {
                     diagnostic = kIntegrandComplex;

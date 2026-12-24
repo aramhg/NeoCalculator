@@ -3951,6 +3951,14 @@ namespace giac {
       return s;
     if (!eval_abs(contextptr) || has_num_coeff(s))
       return (symb_abs(s));
+    // NumOS: sqrt() below can ask for the same absolute value again, for ever
+    static int depth=0;
+    struct nested {
+      nested(){ ++depth; }
+      ~nested(){ --depth; }
+    } count;
+    if (depth>2)
+      return (symb_abs(s));
     gen r,i;
     reim(s,r,i,contextptr);
     if (is_zero(i,contextptr))
@@ -9912,7 +9920,10 @@ namespace giac {
 	 ){
       gen dd=no_context_evalf(d);
       gen nn=no_context_evalf(n);
-      // if (d==dd && n==nn) return 1; // avoid infinite recursion?
+      // NumOS: an algebraic number has no double here, and rdiv() would come back with the
+      // same two for ever
+      if (nn.type==_EXT)
+	return plus_one;
       n=rdiv(nn,dd,context0); 
       d=plus_one;
       return dd;
