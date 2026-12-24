@@ -515,7 +515,8 @@ std::string NumosMathSession::solve(const char* lhsLines, const char* rhsLines,
     }
     out << "],\"coverage\":\"" << (result.coverage==SolveCoverage::PeriodicComplete?"periodic_complete":
         result.coverage==SolveCoverage::Representatives?"representatives":result.coverage==SolveCoverage::Conditional?"conditional":
-        result.coverage==SolveCoverage::Unconverted?"unconverted":"finite") << "\",\"origin\":\""
+        result.coverage==SolveCoverage::Unconverted?"unconverted":
+        result.coverage==SolveCoverage::Searched?"searched":"finite") << "\",\"origin\":\""
         << (result.origin==SolveOrigin::GiacAllTrig?"giac_all_trig":"giac_solve") << "\",\"families\":[";
     auto serializable=[](const EngineResultNode& node,auto&& self,unsigned depth)->bool {
         if(depth>enginecontract::kMaxResultDepth||node.text.size()>kMaxDisplayBytes)return false;

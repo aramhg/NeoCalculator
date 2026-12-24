@@ -293,6 +293,35 @@ bool logicName(const char* name, size_t arity) {
     return arity >= 2 && (std::strcmp(name, "and") == 0 || std::strcmp(name, "or") == 0);
 }
 
+// Giac keeps 10^400*1.0 as a double "infinity". That number is only too large.
+bool finiteDoubles(const giac::gen& g, int depth = 0) {
+    if (depth > kTreeMaxDepth) return true;   // too deep for a tree as well
+    switch (g.type) {
+        case giac::_DOUBLE_: return std::isfinite(g._DOUBLE_val);
+        case giac::_CPLX:
+            return finiteDoubles(*g._CPLXptr, depth + 1) &&
+                   finiteDoubles(*(g._CPLXptr + 1), depth + 1);
+        case giac::_VECT:
+            return std::all_of(g._VECTptr->begin(), g._VECTptr->end(),
+                               [&](const giac::gen& each) { return finiteDoubles(each, depth + 1); });
+        case giac::_SYMB: return finiteDoubles(g._SYMBptr->feuille, depth + 1);
+        default: return true;
+    }
+}
+
+bool condition(const EngineResultNode& node) {
+    return node.kind == EngineNodeKind::Relation || node.kind == EngineNodeKind::Logic ||
+           node.kind == EngineNodeKind::Boolean || node.kind == EngineNodeKind::Equation;
+}
+void openInfiniteEnds(EngineResultNode& interval) {
+    const auto infinite = [](const EngineResultNode& end) {
+        return end.kind == EngineNodeKind::PlusInfinity || end.kind == EngineNodeKind::MinusInfinity ||
+               end.kind == EngineNodeKind::UnsignedInfinity;
+    };
+    interval.leftClosed = !infinite(interval.children[0]);
+    interval.rightClosed = !infinite(interval.children[1]);
+}
+
 void genToNode(const giac::gen& g, giac::context* ctx,
                EngineResultNode& out, int depth, int& budget) {
     if (depth == 0) g_conversionPathCount = 0;
@@ -351,6 +380,11 @@ void genToNode(const giac::gen& g, giac::context* ctx,
             out.text = g.print(ctx);
             return;
         case giac::_DOUBLE_:
+            if (!std::isfinite(g._DOUBLE_val)) {
+                out.kind = EngineNodeKind::Unsupported;
+                out.fallbackReason = EngineFallbackReason::UnsupportedType;
+                return;
+            }
             out.kind = EngineNodeKind::Decimal;
             out.text = g.print(ctx);
             return;
@@ -424,6 +458,7 @@ void genToNode(const giac::gen& g, giac::context* ctx,
                 out.children.resize(2);
                 genToNode(g._VECTptr->front(), ctx, out.children[0], depth + 1, budget);
                 genToNode(g._VECTptr->back(), ctx, out.children[1], depth + 1, budget);
+                openInfiniteEnds(out);
                 return;
             }
             const bool isSet = g.subtype == giac::_SET__VECT;
@@ -542,12 +577,13 @@ void genToNode(const giac::gen& g, giac::context* ctx,
                 out.children.resize(2);
                 genToNode(f._VECTptr->front(), ctx, out.children[0], depth + 1, budget);
                 genToNode(f._VECTptr->back(), ctx, out.children[1], depth + 1, budget);
+                openInfiniteEnds(out);
                 return;
             }
             if (s == giac::at_piecewise && f.type == giac::_VECT) {
                 const size_t valueCount = f._VECTptr->size();
                 const size_t branches = valueCount / 2 + valueCount % 2;
-                if (branches == 0 || branches > enginecontract::kMaxPiecewiseBranches) {
+                if (valueCount < 2 || branches > enginecontract::kMaxPiecewiseBranches) {
                     out.kind = EngineNodeKind::Unsupported;
                     out.fallbackReason = EngineFallbackReason::PiecewiseBranchLimit;
                     ++g_structuredDiagnostics.rejectedOversized;
@@ -557,6 +593,30 @@ void genToNode(const giac::gen& g, giac::context* ctx,
                 out.children.resize(valueCount);
                 for (size_t i = 0; i < valueCount; ++i)
                     genToNode((*f._VECTptr)[i], ctx, out.children[i], depth + 1, budget);
+                for (size_t i = 0; i + 1 < valueCount; i += 2) {
+                    const auto& test = out.children[i];
+                    if (condition(test) || firstFallbackReason(test) != EngineFallbackReason::None)
+                        continue;
+                    out = EngineResultNode{};
+                    out.kind = EngineNodeKind::Unsupported;
+                    out.fallbackReason = EngineFallbackReason::MalformedTypedStructure;
+                    break;
+                }
+                return;
+            }
+            // A call of an unknown function is of(f, arguments). f(1, 2) and
+            // f([1, 2]) differ only in the subtype of the arguments.
+            if (s == giac::at_of && f.type == giac::_VECT && f._VECTptr->size() == 2 &&
+                f._VECTptr->front().type == giac::_IDNT) {
+                const giac::gen& arguments = f._VECTptr->back();
+                out.kind = EngineNodeKind::Function;
+                out.text = f._VECTptr->front().print(ctx);
+                if (arguments.type == giac::_VECT && arguments.subtype == giac::_SEQ__VECT) {
+                    childrenFromFeuille(arguments, ctx, out, depth + 1, budget);
+                } else {
+                    out.children.resize(1);
+                    genToNode(arguments, ctx, out.children[0], depth + 1, budget);
+                }
                 return;
             }
             // Generic named function call (sin, cos, ln, log10, abs, ...).
@@ -568,6 +628,10 @@ void genToNode(const giac::gen& g, giac::context* ctx,
                                                             : EngineNodeKind::Function;
                 out.text = name;
                 childrenFromFeuille(f, ctx, out, depth + 1, budget);
+                // "x and y" of two names is a call: nothing says that they are conditions.
+                if (out.kind == EngineNodeKind::Logic &&
+                    !std::all_of(out.children.begin(), out.children.end(), condition))
+                    out.kind = EngineNodeKind::Function;
                 return;
             }
             out.kind = EngineNodeKind::Unsupported;
@@ -1122,8 +1186,14 @@ static MathEngineResult runTextual(giac::context* ctx, const char* expression,
             return r;
         }
 
+        if (!finiteDoubles(out)) {
+            r.status = MathEngineStatus::Unsupported;
+            r.diagnostic = kNumberTooLarge;
+            return r;
+        }
         r.status = MathEngineStatus::Ok;
         r.exactText = out.print(ctx);
+        r.hasDouble = giac::has_num_coeff(out);
         r.diagnostic = capture.text();
 
         if (outTree && outHasTree) {
@@ -1136,7 +1206,7 @@ static MathEngineResult runTextual(giac::context* ctx, const char* expression,
         // Companion numeric form, only when it adds information.
         try {
             giac::gen approx = giac::evalf(out, 1, ctx);
-            if (!giac::is_undef(approx)) {
+            if (!giac::is_undef(approx) && finiteDoubles(approx)) {
                 std::string printed = approx.print(ctx);
                 if (printed != r.exactText) {
                     r.approximateText = printed;
@@ -1508,6 +1578,7 @@ StructuredEngineResult GiacEngine::transformStructured(
         }
         sr.base.status = MathEngineStatus::Ok;
         sr.base.exactText = exact.print(_state->ctx);
+        sr.base.hasDouble = giac::has_num_coeff(exact);
         sr.base.diagnostic = capture.text();
         int budget = kTreeNodeBudget;
         genToNode(exact, _state->ctx, sr.tree, 0, budget);
@@ -1590,6 +1661,7 @@ StructuredEngineResult GiacEngine::taylorStructured(
         const giac::gen exact(coefficients, giac::_LIST__VECT);
         sr.base.status = MathEngineStatus::Ok;
         sr.base.exactText = exact.print(_state->ctx);
+        sr.base.hasDouble = giac::has_num_coeff(exact);
         sr.base.diagnostic = capture.text();
         int budget = kTreeNodeBudget;
         genToNode(exact, _state->ctx, sr.tree, 0, budget);
@@ -1862,6 +1934,21 @@ bool realApproximation(const giac::gen& exact, giac::context* ctx,
     return false;
 }
 
+// Not by rounding: a real root written with complex cube roots has an imaginary
+// part of about 1e-16.
+bool clearlyComplex(const giac::gen& exact, giac::context* ctx) {
+    try {
+        const giac::gen number = giac::evalf_double(exact, 1, ctx);
+        if (number.type != giac::_CPLX) return false;
+        const giac::gen re = giac::evalf_double(*number._CPLXptr, 1, ctx);
+        const giac::gen im = giac::evalf_double(*(number._CPLXptr + 1), 1, ctx);
+        return re.type == giac::_DOUBLE_ && im.type == giac::_DOUBLE_ &&
+               std::fabs(im._DOUBLE_val) > 1e-6 * (1.0 + std::fabs(re._DOUBLE_val));
+    } catch (...) {
+        return false;
+    }
+}
+
 struct RawSolutionGroup {
     std::vector<giac::gen> values;
     std::vector<double> realOrder;
@@ -2017,14 +2104,16 @@ bool variableOutsideTrig(const giac::gen& g, const giac::gen& variable, int dept
     return variableOutsideTrig(g._SYMBptr->feuille, variable, depth + 1, budget);
 }
 
-void addScannedRoots(const giac::gen& expression, const giac::gen& variable, bool degrees,
+// True when the roots were searched for numerically, so others can be missing:
+// x^2*exp(-x) = 10^-6 has three, and two of them are closer than a step.
+bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, bool degrees,
                      giac::vecteur& raw, giac::context* ctx) {
     constexpr int kSamples = 800;
     constexpr size_t kMaxRoots = 40;
     int budget = kSolveWalkBudget;
-    if (!transcendentalIn(expression, variable, 0, budget)) return;
+    if (!transcendentalIn(expression, variable, 0, budget)) return false;
     budget = kSolveWalkBudget;
-    if (!variableOutsideTrig(expression, variable, 0, budget)) return;
+    if (!variableOutsideTrig(expression, variable, 0, budget)) return false;
 
     const auto valueAt = [&](double x) {
         const auto y = giac::evalf_double(giac::subst(expression, variable, giac::gen(x), false, ctx), 1, ctx);
@@ -2032,10 +2121,11 @@ void addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
     };
     std::vector<double> known;
     bool approximate = raw.empty();
+    const size_t found = raw.size();
     double limit = degrees ? 1080.0 : 20.0;
     for (auto& item : raw) {
         giac::gen value;
-        if (!unwrapSingleValue(item, variable, value)) return;
+        if (!unwrapSingleValue(item, variable, value)) return false;
         const auto number = giac::evalf_double(value, 1, ctx);
         if (number.type != giac::_DOUBLE_) continue;   // a complex root
         if (value.type == giac::_DOUBLE_ || value.type == giac::_REAL) {
@@ -2049,7 +2139,7 @@ void addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
         known.push_back(number._DOUBLE_val);
         limit = std::max(limit, std::min(1.05 * std::fabs(number._DOUBLE_val), 1e4));
     }
-    if (!approximate) return;   // exact roots are the whole answer
+    if (!approximate) return false;   // exact roots are the whole answer
 
     const auto add = [&](double root) {
         if (std::fabs(root) < 1e-12) root = 0.0;
@@ -2063,7 +2153,9 @@ void addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
     double left = -limit, leftValue = valueAt(left);
     for (int i = 1; i <= kSamples && raw.size() < kMaxRoots; ++i) {
         const double right = -limit + i * step, rightValue = valueAt(right);
-        if (rightValue == 0.0) add(right);
+        // 2^x is 0 as a double from x = -1075 down, and that is not a root.
+        if (rightValue == 0.0 && valueAt(right - step / 2) != 0.0 && valueAt(right + step / 2) != 0.0)
+            add(right);
         if (std::isfinite(leftValue) && std::isfinite(rightValue) && leftValue * rightValue < 0.0) {
             double a = left, b = right, fa = leftValue;
             for (int k = 0; k < 60 && b - a > 1e-15 * (std::fabs(a) + std::fabs(b)); ++k) {
@@ -2079,6 +2171,8 @@ void addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
         left = right;
         leftValue = rightValue;
     }
+    // e^x = 0.5 is solved exactly for x, only its number is a decimal.
+    return raw.size() > found || (!raw.empty() && !giac::has_num_coeff(expression));
 }
 
 StructuredSolveResult runStructuredSolve(
@@ -2162,6 +2256,7 @@ StructuredSolveResult runStructuredSolve(
         giac::complex_mode(policy == SolveDomainPolicy::RealAndComplex, ctx);
         giac::angle_radian(true, ctx);
         giac::vecteur raw;
+        bool searched = false;
         try {
             if (equationGens.size() == 1 && variables.size() == 1) {
                 // TUTOR-ENGINE-01 probe: this vendored direct solve entry can
@@ -2191,7 +2286,7 @@ StructuredSolveResult runStructuredSolve(
                 raw = giac::solve(solveInput, variables.front(),
                                   policy == SolveDomainPolicy::RealAndComplex ? 1 : 0,
                                   ctx);
-                addScannedRoots(solveInput, variables.front(), authoredInDegrees, raw, ctx);
+                searched = addScannedRoots(solveInput, variables.front(), authoredInDegrees, raw, ctx);
             } else {
                 // WHY: the public _solve applies equal2diff to every equation
                 // before gsolve; its linearity test and elimination expect
@@ -2217,6 +2312,10 @@ StructuredSolveResult runStructuredSolve(
 
         result.rawExactText = giac::gen(raw, giac::_LIST__VECT).print(ctx);
         result.diagnostic = capture.text();
+        // ksolve.cc prints this when it could not isolate the variable.
+        searched = searched || result.diagnostic.find("switching to approx") != std::string::npos;
+        if (searched && result.coverage == SolveCoverage::Finite)
+            result.coverage = SolveCoverage::Searched;
 
         int undefBudget = kSolveWalkBudget;
         if (containsUndef(giac::gen(raw, giac::_LIST__VECT), 0, undefBudget)) {
@@ -2304,6 +2403,11 @@ StructuredSolveResult runStructuredSolve(
                 }
             }
             if(excludedCandidate)continue;
+            // The search can also find a complex root: x^x = 0.1.
+            if (policy == SolveDomainPolicy::RealOnly &&
+                std::any_of(group.values.begin(), group.values.end(),
+                            [&](const giac::gen& value) { return clearlyComplex(value, ctx); }))
+                continue;
 
             for (auto& value : group.values) {
                 try {

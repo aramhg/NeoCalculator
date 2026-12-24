@@ -40,7 +40,7 @@ export interface SolutionSet {
   kind: "solution_set";
   setKind: "solutions" | "no_solution" | "all_values" | "unsupported" | "periodic";
   groups: Array<{ values: SolutionValue[] }>;
-  coverage: "finite" | "periodic_complete" | "representatives" | "conditional" | "unconverted";
+  coverage: "finite" | "periodic_complete" | "representatives" | "conditional" | "unconverted" | "searched";
   origin: "giac_solve" | "giac_all_trig";
   families: Array<{
     variable: string;

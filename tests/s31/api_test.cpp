@@ -414,18 +414,28 @@ static void shapeTests() {
     };
     const auto one = integer("1").tree;
     const std::vector<EngineResultNode> none, single{one}, two{one, one}, three{one, one, one};
+    const auto yes = node(K::Boolean, "true"), more = node(K::Relation, ">", two),
+               same = node(K::Equation, "", two), zero = integer("0").tree;
     bool good = ok(one) && ok(node(K::Integer, "-12")) && ok(node(K::Symbol, "x")) &&
                 ok(node(K::Function, "rand")) && ok(node(K::Function, "gcd", two)) &&
-                ok(node(K::List)) && ok(node(K::Set, "", three)) && ok(node(K::Logic, "not", single)) &&
-                ok(node(K::Logic, "and", three)) && ok(node(K::Logic, "or", two)) &&
+                ok(node(K::List)) && ok(node(K::Set)) && ok(node(K::Set, "", three)) &&
+                ok(node(K::Logic, "not", {yes})) && ok(node(K::Logic, "and", {yes, more, same})) &&
+                ok(node(K::Logic, "or", {more, node(K::Logic, "not", {yes})})) &&
+                ok(node(K::Rational, "", two)) && ok(node(K::Root, "", {one, integer("12").tree})) &&
+                ok(node(K::Piecewise, "", {more, one})) && ok(node(K::Piecewise, "", {same, one, yes, one})) &&
                 ok(node(K::Boolean, "true")) && ok(node(K::Boolean, "false")) &&
                 ok(node(K::Piecewise, "", {node(K::Relation, ">", two), one, one}));
     for (const char* sign : {"<", "<=", ">", ">=", "!="}) good = good && ok(node(K::Relation, sign, two));
     bool bad = ok(node(K::Integer)) || ok(node(K::Integer, "-")) || ok(node(K::Integer, "1.5")) ||
                ok(node(K::Integer, "true")) || ok(node(K::Integer, "1", single)) || ok(node(K::Symbol)) ||
                ok(node(K::Function, "", two)) || ok(node(K::Relation, "=", two)) ||
-               ok(node(K::Relation, ">", three)) || ok(node(K::Logic, "xor", two)) ||
-               ok(node(K::Logic, "not", two)) || ok(node(K::Logic, "and", single)) ||
+               ok(node(K::Relation, ">", three)) || ok(node(K::Logic, "xor", {yes, yes})) ||
+               ok(node(K::Logic, "not", {yes, yes})) || ok(node(K::Logic, "and", {yes})) ||
+               ok(node(K::Logic, "and", {yes, one})) || ok(node(K::Logic, "not", single)) ||
+               ok(node(K::Piecewise, "", {one, one})) || ok(node(K::Piecewise, "", {yes})) ||
+               ok(node(K::Piecewise, "", {yes, one, one, one})) || ok(node(K::Rational, "", {one, zero})) ||
+               ok(node(K::Root, "", two)) || ok(node(K::Root, "", {one, integer("-3").tree})) ||
+               ok(node(K::Root, "", {one, node(K::Symbol, "n")})) ||
                ok(node(K::Boolean, "1")) || ok(node(K::Add)) || ok(node(K::Mul)) || ok(node(K::Piecewise)) ||
                ok(noTree(EngineFallbackReason::None)) || ok(noTree(EngineFallbackReason::NodeLimit));
     for (const K kind : {K::Pi, K::EulerE, K::ImagUnit, K::PlusInfinity, K::MinusInfinity,
@@ -437,11 +447,23 @@ static void shapeTests() {
         good = good && ok(node(kind, "", single));
         bad = bad || ok(node(kind)) || ok(node(kind, "", two));
     }
-    for (const K kind : {K::Rational, K::Pow, K::Root, K::Equation, K::Assignment, K::Interval,
+    for (const K kind : {K::Pow, K::Equation, K::Assignment, K::Interval,
                          K::Complex}) {
         good = good && ok(node(kind, "", two));
         bad = bad || ok(node(kind, "", single)) || ok(node(kind, "", three));
     }
+    auto ray = node(K::Interval, "", {one, node(K::PlusInfinity)});
+    ray.leftClosed = true;
+    good = good && ok(ray);
+    ray.rightClosed = true;
+    bad = bad || ok(ray);
+    auto stray = one;
+    stray.leftClosed = true;
+    bad = bad || ok(stray);
+    stray = one;
+    stray.rows = 1;
+    bad = bad || ok(stray);
+    bad = bad || ok(node(K::Matrix));
     auto matrix = node(K::Matrix, "", two);
     bad = bad || ok(matrix);
     matrix.rows = 1;
@@ -567,9 +589,45 @@ static void rootTests() {
     check(!ok(families), "Periodic needs a family");
     families.families.resize(1);
     auto& family = families.families[0];
+    family.variable = family.lhs = "x";
+    family.degrees = true;   // as the request
     family.offset = family.period = "2";
     family.offsetValue = family.periodValue = integer("2").tree;
     check(ok(families), "a family is a whole answer");
+    {
+        const auto broken = [&](auto change) {
+            auto copy = families;
+            change(copy.families[0]);
+            return !ok(copy);
+        };
+        using Family = StructuredPeriodicFamily;
+        check(broken([](Family& f) { f.variable = "y"; }) && broken([](Family& f) { f.lhs.clear(); }) &&
+                  broken([](Family& f) { f.degrees = false; }) &&
+                  broken([](Family& f) { f.domain = IntegerDomain(9); }) &&
+                  broken([](Family& f) { f.period = "0"; f.periodValue = integer("0").tree; }) &&
+                  broken([](Family& f) {
+                      f.period = "-2";
+                      f.periodValue = node(EngineNodeKind::Neg, "", {integer("2").tree});
+                  }) &&
+                  broken([](Family& f) { f.offsetValue = node(EngineNodeKind::Decimal, "0.5"); }),
+              "a family belongs to the unknown and the unit of the request");
+        auto two = families;
+        two.families.push_back(two.families[0]);
+        const bool same = ok(two);
+        two.families[1].binderScope = 7;
+        check(same && !ok(two), "the families of one answer have one integer");
+    }
+    {
+        auto shown = roots;
+        shown.kind = SolutionSetKind::Solutions;
+        shown.exactText = "list[2]";
+        shown.bindings.push_back({"A", "1/3"});
+        RootSet text;
+        text.exactText = "solve(...)";
+        text.bindings = shown.bindings;
+        check(ok(shown, Completeness::Partial) && ok(text, Completeness::TextOnly, reason),
+              "the text of the set and the variables go with every kind");
+    }
     RootSet unknown;
     unknown.exactText = "solve(...)";
     // Every kind with every completeness, with and without members and conditions.

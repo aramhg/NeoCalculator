@@ -2,7 +2,7 @@
 # CMake project for CLion and the command line (Linux host).
 #
 #   numos-emulator   the calculator in a desktop window; needs libsdl2-dev
-#   s31-tests        board, math and API tests; run them with ctest
+#   s31-tests        board, math, API and Giac tests; run them with ctest
 #   firmware-s31     ESP32-S31 firmware through tools/s31/build.py, on demand:
 #                    the first run downloads about 1.2 GB of tools
 #
@@ -165,10 +165,29 @@ add_custom_target(numos_build_info
     BYPRODUCTS "${PROJECT_BINARY_DIR}/generated/numos_build_info.h"
     VERBATIM)
 
-add_executable(numos-emulator ${NUMOS_EMULATOR_SOURCES})
+# Everything except the emulator's main(), shared with giac_contract_test.
+set(EMULATOR_MAIN_SOURCES ${NUMOS_EMULATOR_SOURCES})
+list(FILTER EMULATOR_MAIN_SOURCES INCLUDE REGEX "src/(hal/NativeHal|BuildInfo)\\.cpp$")
+list(REMOVE_ITEM NUMOS_EMULATOR_SOURCES ${EMULATOR_MAIN_SOURCES})
+add_library(numos_app OBJECT EXCLUDE_FROM_ALL ${NUMOS_EMULATOR_SOURCES})
+target_link_libraries(numos_app PUBLIC numos_lvgl numos_giac SDL2::SDL2)
+
+add_executable(numos-emulator ${EMULATOR_MAIN_SOURCES} $<TARGET_OBJECTS:numos_app>)
 add_dependencies(numos-emulator numos_build_info)
 target_include_directories(numos-emulator PRIVATE
     "${PROJECT_BINARY_DIR}/generated")
 target_link_options(numos-emulator PRIVATE -Wl,--gc-sections)
 target_link_libraries(numos-emulator PRIVATE
     numos_lvgl numos_giac SDL2::SDL2 Threads::Threads)
+
+# --- Tests of the Giac engine ----------------------------------------------
+add_executable(giac_contract_test
+    tests/s31/giac_contract_test.cpp
+    src/math/api/MathApi.cpp
+    $<TARGET_OBJECTS:numos_app>)
+target_compile_options(giac_contract_test PRIVATE -O1 -g)
+target_link_options(giac_contract_test PRIVATE -Wl,--gc-sections)
+target_link_libraries(giac_contract_test PRIVATE numos_lvgl numos_giac SDL2::SDL2 Threads::Threads)
+add_test(NAME giac_contract COMMAND giac_contract_test)
+set_tests_properties(giac_contract PROPERTIES TIMEOUT 600)
+add_dependencies(s31-tests giac_contract_test)

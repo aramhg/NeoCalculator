@@ -68,6 +68,8 @@ struct MathEngineResult {
     std::string exactText;        // printed result (engine print settings)
     std::string approximateText;  // evalf of the result when it adds info
     std::string diagnostic;       // parser/engine messages, never in exactText
+    bool hasDouble = false;       // exactText has a rounded number, so it is not exact.
+                                  // Known also when the result is too large for a tree
     bool ok() const { return status == MathEngineStatus::Ok; }
 };
 
@@ -151,8 +153,12 @@ struct SolveEquation {
 /// Only inside the engine and in the applications that are not moved to the math
 /// API yet. There api::Completeness and SolutionSetKind take its place:
 /// PeriodicComplete is Periodic and Complete, Representatives is Partial,
+/// Searched is Partial too: the roots were found by a numerical search, and nothing
+/// proves that there are no others. With NoSolution it means that none was found.
 /// Unconverted is TextOnly.
-enum class SolveCoverage : uint8_t { Finite, PeriodicComplete, Representatives, Conditional, Unconverted };
+enum class SolveCoverage : uint8_t {
+    Finite, PeriodicComplete, Representatives, Conditional, Unconverted, Searched
+};
 
 struct StructuredSolveResult {
     MathEngineStatus status = MathEngineStatus::Unsupported;

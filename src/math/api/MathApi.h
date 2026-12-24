@@ -247,7 +247,8 @@ struct SampleRange {
 };
 /// Coordinate number index, the only formula for it, in double and never by adding
 /// steps: from + index * ((to - from) / (points - 1)), and exactly to at the end.
-/// Engines and applications call this one.
+/// Engines and applications call this one. index is less than points; the caller
+/// keeps to that. Both axes of a grid use it, each with its own range.
 double sampleAt(const SampleRange& range, uint16_t index) noexcept;
 
 struct SampleOp {
@@ -361,13 +362,22 @@ using MathSteps = tutor::Derivation;
 ///   Unsupported   TextOnly: exactText, no groups, families or conditions
 /// Conditional needs conditions, Complete has none, Partial may have them.
 /// Unevaluated is never a set.
+///
+/// exactText and bindings go with every kind. exactText is the set as the engine
+/// printed it, to be shown or logged. Beside groups or families it is optional, and
+/// what the set is stands in the members. bindings are the stored variables that the
+/// equations used; they say what was solved, not what was found.
+///
+/// Roots that were found by a numerical search are Partial: nothing proves that there
+/// are no others. NoSolution and Complete are claims, "nothing was found" is neither.
+/// Periodic is for one unknown, see PeriodicMath.h for a family.
 struct RootSet {
     SolutionSetKind kind = SolutionSetKind::Unsupported;   // what kind of set
     std::vector<StructuredSolutionGroup> groups;       // Solutions: the roots
     std::vector<StructuredPeriodicFamily> families;    // Periodic: the families
     std::vector<PeriodicRestriction> restrictions;     // where the set holds
     std::vector<SolveBinding> bindings;                // variables it was made with
-    std::string exactText;
+    std::string exactText;                             // the whole set as printed
     std::shared_ptr<const MathSteps> steps;            // SolveOp::withSteps
 };
 

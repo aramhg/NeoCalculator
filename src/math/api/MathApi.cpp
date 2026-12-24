@@ -234,12 +234,27 @@ struct Budget {
     bool operator()(const SampleGrid& grid) { return take(grid.values.size(), 8); }
 };
 
-// The text and the children that go with the kind.
+bool condition(const EngineResultNode& node) {
+    return node.kind == EngineNodeKind::Relation || node.kind == EngineNodeKind::Logic ||
+           node.kind == EngineNodeKind::Boolean || node.kind == EngineNodeKind::Equation;
+}
+bool infinite(const EngineResultNode& node) {
+    return node.kind == EngineNodeKind::PlusInfinity || node.kind == EngineNodeKind::MinusInfinity ||
+           node.kind == EngineNodeKind::UnsignedInfinity;
+}
+bool isInteger(const EngineResultNode& node, const char* text) {
+    return node.kind == EngineNodeKind::Integer && node.text == text;
+}
+
+// The text, the children and the other fields that go with the kind.
 bool wellFormed(const EngineResultNode& node) {
     using K = EngineNodeKind;
     const size_t children = node.children.size();
     const std::string& text = node.text;
-    if (node.fallbackReason != EngineFallbackReason::None) return false;
+    if (node.fallbackReason != EngineFallbackReason::None ||
+        (node.kind != K::Matrix && (node.rows || node.columns)) ||
+        (node.kind != K::Interval && (node.leftClosed || node.rightClosed)))
+        return false;
     switch (node.kind) {
         case K::Integer:
             return !children && text.find_first_not_of("0123456789", text[0] == '-') ==
@@ -259,21 +274,32 @@ bool wellFormed(const EngineResultNode& node) {
         case K::Inv:
         case K::Sqrt:
         case K::Unevaluated: return children == 1;
-        case K::Rational:
         case K::Pow:
-        case K::Root:
         case K::Equation:
         case K::Assignment:
-        case K::Interval:
         case K::Complex: return children == 2;
+        case K::Rational: return children == 2 && !isInteger(node.children[1], "0");
+        case K::Root: {
+            if (children != 2 || node.children[1].kind != K::Integer) return false;
+            const std::string& degree = node.children[1].text;
+            return !degree.empty() && degree[0] != '-' && degree[0] != '0' && degree != "1";
+        }
+        case K::Interval:
+            return children == 2 && !(node.leftClosed && infinite(node.children[0])) &&
+                   !(node.rightClosed && infinite(node.children[1]));
         case K::Relation:
             return children == 2 && (text == "<" || text == "<=" || text == ">" ||
                                      text == ">=" || text == "!=");
         case K::Logic:
-            return text == "not" ? children == 1 : children >= 2 && (text == "and" || text == "or");
+            return (text == "not" ? children == 1
+                                  : children >= 2 && (text == "and" || text == "or")) &&
+                   std::all_of(node.children.begin(), node.children.end(), condition);
+        case K::Piecewise:
+            for (size_t i = 0; i + 1 < children; i += 2)
+                if (!condition(node.children[i])) return false;
+            return children >= 2;
         case K::Add:
-        case K::Mul:
-        case K::Piecewise: return children >= 1;
+        case K::Mul: return children >= 1;
         case K::Function: return !text.empty();
         case K::List:
         case K::Set: return true;
@@ -373,8 +399,14 @@ struct Agrees {
                     return false;
         }
         for (const auto& family : set.families)
-            if (!member(family.offsetValue, family.offset) ||
-                !member(family.periodValue, family.period))
+            if (op->unknowns.size() != 1 || family.variable != op->unknowns[0] ||
+                family.lhs.empty() || family.domain != IntegerDomain::AllIntegers ||
+                family.binderScope != set.families[0].binderScope ||
+                family.degrees != (request.context.angle == vpam::AngleMode::DEG) ||
+                !member(family.offsetValue, family.offset) ||
+                !member(family.periodValue, family.period) ||
+                isInteger(family.periodValue, "0") ||
+                family.periodValue.kind == EngineNodeKind::Neg)
                 return false;
         for (const auto& condition : set.restrictions)
             if (!member(condition.expression, condition.exactText)) return false;

@@ -43,7 +43,7 @@ namespace numos {
 enum class EngineNodeKind : uint8_t {
     Integer,           // text = decimal digits, optional leading '-'
     Decimal,           // text = printed finite double
-    Rational,          // children = { numerator, denominator }
+    Rational,          // children = { numerator, denominator }, denominator not 0
     Symbol,            // text = identifier name
     Add,               // n-ary sum, children in printed order
     Neg,               // unary minus, 1 child
@@ -51,7 +51,7 @@ enum class EngineNodeKind : uint8_t {
     Inv,               // reciprocal, 1 child
     Pow,               // children = { base, exponent }
     Sqrt,              // 1 child
-    Root,              // children = { radicand, integer degree } (x^(1/n))
+    Root,              // children = { radicand, degree } (x^(1/n)), an Integer from 2
     Function,          // text = function name, children = arguments
     Pi,                // the constant pi
     EulerE,            // the constant e
@@ -61,16 +61,18 @@ enum class EngineNodeKind : uint8_t {
     UnsignedInfinity,
     Equation,          // children = { lhs, rhs }
     Assignment,        // children = { variable, value }, display equality
-    List,              // children = elements
-    Set,               // children = deterministic finite set elements
-    Matrix,            // rectangular row-major children; rows/columns metadata
-    Interval,          // children = { lower, upper }; endpoint flags
-    Piecewise,         // children = cond,expr pairs, optional final otherwise expr
+    List,              // children = elements, can be empty
+    Set,               // children = deterministic finite set elements, can be empty
+    Matrix,            // rows * columns children, row by row; at least 1 by 1
+    Interval,          // children = { lower, upper }; leftClosed, rightClosed: the
+                       // end belongs to it, never so for an infinite end
+    Piecewise,         // children = one or more pairs { condition, value }, then
+                       // perhaps the value for all other cases
     Complex,           // children = { re, im }
     Unevaluated,       // 1 child: a valid call the engine left unevaluated
     Undefined,         // explicit undefined sentinel (never reusable)
     Relation,          // text = < <= > >= or !=, children = { lhs, rhs }
-    Logic,             // text = and, or: 2 or more children; not: 1 child
+    Logic,             // text = and, or: 2 or more conditions; not: 1 condition
     Boolean,           // text = true or false
     Unsupported        // no tree, see below. Keep it last
 };
@@ -103,6 +105,9 @@ const char* engineFallbackReasonName(EngineFallbackReason reason);
 ///                              tree, in exactText. It is never inside a tree
 /// The reason of an Unsupported node says why. None means that there was nothing to
 /// describe: no exact value was found, and exactText is empty too.
+///
+/// A condition is a Relation, Logic, Boolean or Equation. rows and columns are 0 and
+/// the flags of an Interval are false in every other kind.
 ///
 /// This holds for results of the math API, and api::consistent() checks it. Inside
 /// the Giac engine a part of a tree can still be Unsupported, sometimes with a
@@ -143,7 +148,9 @@ struct StructuredPeriodicFamily : AffinePeriodicFamily {
 enum class EquationSide : uint8_t { Left, Right };
 /// The set holds only where expression != 0. The expression is a value, not a
 /// condition with a relation in it, and exactText is its text. The only one today is
-/// the pole of a tangent in the equation: cos(argument) != 0.
+/// the pole of a tangent in the equation: cos(argument) != 0, with the angle in the
+/// unit of the request. One for each different expression; when the same tangent
+/// stands on both sides, side is the one where it was found first.
 struct PeriodicRestriction {
     EngineResultNode expression;
     std::string exactText;
