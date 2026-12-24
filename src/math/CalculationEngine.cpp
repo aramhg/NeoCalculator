@@ -1,4 +1,5 @@
 #include "MathInputCalls.h"
+#include "AngleModeRuntime.h"
 #include "InputSymbols.h"
 #include "InputRowSyntax.h"
 /*
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -89,6 +91,54 @@ namespace {
 // runtime-safety report).
 constexpr int kMaxSerializedNodes = enginecontract::kMaxTreeNodes;
 constexpr size_t kMaxSerializedLength = enginecontract::kMaxSourceBytes;
+
+// ── Pol(x, y) and Rec(r, theta) ─────────────────────────────────────────────
+
+bool isCoordinateCall(const vpam::NodeCall& call) {
+    return call.childCount() == 2 && (call.name() == "Pol" || call.name() == "Rec");
+}
+
+// Value 0 is r or x, value 1 is theta or y, written with ordinary functions,
+// so the angle mode, the variables and the degree sign work as everywhere.
+vpam::NodePtr coordinateValue(const vpam::NodeCall& call, int index) {
+    const auto argument = [&](int i) {
+        return vpam::makeParen(vpam::cloneNode(call.child(i)));
+    };
+    auto value = vpam::makeRow();
+    auto* row = static_cast<vpam::NodeRow*>(value.get());
+    if (call.name() == "Rec") {
+        auto angle = vpam::makeRow();
+        static_cast<vpam::NodeRow*>(angle.get())->appendChild(argument(1));
+        row->appendChild(argument(0));
+        row->appendChild(vpam::makeOperator(vpam::OpKind::Mul));
+        row->appendChild(vpam::makeFunction(
+            index ? vpam::FuncKind::Sin : vpam::FuncKind::Cos, std::move(angle)));
+        return value;
+    }
+    auto inner = vpam::makeRow();
+    auto* terms = static_cast<vpam::NodeRow*>(inner.get());
+    if (index == 0) {
+        for (int i = 0; i < 2; ++i) {
+            auto base = vpam::makeRow();
+            static_cast<vpam::NodeRow*>(base.get())->appendChild(argument(i));
+            auto two = vpam::makeRow();
+            static_cast<vpam::NodeRow*>(two.get())->appendChild(vpam::makeNumber("2"));
+            if (i) terms->appendChild(vpam::makeOperator(vpam::OpKind::Add));
+            terms->appendChild(vpam::makePower(std::move(base), std::move(two)));
+        }
+        row->appendChild(vpam::makeRoot(std::move(inner)));
+        return value;
+    }
+    terms->appendChild(argument(0));
+    terms->appendChild(vpam::makeOperator(vpam::OpKind::Add));
+    terms->appendChild(vpam::makeConstant(vpam::ConstKind::Imag));
+    terms->appendChild(vpam::makeOperator(vpam::OpKind::Mul));
+    terms->appendChild(argument(1));
+    auto phase = vpam::makeCall("arg");
+    static_cast<vpam::NodeCall*>(phase.get())->appendArgument(std::move(inner));
+    row->appendChild(std::move(phase));
+    return value;
+}
 
 struct Serializer {
     std::string out;
@@ -326,6 +376,11 @@ struct Serializer {
             case NodeType::Call: {
                 const auto* call=static_cast<const vpam::NodeCall*>(n);
                 if(!inputCall(call->name().c_str(),call->childCount())) return fail("unsupported input function");
+                if(isCoordinateCall(*call)) {
+                    // Inside a larger expression the first value counts.
+                    const auto value=coordinateValue(*call,0);
+                    return emitSlot(value.get(),"incomplete function argument");
+                }
                 if(call->name()=="perm") {
                     // This Giac build leaves perm(n,k) unevaluated.
                     out+="(factorial(";
@@ -1369,7 +1424,108 @@ bool CalculationEngine::resolveQuantity(const void* owner,char name,quantity::Va
     out=*slot.quantity;return true;
 }
 
+namespace {
+
+const vpam::NodeCall* coordinateConversion(const vpam::MathNode* root) {
+    if (!root || root->type() != vpam::NodeType::Row || root->childCount() != 1) return nullptr;
+    const auto* only = root->child(0);
+    if (!only || only->type() != vpam::NodeType::Call) return nullptr;
+    const auto* call = static_cast<const vpam::NodeCall*>(only);
+    return isCoordinateCall(*call) ? call : nullptr;
+}
+
+bool isRealNumber(const CalculationEvaluation& value) {
+    if (!value.ok() || value.quantity) return false;
+    if (value.exactValValid) return true;
+    char* end = nullptr;
+    const double number = std::strtod(value.approximateText.c_str(), &end);
+    return !value.approximateText.empty() && end && !*end && std::isfinite(number);
+}
+
+// Both values, one above the other: "r = 5" and "theta = 53.13010235".
+vpam::NodePtr coordinateDisplay(const CalculationEvaluation* const (&values)[2],
+                                bool polar, bool decimal) {
+    static constexpr const char* kNames[2][2] = {{"x", "y"}, {"r", "\xCE\xB8"}};
+    auto lines = vpam::makeMatrix(2, 1);
+    for (uint8_t i = 0; i < 2; ++i) {
+        const auto& value = *values[i];
+        // A long symbolic angle such as 180*atan(4/3)/pi is shown as a number.
+        const auto& shown = (decimal || !value.exactValValid) && value.approximateAST
+            ? value.approximateAST : value.exactAST;
+        if (!shown) return nullptr;
+        auto name = vpam::makeRow();
+        static_cast<vpam::NodeRow*>(name.get())->appendChild(vpam::makeSymbol(kNames[polar][i]));
+        auto line = vpam::makeRow();
+        static_cast<vpam::NodeRow*>(line.get())->appendChild(
+            vpam::makeEquation(std::move(name), vpam::cloneNode(shown.get())));
+        static_cast<vpam::NodeMatrix*>(lines.get())->setCell(i, 0, std::move(line));
+    }
+    auto display = vpam::makeRow();
+    static_cast<vpam::NodeRow*>(display.get())->appendChild(std::move(lines));
+    return display;
+}
+
+CalculationEvaluation evaluateCoordinates(CalculationEngine& engine, const vpam::NodeCall& call) {
+    const bool polar = call.name() == "Pol";
+    CalculationEvaluation failed;
+    failed.status = MathEngineStatus::Undefined;
+    for (int i = 0; polar && i < 2; ++i) {
+        // Pol(i, 1) would find a radius, but the plane has real coordinates.
+        const auto coordinate = engine.evaluate(call.child(i));
+        if (coordinate.ok() && !isRealNumber(coordinate)) return failed;
+    }
+    const auto firstValue = coordinateValue(call, 0);
+    auto first = engine.evaluate(firstValue.get());
+    if (!first.ok()) return first;
+    const auto secondValue = coordinateValue(call, 1);
+    auto second = std::make_unique<CalculationEvaluation>(engine.evaluate(secondValue.get()));
+    if (!second->ok()) return std::move(*second);
+    if (polar && angleModeIsDeg() && second->exactText.find('.') != std::string::npos) {
+        // Giac rounds arg() in degrees to a double: give 45 back for 45.0.
+        const double degrees = std::strtod(second->exactText.c_str(), nullptr);
+        const long steps = std::lround(degrees / 15.0);
+        if (steps ? std::fabs(degrees - 15.0 * steps) < 1e-11 : degrees == 0.0) {
+            auto whole = vpam::makeRow();
+            auto* row = static_cast<vpam::NodeRow*>(whole.get());
+            if (steps < 0) row->appendChild(vpam::makeOperator(vpam::OpKind::Sub));
+            row->appendChild(vpam::makeNumber(std::to_string(std::labs(steps) * 15)));
+            *second = engine.evaluate(whole.get());
+        }
+    }
+    if (!isRealNumber(first) || !isRealNumber(*second)) return failed;
+
+    const CalculationEvaluation* const values[2] = {&first, second.get()};
+    auto exact = coordinateDisplay(values, polar, false);
+    auto decimal = coordinateDisplay(values, polar, true);
+    if (!exact || !decimal) return failed;
+    first.exactAST = std::move(exact);
+    first.approximateAST = std::move(decimal);
+    first.kind = CalcResultKind::Structured;
+    first.sToDPolicy = ResultSToDPolicy::Scalar;
+    first.second = std::move(second);
+    return first;
+}
+
+} // namespace
+
+bool CalculationEngine::isCoordinateConversion(const vpam::MathNode* root) {
+    return coordinateConversion(root) != nullptr;
+}
+
 CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root) {
+    if (const auto* call = coordinateConversion(root)) {
+#if defined(__cpp_exceptions)
+        try {
+#endif
+            return evaluateCoordinates(*this, *call);
+#if defined(__cpp_exceptions)
+        } catch (const std::bad_alloc&) {
+            CalculationEvaluation failed;
+            failed.status = MathEngineStatus::OutOfMemory;
+            return failed;
+        }
+#endif
+    }
     CalculationEvaluation ev;
     bool hasQuantity=false;
 #if defined(__cpp_exceptions)

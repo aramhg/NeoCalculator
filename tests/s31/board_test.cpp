@@ -167,6 +167,8 @@ void printedLegends() {
     // Orange: SHIFT.
     CHECK(code("x^-1", 1) == KeyCode::FACT);
     CHECK(semantic("nCr", 1) == action(Action::Permutations));
+    CHECK(semantic("Pol(", 0) == action(Action::Polar));
+    CHECK(semantic("Pol(", 1) == action(Action::Rectangular));
     CHECK(semantic("x^3", 1) == action(Action::CubeRoot));
     CHECK(semantic("^", 1) == action(Action::NthRoot));
     CHECK(code("a b/c", 1) == KeyCode::FORMAT);

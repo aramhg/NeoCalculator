@@ -30,6 +30,7 @@
  */
 
 #include "CursorController.h"
+#include "MathInputCalls.h"
 #include <algorithm>
 #include <cassert>
 
@@ -615,7 +616,9 @@ bool CursorController::insertCall(const char* name) {
 #if defined(__cpp_exceptions)
     try {
 #endif
-        const bool capture = isCapturable(_cur.nodeLeft());
+        const auto* spec = numos::inputCall(name, 2);
+        const bool capture = (!spec || spec->capturesOperand) &&
+                             isCapturable(_cur.nodeLeft());
         auto first = std::make_unique<NodeRow>();
         first->reserveChildren(1);
         if (!capture) first->appendChild(makeEmpty());
@@ -636,6 +639,25 @@ bool CursorController::insertCall(const char* name) {
 #if defined(__cpp_exceptions)
     } catch (const std::bad_alloc&) { return false; }
 #endif
+}
+
+bool CursorController::moveToNextArgument() {
+    EditScope scope(*this);
+    if (!_cur.isValid()) return false;
+    MathNode* inner = _cur.row;
+    for (int depth = 0; inner != _root && depth < kLayoutMaxDepth; ++depth) {
+        MathNode* parent = inner->parent();
+        if (!parent) return false;
+        if (parent->type() == NodeType::Call) {
+            for (int i = 0; i + 1 < parent->childCount(); ++i) {
+                if (parent->child(i) != inner) continue;
+                _cur = {static_cast<NodeRow*>(parent->child(i + 1)), 0};
+                return true;
+            }
+        }
+        inner = parent;
+    }
+    return false;
 }
 
 void CursorController::insertPower() {

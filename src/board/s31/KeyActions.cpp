@@ -115,6 +115,14 @@ void run(const Action action, const ActionHost& host) {
             return;
         case Action::Combinations: insert(host, {{}, "binomial"}); return;
         case Action::Permutations: insert(host, {{}, "perm"}); return;
+        case Action::Polar:
+            if (!calculation) break;
+            insert(host, {{}, "Pol"});
+            return;
+        case Action::Rectangular:
+            if (!calculation) break;
+            insert(host, {{}, "Rec"});
+            return;
         case Action::Hyperbolic:
             vpam::KeyboardManager::instance().pressHyperbolic();
             ui::StatusBar::updateActive();
@@ -151,7 +159,6 @@ void run(const Action action, const ActionHost& host) {
             return;
         case Action::ToggleAngleMode:
         case Action::Settings:
-        case Action::Polar:
         case Action::End:
             break;
     }

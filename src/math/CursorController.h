@@ -154,6 +154,9 @@ public:
     /// Two-argument call of MathInputCalls.h. The operand to the left, if any,
     /// becomes the first argument ("5 nCr 2").
     bool insertCall(const char* name);
+
+    /// "," inside a function: go on to its next argument. False elsewhere.
+    bool moveToNextArgument();
     /// Explicit base 10; multiply only after an operand. Failure leaves the
     /// expression/cursor untouched. Never changes generic power capture.
     bool insertPowerOfTen();

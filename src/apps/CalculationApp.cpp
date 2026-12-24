@@ -34,6 +34,7 @@
 #include "CalculationApp.h"
 #include "../math/tutor/Locale.h"
 #include "../math/AngleModeRuntime.h"
+#include "../math/MathInputCalls.h"
 #include "../input/KeyCodes.h"
 #include "../input/generated/ProductionKeypadMap.generated.h"
 #include "../Config.h"
@@ -328,7 +329,9 @@ void CalculationApp::handleKey(const KeyEvent& ev) {
 
     if (ev.code == KeyCode::TOOLBOX && !_formatMenu && ev.action == KeyAction::PRESS) {
         if (ui::toolbox::directInsertPending()) {
-            startEntryAfterResult(ui::toolbox::directInsert().call
+            const char* call = ui::toolbox::directInsert().call;
+            const auto* spec = call ? numos::inputCall(call, 2) : nullptr;
+            startEntryAfterResult(spec && spec->capturesOperand
                 ? EntryStart::ContinueFromAns : EntryStart::Fresh);
         }
         ui::toolbox::open(_screen, {this, &_cursor, numos::toolbox::Calculation, [](void* owner) {
@@ -568,7 +571,10 @@ void CalculationApp::handleKey(const KeyEvent& ev) {
             if (km.isShift()) { _cursor.closeBracket(); km.consumeModifier(); }
             else _cursor.moveRight();
             break;
-        case KeyCode::COMMA:  clearResult(); _cursor.insertVariable(','); break;
+        case KeyCode::COMMA:
+            clearResult();
+            if (!_cursor.moveToNextArgument()) _cursor.insertVariable(',');
+            break;
         case KeyCode::EQUAL:
             clearResult();
             _cursor.insertOperator(vpam::OpKind::Eq);
@@ -836,6 +842,15 @@ void CalculationApp::evaluateExpression() {
     if(ev.ok() && ev.reusePolicy!=numos::ResultReusePolicy::NonReusable &&
        !engine.commitResultAns(ev,ev.exactValValid || numericMirror?&value:nullptr)) {
         ui::StatusBar::showActiveNotice(spanish?"No se pudo conservar Ans":"Could not preserve Ans");return;
+    }
+    if(ev.second) {
+        // Pol( and Rec( leave their values in E and F, as on the Deli keypad.
+        const bool numeric=ev.exactValValid || numericMirror;
+        engine.storeResult('E',ev,numeric?&value:nullptr);
+        const auto& other=*ev.second;
+        const auto mirror=other.exactValValid?other.exactVal
+            :vpam::ExactVal::fromDouble(std::strtod(other.approximateText.c_str(),nullptr));
+        engine.storeResult('F',other,&mirror);
     }
     ++_resultGeneration;
     _hasResult=true;_lastStatus=ev.status;_lastKind=ev.kind;_exactValValid=ev.exactValValid;
@@ -1812,6 +1827,9 @@ bool CalculationApp::formatAvailable(numos::CalculationFormat format) const {
         return (format==F::Scientific || format==F::Engineering || format==F::Fixed) &&
             numos::decimalParts(numericResultText(),value) && (format!=F::Fixed || value.exponent<=255);
     }
+    // Two values: the other formats would show only the first of them.
+    if(numos::CalculationEngine::isCoordinateConversion(_rootRow) &&
+       format!=F::Standard && format!=F::Decimal)return false;
     const bool rational = _exactValValid && _lastResult.isRational();
     switch (format) {
         case F::Standard: return true;

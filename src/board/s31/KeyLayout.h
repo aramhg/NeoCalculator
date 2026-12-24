@@ -30,7 +30,7 @@ enum class Action : uint16_t {
     Combinations, Permutations, Hyperbolic, Round, Random, Percent,
     AbsoluteValue, Integral, Derivative, ImaginaryUnit, Infinity,
     AngleUnit, ToggleAngleMode, EngineeringBack,
-    Recall, MemoryAdd, MemorySubtract, Settings, Polar,
+    Recall, MemoryAdd, MemorySubtract, Settings, Polar, Rectangular,
     End,
 };
 
@@ -124,7 +124,7 @@ inline constexpr std::array<BoardKey, 49> kBoardKeys = [] {
     {12, 0, 7, K::BACK, "x^-1", act(A::Reciprocal), stockShift(K::MUL), moved(K::VAR), none, 0, "<", ">"},
     {13, 6, 7, K::VAR, "nCr", act(A::Combinations), act(A::Permutations), stockShift(K::FORMAT), none, 0, "=", "!"},
     {11, 3, 7, K::DOWN, "DOWN", same(K::DOWN), stockShift(K::DOWN), same(K::DOWN), stockShift(K::DOWN), 0, nullptr, nullptr},
-    {14, 4, 7, K::FORMAT, "Pol(", act(A::Polar), act(A::Polar), stockShift(K::DOT), none, 0, ":", "\""},
+    {14, 4, 7, K::FORMAT, "Pol(", act(A::Polar), act(A::Rectangular), stockShift(K::DOT), none, 0, ":", "\""},
     {15, 5, 7, K::CONST_E, "x^3", act(A::Cube), act(A::CubeRoot), act(A::ImaginaryUnit), none, 0, "_", "'"},
 
     {16, 0, 6, K::FRAC, "a b/c", same(K::FRAC), moved(K::FORMAT), act(A::Infinity), none, 0, "[", "]"},

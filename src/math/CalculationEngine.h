@@ -108,6 +108,10 @@ struct CalculationEvaluation {
     quantity::Owned quantity;
     quantity::Error quantityError = quantity::Error::None;
 
+    // Pol(x, y) and Rec(r, theta) give two values. This evaluation is the
+    // first one, its display shows both, and this is the second one.
+    std::unique_ptr<CalculationEvaluation> second;
+
     bool ok() const { return status == MathEngineStatus::Ok; }
     bool displayable() const {
         return ok() || (status == MathEngineStatus::Undefined && exactAST);
@@ -121,6 +125,9 @@ public:
     /// Full ENTER pipeline: serialize -> mirror variables -> Giac evaluate
     /// -> presentation tiers. Never re-evaluates through the legacy engine.
     CalculationEvaluation evaluate(const vpam::MathNode* root);
+
+    /// The entry is one Pol(x, y) or Rec(r, theta) and nothing else.
+    static bool isCoordinateConversion(const vpam::MathNode* root);
 
     /// Call AFTER VariableManager::updateAns(): rotates the session-exact
     /// Ans text (Ans -> PreAns) so exact chains (sqrt(2), 2^100) survive
