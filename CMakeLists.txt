@@ -17,6 +17,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Giac needs about 400 MB of memory per compiler process. Without a limit Ninja
+# starts one process per CPU thread and can exhaust the memory of the computer.
+set(NUMOS_JOBS 6 CACHE STRING "Compiler processes that run at the same time")
+set_property(GLOBAL PROPERTY JOB_POOLS numos_compile=${NUMOS_JOBS})
+set(CMAKE_JOB_POOL_COMPILE numos_compile)
+
 find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 include(CTest)
 
@@ -87,6 +93,7 @@ if(NINJA_PROGRAM)
     add_custom_target(firmware-s31
         COMMAND ${S31_BUILD} fetch
         COMMAND ${S31_BUILD} --ninja "${NINJA_PROGRAM}" build
+                -- -j "${NUMOS_JOBS}"
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
         USES_TERMINAL VERBATIM)
 else()

@@ -108,17 +108,25 @@ Linux x86-64, нужны python3 (3.12+), ninja, git.
     tools/s31/build.py
     tests/s31/run.sh
 
-Результат в `out/s31/`. PlatformIO не используется.
+Результат в `out/s31/`.
+
+### PlatformIO
+
+    pio run -e calc-s31 -j 6
+
+Без `-j` PlatformIO запускает компилятор на каждом потоке процессора, это много памяти (до 400 МБ на процесс). Среда закреплена на платформе pioarduino 61.04.00 с тем же ядром Arduino 4.0.0. Флаги компиляции повторяют `tools/s31/build.py`, менять их нужно в обоих местах. Прошить: `pio run -e calc-s31 -t upload`, сохранённые настройки остаются.
 
 ### CLion
 
-Для эмулятора на компьютере нужен SDL2: `sudo apt install libsdl2-dev`. Потом открыть папку проекта. Если CLion уже открыл её по `compile_commands.json`, щёлкнуть правой кнопкой по `CMakeLists.txt` и выбрать Load CMake Project.
+CLion открывает проект либо как PlatformIO (среда `calc-s31`), либо как CMake. Для эмулятора нужен SDL2: `sudo apt install libsdl2-dev`. Чтобы открыть как CMake: File, Open, выбрать `CMakeLists.txt`, затем Open as Project.
 
 | Цель | Что делает |
 |---|---|
 | `numos-emulator` | калькулятор в окне на компьютере |
 | `s31-tests` | собирает тесты; запуск: All CTest или `ctest` |
 | `firmware-s31` | прошивка для платы; первый раз скачивает около 1,2 ГБ инструментов |
+
+Одновременно работают 6 компиляторов, число меняется параметром CMake `-DNUMOS_JOBS=...`.
 
 ## Лицензия
 
