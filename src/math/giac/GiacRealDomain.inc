@@ -582,9 +582,9 @@ private:
     std::vector<Node> _nodes;
 };
 
-// place: the variable, written with the part.
+// place: the variable, written with the part. poles: set to true if there can be one.
 RealDomainCheck over(const giac::gen& function, const giac::gen& variable, const giac::gen& place,
-                     const giac::gen& part, bool polesAllowed, giac::context* ctx) {
+                     const giac::gen& part, bool& poles, giac::context* ctx) {
     Function ranges(function, variable, place, part, ctx);
     // The widest piece first: a wide part where the function is complex is found before
     // the places that decide nothing are cut into small pieces.
@@ -596,8 +596,8 @@ RealDomainCheck over(const giac::gen& function, const giac::gen& variable, const
         const auto [from, to] = open.front();
         open.pop_front();
         const Range range = ranges.over(from, to);
+        if (range.state == State::Real && !range.pole) continue;
         const double middle = from + (to - from) / 2;
-        if (range.state == State::Real && (!range.pole || polesAllowed)) continue;
         // Some part of the function is complex on this whole piece. The function can still
         // be real, such as sqrt(x)*sqrt(x-2) below 0, so its own value decides.
         if (range.state == State::Complex) {
@@ -607,7 +607,8 @@ RealDomainCheck over(const giac::gen& function, const giac::gen& variable, const
                 return RealDomainCheck::Complex;
         }
         if (to - from < kShortest) {
-            proven = false;
+            if (range.state == State::Real) poles = true;
+            else proven = false;
             continue;
         }
         open.push_back({from, middle});
@@ -619,14 +620,14 @@ RealDomainCheck over(const giac::gen& function, const giac::gen& variable, const
 }  // namespace realdomain
 
 // function: as it was written, because evaluation makes x of (x^3)^(1/3), which is complex
-// below 0. Its angles are in radians, which has to be the mode of Giac too. A free name in it is any real number. area: the integral. A pole inside the interval is
-// Unknown beside a finite area, because nothing shows that the integral converges.
+// below 0. Its angles are in radians, which has to be the mode of Giac too. A free name in
+// it is any real number. poles: true if a denominator can be 0 inside the interval.
 RealDomainCheck checkRealDomain(const giac::gen& function, const giac::gen& variable, const giac::gen& lower,
-                                const giac::gen& upper, const giac::gen& area, giac::context* ctx) {
-    if (offTheRealAxis(area, ctx)) return RealDomainCheck::Complex;
+                                const giac::gen& upper, bool& poles, giac::context* ctx) {
+    poles = false;
     const giac::gen part(giac::identificateur("numos_part"));
     const auto over = [&](const giac::gen& place) {
-        return realdomain::over(function, variable, place, part, giac::is_inf(area), ctx);
+        return realdomain::over(function, variable, place, part, poles, ctx);
     };
     const auto finite = [&](const giac::gen& g) {
         const giac::gen number = giac::evalf_double(g, 1, ctx);

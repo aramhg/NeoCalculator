@@ -1891,23 +1891,12 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                     return MathEngineStatus::Undefined;
                 }
             } // Restore before the command applies its own binding semantics.
-            if (rootsTooDeep(authored)) {
-                // No antiderivative in a reasonable time, see rootsTooDeep(). An area is
-                // still a number.
-                if (!details || details->lower.empty() || !isNumber(places[1], ctx) || !isNumber(places[2], ctx) ||
-                    !giac::tegral(giac::eval(authored, giac::eval_level(ctx), ctx), variable, places[1], places[2],
-                                  giac::gen(1e-12), 1 << 10, out, false, ctx)) {
-                    diagnostic = kInputTooComplex;
-                    return MathEngineStatus::Unsupported;
-                }
-                out = giac::evalf_double(out, 1, ctx);
-            } else out = details && !details->lower.empty()
-                      ? compactNumber(giac::_integrate(giac::makesequence(authored, variable, places[1],
-                                                                          places[2]), ctx), ctx)
-                      : giac::_integrate(giac::makesequence(authored, variable), ctx);
-            if (details && details->realOnly && !details->lower.empty() && !giac::is_undef(out)) {
+            // Before the integral: Giac can take very long for one that is refused anyway.
+            const bool realArea = details && details->realOnly && !details->lower.empty();
+            bool poles = false;
+            if (realArea) {
                 switch (checkRealDomain(authored, variable, giac::eval(places[1], giac::eval_level(ctx), ctx),
-                                        giac::eval(places[2], giac::eval_level(ctx), ctx), out, ctx)) {
+                                        giac::eval(places[2], giac::eval_level(ctx), ctx), poles, ctx)) {
                     case RealDomainCheck::Real: break;
                     case RealDomainCheck::Complex:
                         diagnostic = kIntegrandComplex;
@@ -1915,6 +1904,36 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                     case RealDomainCheck::Unknown:
                         diagnostic = kRealNotProven;
                         return MathEngineStatus::Unsupported;
+                }
+            }
+            const auto numericArea = [&](giac::gen& area) {
+                if (!details || details->lower.empty() || !isNumber(places[1], ctx) || !isNumber(places[2], ctx) ||
+                    !giac::tegral(giac::eval(authored, giac::eval_level(ctx), ctx), variable, places[1], places[2],
+                                  giac::gen(1e-12), 1 << 10, area, false, ctx))
+                    return false;
+                area = giac::evalf_double(area, 1, ctx);
+                return true;
+            };
+            if (rootsTooDeep(authored)) {
+                // No antiderivative in a reasonable time, see rootsTooDeep(). An area is
+                // still a number.
+                if (!numericArea(out)) {
+                    diagnostic = kInputTooComplex;
+                    return MathEngineStatus::Unsupported;
+                }
+            } else out = details && !details->lower.empty()
+                      ? compactNumber(giac::_integrate(giac::makesequence(authored, variable, places[1],
+                                                                          places[2]), ctx), ctx)
+                      : giac::_integrate(giac::makesequence(authored, variable), ctx);
+            if (realArea && !giac::is_undef(out)) {
+                if (offTheRealAxis(out, ctx)) {
+                    diagnostic = kIntegrandComplex;
+                    return MathEngineStatus::Undefined;
+                }
+                // Nothing shows that a finite area over a pole is one that converges.
+                if (poles && !giac::is_inf(out)) {
+                    diagnostic = kRealNotProven;
+                    return MathEngineStatus::Unsupported;
                 }
             }
         }
