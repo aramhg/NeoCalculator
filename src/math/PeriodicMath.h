@@ -6,12 +6,17 @@
 namespace numos {
 /// One family of roots of an equation with one unknown:
 ///     variable = offset + k * period,   k is any integer
-/// lhs is the left side of this line; today it is always the variable itself.
+/// lhs is the left side of this line: the variable itself, the same text. An answer with
+/// another lhs is refused.
 ///
 /// offset and period are exact closed real expressions: numbers, pi, e and functions
 /// of them, without any variable and without k. A stored variable of the equation is
-/// already replaced by its value. period is greater than zero, and the engine declines
-/// to give a family for which it cannot prove that. offset is any one of the roots,
+/// already replaced by its value. period is greater than zero. The engine proves
+/// that before it gives a family, and api::consistent() proves it again from the tree:
+/// by the signs of the parts, or by bounds in double for a sum such as 7 - pi and for
+/// ln, log10, exp, abs, sin, cos, asin, acos and atan, all in radians. A sign that is
+/// not proved is refused like a negative one, so a period always has a tree, and a
+/// family whose period is something else is not given. offset is any one of the roots,
 /// not the smallest positive one.
 ///
 /// degrees is the unit of the variable, and so of offset and period: true for

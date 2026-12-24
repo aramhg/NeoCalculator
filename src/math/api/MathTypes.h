@@ -70,7 +70,9 @@ enum class EngineNodeKind : uint8_t {
     Matrix,            // rows * columns children, row by row; from 1 by 1 to
                        // kMaxMatrixRows by kMaxMatrixColumns
     Interval,          // children = { lower, upper }; leftClosed, rightClosed: the
-                       // end belongs to it, never so for an infinite end
+                       // end belongs to it, never so for an infinite end. Of the
+                       // infinities, lower can only be MinusInfinity and upper only
+                       // PlusInfinity. The order of finite ends is not checked
     Piecewise,         // children = one or more pairs { condition, value }, then
                        // perhaps the value for all other cases. At most
                        // kMaxPiecewiseBranches values, that one included

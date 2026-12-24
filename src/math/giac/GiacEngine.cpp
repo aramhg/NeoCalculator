@@ -313,11 +313,19 @@ bool condition(const EngineResultNode& node) {
     return node.kind == EngineNodeKind::Relation || node.kind == EngineNodeKind::Logic ||
            node.kind == EngineNodeKind::Boolean || node.kind == EngineNodeKind::Equation;
 }
-void openInfiniteEnds(EngineResultNode& interval) {
+// An infinite end is open. A range such as inf..0 is not an interval: it has no tree.
+void finishInterval(EngineResultNode& interval) {
     const auto infinite = [](const EngineResultNode& end) {
         return end.kind == EngineNodeKind::PlusInfinity || end.kind == EngineNodeKind::MinusInfinity ||
                end.kind == EngineNodeKind::UnsignedInfinity;
     };
+    const EngineResultNode &lower = interval.children[0], &upper = interval.children[1];
+    if ((infinite(lower) && lower.kind != EngineNodeKind::MinusInfinity) ||
+        (infinite(upper) && upper.kind != EngineNodeKind::PlusInfinity)) {
+        interval = EngineResultNode{};
+        interval.fallbackReason = EngineFallbackReason::MalformedTypedStructure;
+        return;
+    }
     interval.leftClosed = !infinite(interval.children[0]);
     interval.rightClosed = !infinite(interval.children[1]);
 }
@@ -458,7 +466,7 @@ void genToNode(const giac::gen& g, giac::context* ctx,
                 out.children.resize(2);
                 genToNode(g._VECTptr->front(), ctx, out.children[0], depth + 1, budget);
                 genToNode(g._VECTptr->back(), ctx, out.children[1], depth + 1, budget);
-                openInfiniteEnds(out);
+                finishInterval(out);
                 return;
             }
             const bool isSet = g.subtype == giac::_SET__VECT;
@@ -577,7 +585,7 @@ void genToNode(const giac::gen& g, giac::context* ctx,
                 out.children.resize(2);
                 genToNode(f._VECTptr->front(), ctx, out.children[0], depth + 1, budget);
                 genToNode(f._VECTptr->back(), ctx, out.children[1], depth + 1, budget);
-                openInfiniteEnds(out);
+                finishInterval(out);
                 return;
             }
             if (s == giac::at_piecewise && f.type == giac::_VECT) {

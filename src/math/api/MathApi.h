@@ -496,8 +496,8 @@ bool withinResultBudget(const MathResult& result, uint32_t resultBytes) noexcept
 /// approximate are the same value, that a missing exact value was really not
 /// found, that a NaN is really a place without a value, that a break is where the
 /// curve really breaks, and that a line stays within the tolerance. That needs the
-/// function itself. Those are the engine's duty. So is the sign of a period when its
-/// parts do not show it: 7 - pi is accepted, -(2 + pi) is not.
+/// function itself. Those are the engine's duty. The sign of a period is
+/// checked, see PeriodicMath.h: 7 - pi is accepted, 1 - 2 is not.
 bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept;
 
 // ── Service ─────────────────────────────────────────────────────────────

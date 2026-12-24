@@ -138,7 +138,7 @@ void evaluations() {
         const auto r = evaluated(text);
         check(r.base.ok() && r.base.hasDouble && evaluationFits(r), std::string("rounded: ") + text);
     }
-    for (const char* text : {"seq(k,k,1,200)", "5 mod 3", "piecewise(x,1,2)", "f@g"}) {
+    for (const char* text : {"seq(k,k,1,200)", "5 mod 3", "inf..0", "0..-inf", "piecewise(x,1,2)", "f@g"}) {
         const auto r = evaluated(text);
         check(r.base.ok() && whole(r.tree).kind == K::Unsupported && evaluationFits(r),
               std::string("only a text: ") + text);
@@ -206,6 +206,11 @@ void sets() {
         {"tan(x)", "1", conditional, 1}, {"1", "tan(x)", conditional, 1},
         {"tan(x)^2", "3", conditional, 2}, {"tan(x)+1", "tan(x)^2", conditional, 2},
         {"cos(2*x)", "1/2", complete, 2}, {"tan(x)", "2", conditional, 1},
+        {"sin(-x/3)", "1/2", complete, 2}, {"sin(pi*x)", "1/2", partial, 2},
+        // A factor that is not rational: the engine gives some roots and no family.
+        {"sin((sqrt(3)-1)*x)", "1/2", partial, 2}, {"sin((1-sqrt(2))*x)", "1/2", partial, 2},
+        {"sin((pi-4)*x)", "1/2", partial, 2}, {"cos(ln(2)*x)", "1/2", partial, 2},
+        {"tan((2-sqrt(5))*x)", "1", partial, 1},
         // Found by a search: x^2*exp(-x) = 10^-6 has two more roots near 0.
         {"exp(-x)*x^2", "1/1000000", partial, 1}, {"exp(x)", "x+2", partial, 2},
         {"ln(x)", "x-2", partial, 2}, {"2^x+3^x", "0", partial, 0}, {"x^x", "0.1", partial, 0},

@@ -1123,6 +1123,10 @@ static void familyMatrix() {
     for (auto& family : moved.families) family.binderId = 9;
     check(ok(set) && ok(moved) && !ok(other), "API-01: the families of one answer have one k");
 
+    auto foreign = set;
+    foreign.families[1].lhs = "y";
+    check(!ok(foreign), "the left side of a family is its variable");
+
     const auto period = [&](EngineResultNode tree) {
         auto copy = set;
         copy.families[0].periodValue = std::move(tree);
@@ -1140,8 +1144,36 @@ static void familyMatrix() {
               !period(minus(sum(whole("2"), pi))) && !period(sum(whole("-2"), minus(pi))) &&
               !period(sum(whole("0"), whole("0"))),
           "API-04: the sign of a sum whose parts agree");
-    check(period(sum(whole("7"), minus(pi))) && period(minus(sum(whole("1"), minus(pi)))),
-          "API-04: a sum whose parts do not agree is left to the engine");
+    const auto call = [&](const char* name, EngineResultNode inside) {
+        return node(K::Function, name, {std::move(inside)});
+    };
+    const auto less = [&](EngineResultNode a, EngineResultNode b) { return sum(std::move(a), minus(std::move(b))); };
+    const auto root = [&](const char* text) { return node(K::Sqrt, "", {whole(text)}); };
+    check(period(less(whole("7"), pi)) && !period(less(pi, whole("7"))) &&
+              period(minus(less(whole("1"), pi))) && !period(less(whole("1"), whole("2"))) &&
+              period(less(whole("2"), whole("1"))) && period(less(root("3"), whole("1"))) &&
+              !period(less(root("3"), whole("2"))) &&
+              !period(node(K::Inv, "", {less(whole("1"), root("2"))})) &&
+              period(node(K::Mul, "", {whole("2"), pi, node(K::Inv, "", {less(root("3"), root("2"))})})),
+          "a sum with both signs is positive when its size shows it");
+    check(!period(less(whole("1"), whole("1"))) && !period(less(root("2"), root("2"))) &&
+              !period(less(whole("100000000000000000001"), whole("100000000000000000000"))) &&
+              !period(less(whole(("1" + std::string(400, '0')).c_str()), whole("1"))),
+          "what cannot be told from zero is not proved positive");
+    check(period(call("ln", whole("2"))) && !period(call("ln", node(K::Inv, "", {whole("2")}))) &&
+              !period(call("ln", whole("1"))) && !period(call("ln", whole("-2"))) &&
+              period(call("sin", whole("1"))) && !period(call("sin", whole("4"))) &&
+              period(call("cos", whole("1"))) && !period(call("cos", whole("2"))) &&
+              period(call("atan", whole("2"))) && !period(call("atan", whole("-2"))) &&
+              period(call("acos", node(K::Rational, "", {whole("1"), whole("3")}))) &&
+              !period(call("asin", whole("2"))) && period(call("abs", whole("-3"))) &&
+              period(call("exp", whole("-3"))) && !period(call("f", whole("3"))),
+          "a function is positive when its size shows it, an unknown one never");
+    auto written = set;
+    written.families[0].periodValue = noTree(EngineFallbackReason::NodeLimit);
+    check(!consistent(ask(SolveOp{{{e, e}}, {"x"}}),
+                      success(written, Completeness::Complete, EngineFallbackReason::NodeLimit)),
+          "a period without a tree is not proved positive");
     check(period(power(pi, whole("-2"))) && !period(minus(power(pi, whole("2")))) &&
               period(power(whole("-2"), whole("2"))) && !period(power(whole("-2"), whole("-3"))) &&
               period(node(K::Root, "", {whole("2"), whole("3")})) &&
@@ -1197,6 +1229,27 @@ static void nodeMatrix() {
     };
     check(ok(cases(6, false)) && ok(cases(5, true)) && !ok(cases(6, true)) && !ok(cases(7, false)),
           "API-06: a piecewise value has at most 6 cases, the last one included");
+
+    const auto between = [&](EngineResultNode lower, EngineResultNode upper, bool left, bool right) {
+        auto out = node(K::Interval, "", {std::move(lower), std::move(upper)});
+        out.leftClosed = left;
+        out.rightClosed = right;
+        return ok(std::move(out));
+    };
+    const auto plus = node(K::PlusInfinity), below = node(K::MinusInfinity),
+               unsignedOne = node(K::UnsignedInfinity);
+    bool finite = true;
+    for (const bool left : {false, true})
+        for (const bool right : {false, true}) finite = finite && between(zero, one, left, right);
+    check(finite && between(below, one, false, true) && between(one, plus, true, false) &&
+              between(below, plus, false, false) && !between(below, one, true, true) &&
+              !between(one, plus, true, true),
+          "an interval is open at an infinite end");
+    check(!between(plus, one, false, true) && !between(one, below, true, false) &&
+              !between(plus, below, false, false) && !between(plus, plus, false, false) &&
+              !between(below, below, false, false) && !between(unsignedOne, one, false, true) &&
+              !between(one, unsignedOne, true, false),
+          "only -infinity is a lower end and only +infinity an upper one");
 
     bool plain = true, stray = false;
     const auto text = [&](EngineResultNode tree) {
@@ -1525,6 +1578,10 @@ static void budgetTests() {
     check(sizeOf(MathResult{}) == 0 && withinResultBudget(MathResult{}, 0), "nothing takes nothing");
     auto answer = exactAnswer("12345");
     check(sizeOf(success(Values{{answer}})) == 2 * e + 10, "an answer, its text and its tree");
+    const auto pair = success(Values{{answer, answer}});
+    check(sizeOf(pair) == 2 * (2 * e + 10) && !withinResultBudget(pair, 3 * e + 20) &&
+              !withinResultBudget(success(Values{{answer}}), e + 10),
+          "each answer has its own fixed weight beside its tree");
     auto reserved = success(Values{{answer}});
     std::get<Values>(reserved.payload).items[0].exactText.reserve(5000);
     check(sizeOf(reserved) == 2 * e + 10, "spare capacity does not count");
