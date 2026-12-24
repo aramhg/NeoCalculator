@@ -68,7 +68,7 @@ namespace giac {
   gen _integrate(const gen & args,GIAC_CONTEXT);
   extern const unary_function_ptr * const  at_integrate ;
   gen intnum(const gen & args,bool romberg_method,GIAC_CONTEXT,bool exactcheck);
-  bool tegral(const gen & f,const gen & x,const gen & a,const gen &b,const gen & eps,int nmax,gen & value,bool exactcheck,GIAC_CONTEXT);
+  bool tegral(const gen & f,const gen & x,const gen & a,const gen &b,const gen & eps,int nmax,gen & value,bool exactcheck,GIAC_CONTEXT,gen * scale=0); // NumOS: scale is the integral of |f|, not set for an exact value
   double rombergo(const gen & f,const gen & x, const gen & a, const gen & b, int n,GIAC_CONTEXT);
   double rombergt(const gen & f,const gen & x, const gen & a, const gen & b, int n,GIAC_CONTEXT);
   gen romberg(const gen & f0,const gen & x0,const gen & a,const gen &b,const gen & eps,int nmax,GIAC_CONTEXT);

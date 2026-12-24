@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <complex>
 #include <cstring>
 #include <exception>
 #include <new>
@@ -688,6 +689,7 @@ void genToNode(const giac::gen& g, giac::context* ctx,
 // bytes on it reads "1" in place of the input.
 MathEngineStatus parseInput(const std::string& text, giac::gen& out, const DiagnosticCapture& capture,
                             std::string& diagnostic, giac::context* ctx) {
+    giac::numos_input_too_large = false;   // a blank text does not get to the lexer
     out = giac::gen(text, ctx);
     if (giac::numos_input_too_large) {
         diagnostic = kInputTooComplex;
@@ -1233,27 +1235,125 @@ static giac::gen withDoubles(const giac::gen& g, giac::context* ctx, int depth =
     }
 }
 
+// The value of a number and how far rounding can have moved it: every part is moved by
+// its own error, and the value follows. So the error has the scale of the number: 1e-10
+// is not 0, and sqrt(10^20+1)-10^10 is not known to be more than 0.
+struct Measured {
+    std::complex<double> value;
+    double error = 0;
+    bool number = false;
+};
+
+bool complexValue(const giac::gen& g, std::complex<double>& out, giac::context* ctx) {
+    const auto real = [](const giac::gen& part, double& value) {
+        if (part.type == giac::_DOUBLE_) value = part._DOUBLE_val;
+        else if (part.type == giac::_INT_) value = part.val;
+        else return false;
+        return std::isfinite(value);
+    };
+    const giac::gen number = giac::evalf_double(g, 1, ctx);
+    double re = 0, im = 0;
+    const bool known = number.type == giac::_CPLX ? real(*number._CPLXptr, re) && real(*(number._CPLXptr + 1), im)
+                                                  : real(number, re);
+    out = {re, im};
+    return known;
+}
+
+Measured measure(const giac::gen& g, giac::context* ctx, int& budget, int depth = 0) {
+    constexpr double kRounding = 1e-15;
+    Measured out;
+    if (g.type == giac::_VECT) return out;
+    const auto whole = [&](double precision) {
+        out.number = complexValue(g, out.value, ctx);
+        out.error = precision * std::abs(out.value);
+        return out;
+    };
+    if (g.type == giac::_INT_) return whole(0);
+    if (g.type != giac::_SYMB) return whole(kRounding);
+    const giac::gen& inner = g._SYMBptr->feuille;
+    const bool several = inner.type == giac::_VECT;
+    const giac::vecteur parts = several ? *inner._VECTptr : giac::vecteur(1, inner);
+    // rootof(), a sum over a range: not a function of its parts one by one.
+    if (depth > kWalkMaxDepth || --budget < 0 || parts.empty() ||
+        std::any_of(parts.begin(), parts.end(), [](const giac::gen& part) { return part.type == giac::_VECT; }))
+        return whole(1e-10);
+    giac::vecteur values;
+    std::vector<double> errors;
+    const auto written = [](const std::complex<double>& value) {
+        return value.imag() == 0 ? giac::gen(value.real()) : giac::gen(value.real(), value.imag());
+    };
+    for (const auto& part : parts) {
+        const Measured one = measure(part, ctx, budget, depth + 1);
+        if (!one.number) return whole(1e-10);
+        // A whole number stays one: an exponent of a negative base.
+        values.push_back(part.type == giac::_INT_ ? part : written(one.value));
+        errors.push_back(one.error);
+    }
+    const auto at = [&](std::complex<double>& value) {
+        const giac::gen argument = several ? giac::gen(values, inner.subtype) : values.front();
+        return complexValue(giac::symbolic(g._SYMBptr->sommet, argument), value, ctx);
+    };
+    if (!at(out.value)) return whole(1e-10);
+    out.number = true;
+    out.error = kRounding * std::abs(out.value);
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (errors[i] == 0) continue;
+        const giac::gen kept = values[i];
+        std::complex<double> own, moved;
+        complexValue(kept, own, ctx);
+        values[i] = written(own + errors[i]);
+        out.error += at(moved) ? std::abs(moved - out.value) : errors[i];
+        values[i] = kept;
+    }
+    return out;
+}
+Measured measure(const giac::gen& g, giac::context* ctx) {
+    int budget = 2000;
+    return measure(g, ctx, budget);
+}
+
+// More than rounding between a complex number and the real axis.
+bool offTheRealAxis(const giac::gen& g, giac::context* ctx) {
+    std::complex<double> value;
+    if (!complexValue(g, value, ctx) || value.imag() == 0) return false;
+    const Measured number = measure(g, ctx);
+    return std::fabs(value.imag()) > 8 * number.error;
+}
+
+// How many roots are inside each other: 2 for sqrt(1+sqrt(x)).
+int nestedRoots(const giac::gen& g, int depth = 0) {
+    if (depth > kWalkMaxDepth) return depth;
+    if (g.type == giac::_FRAC)
+        return std::max(nestedRoots(g._FRACptr->num, depth + 1), nestedRoots(g._FRACptr->den, depth + 1));
+    if (g.type == giac::_VECT) {
+        int most = 0;
+        for (const auto& child : *g._VECTptr) most = std::max(most, nestedRoots(child, depth + 1));
+        return most;
+    }
+    if (g.type != giac::_SYMB) return 0;
+    const auto& function = g._SYMBptr->sommet;
+    const giac::gen& inner = g._SYMBptr->feuille;
+    const bool pair = inner.type == giac::_VECT && inner._VECTptr->size() == 2;
+    const bool root = function == giac::at_sqrt || function == giac::at_surd || function == giac::at_NTHROOT ||
+                      (function == giac::at_pow && pair && inner._VECTptr->back().type != giac::_INT_);
+    return nestedRoots(inner, depth + 1) + root;
+}
+// Giac writes nested roots as one root of a polynomial, whose degree doubles with each of
+// them: 3 take it seconds and 4 hours, and nothing can stop it. Such an expression stays
+// as it is.
+bool rootsTooDeep(const giac::gen& g) { return nestedRoots(g) > 2; }
+
 // _simplify() can lose a part of a number: which one depends on the order of addresses in
 // memory, so the same input is right in one program and wrong in another. The number is
 // looked at before and after, and a simpler one with another value is not taken.
 giac::gen simplifiedSafely(const giac::gen& g, giac::context* ctx) {
+    if (rootsTooDeep(g)) return g;
     const giac::gen simple = giac::_simplify(g, ctx);
-    const auto parts = [&](const giac::gen& value, double& re, double& im) {
-        const giac::gen number = giac::evalf_double(value, 1, ctx);
-        const auto real = [](const giac::gen& part, double& out) {
-            if (part.type == giac::_DOUBLE_) out = part._DOUBLE_val;
-            else if (part.type == giac::_INT_) out = part.val;
-            else return false;
-            return std::isfinite(out);
-        };
-        im = 0;
-        return number.type == giac::_CPLX ? real(*number._CPLXptr, re) && real(*(number._CPLXptr + 1), im)
-                                          : real(number, re);
-    };
-    double re = 0, im = 0, simpleRe = 0, simpleIm = 0;
-    if (!parts(g, re, im) || !parts(simple, simpleRe, simpleIm)) return simple;
-    const double off = std::hypot(re - simpleRe, im - simpleIm);
-    return off <= 1e-9 || off <= 1e-6 * std::hypot(re, im) ? simple : g;
+    if (simple == g) return simple;
+    const Measured before = measure(g, ctx);
+    if (!before.number) return simple;
+    const Measured after = measure(simple, ctx);
+    return !after.number || std::abs(before.value - after.value) <= 8 * (before.error + after.error) ? simple : g;
 }
 
 // Giac simplifies a range as one expression and then takes -infinity at its end for an
@@ -1578,22 +1678,16 @@ bool isNumber(const giac::gen& g, giac::context* ctx) {
     return value.type == giac::_DOUBLE_ || value.type == giac::_CPLX;
 }
 
-// Has the function complex values at x? The part of a rounding error is not one.
+// Has the function complex values at x?
 bool complexAt(const giac::gen& function, const giac::gen& variable, double x, giac::context* ctx) {
-    const giac::gen value = giac::evalf_double(giac::subst(function, variable, giac::gen(x), false, ctx), 1, ctx);
-    if (value.type != giac::_CPLX) return false;
-    const giac::gen re = giac::evalf_double(*value._CPLXptr, 1, ctx);
-    const giac::gen im = giac::evalf_double(*(value._CPLXptr + 1), 1, ctx);
-    return re.type == giac::_DOUBLE_ && im.type == giac::_DOUBLE_ &&
-           std::fabs(im._DOUBLE_val) > 1e-13 * std::fabs(re._DOUBLE_val) + 1e-18;
+    return offTheRealAxis(giac::subst(function, variable, giac::gen(x), false, ctx), ctx);
 }
 
 // Is there a complex value between two bounds, or is the area itself complex? Looked at
 // in some places only, so a short piece can be missed.
 bool complexBetween(const giac::gen& function, const giac::gen& variable, const giac::gen& lower,
                     const giac::gen& upper, const giac::gen& area, giac::context* ctx) {
-    const giac::gen number = giac::evalf_double(area, 1, ctx);
-    if (number.type == giac::_CPLX && !giac::is_zero(*(number._CPLXptr + 1), ctx)) return true;
+    if (offTheRealAxis(area, ctx)) return true;
     const auto bound = [&](const giac::gen& g) {
         const giac::gen value = giac::evalf_double(g, 1, ctx);
         return value.type == giac::_DOUBLE_ ? value._DOUBLE_val
@@ -1769,7 +1863,17 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                     return MathEngineStatus::Undefined;
                 }
             } // Restore before the command applies its own binding semantics.
-            out = details && !details->lower.empty()
+            if (rootsTooDeep(authored)) {
+                // No antiderivative in a reasonable time, see rootsTooDeep(). An area is
+                // still a number.
+                if (!details || details->lower.empty() || !isNumber(places[1], ctx) || !isNumber(places[2], ctx) ||
+                    !giac::tegral(giac::eval(authored, giac::eval_level(ctx), ctx), variable, places[1], places[2],
+                                  giac::gen(1e-12), 1 << 10, out, false, ctx)) {
+                    diagnostic = kInputTooComplex;
+                    return MathEngineStatus::Unsupported;
+                }
+                out = giac::evalf_double(out, 1, ctx);
+            } else out = details && !details->lower.empty()
                       ? compactNumber(giac::_integrate(giac::makesequence(authored, variable, places[1],
                                                                           places[2]), ctx), ctx)
                       : giac::_integrate(giac::makesequence(authored, variable), ctx);
@@ -1897,6 +2001,11 @@ StructuredEngineResult GiacEngine::transformStructured(
                 exact = giac::expand(authored, _state->ctx);
                 break;
             case AlgebraTransform::Factor:
+                if (rootsTooDeep(authored)) {
+                    sr.base.status = MathEngineStatus::Unsupported;
+                    sr.base.diagnostic = kInputTooComplex;
+                    return sr;
+                }
                 exact = giac::_factor(authored, _state->ctx);
                 break;
         }
@@ -2291,7 +2400,7 @@ bool realApproximation(const giac::gen& exact, giac::context* ctx,
         if (approx.type == giac::_CPLX) {
             const giac::gen& re = *approx._CPLXptr;
             const giac::gen& im = *(approx._CPLXptr + 1);
-            if (giac::is_zero(im, ctx) && re.type == giac::_DOUBLE_) {
+            if (im.type == giac::_DOUBLE_ && re.type == giac::_DOUBLE_ && !offTheRealAxis(exact, ctx)) {
                 value = re._DOUBLE_val;
                 return std::isfinite(value);
             }
@@ -2306,12 +2415,7 @@ bool realApproximation(const giac::gen& exact, giac::context* ctx,
 // part of about 1e-16.
 bool clearlyComplex(const giac::gen& exact, giac::context* ctx) {
     try {
-        const giac::gen number = giac::evalf_double(exact, 1, ctx);
-        if (number.type != giac::_CPLX) return false;
-        const giac::gen re = giac::evalf_double(*number._CPLXptr, 1, ctx);
-        const giac::gen im = giac::evalf_double(*(number._CPLXptr + 1), 1, ctx);
-        return re.type == giac::_DOUBLE_ && im.type == giac::_DOUBLE_ &&
-               std::fabs(im._DOUBLE_val) > 1e-6 * (1.0 + std::fabs(re._DOUBLE_val));
+        return offTheRealAxis(exact, ctx);
     } catch (...) {
         return false;
     }
@@ -2499,8 +2603,11 @@ bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
         if (number.type != giac::_DOUBLE_) continue;   // a complex root
         if (value.type == giac::_DOUBLE_ || value.type == giac::_REAL) {
             approximate = true;
-            if (std::fabs(number._DOUBLE_val) < 1e-9 && valueAt(0.0) == 0.0) {
-                item = giac::gen(0);   // 5.6e-16 found for sin(x) = x
+            // 5.6e-16 found for sin(x) = x. But 1e-10 can be a root of its own beside 0:
+            // then the function is not 0 between them.
+            if (std::fabs(number._DOUBLE_val) < 1e-9 && valueAt(0.0) == 0.0 &&
+                valueAt(number._DOUBLE_val / 2) == 0.0) {
+                item = giac::gen(0);
                 known.push_back(0.0);
                 continue;
             }
@@ -2511,7 +2618,7 @@ bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
     if (!approximate) return false;   // exact roots are the whole answer
 
     const auto add = [&](double root) {
-        if (std::fabs(root) < 1e-12) root = 0.0;
+        if (std::fabs(root) < 1e-12 && valueAt(0.0) == 0.0) root = 0.0;
         for (const double other : known)
             if (std::fabs(other - root) <= 1e-6 * (1.0 + std::fabs(root))) return;
         known.push_back(root);
@@ -3332,29 +3439,19 @@ bool GiacEngine::evaluateNumeric2D(const CompiledExpression& expr, double a,
     if (!begin()) return false;
     setContextAngle(_state->ctx, angle);
     try {
+        // Both replacements are numbers and the variables are distinct, so one after the
+        // other is the same as both at once. The shared context is never written, so a
+        // stored x or y cannot get in. The overload for vectors takes seconds for eight
+        // nested powers, and in the headless WASM link it does nothing.
 #ifdef NUMOS_MATH_HEADLESS_WASM
-        // Simultaneous substitution of both sampling variables — the shared
-        // context is never written, so a stored x/y value cannot capture the
-        // graph variables and no per-sample assignment state accumulates.
-        // Both replacements are numeric and the authored variables are
-        // distinct, so sequential substitution is semantically simultaneous.
-        // The scalar overload also avoids a khicas/Emscripten vector-subst
-        // no-op observed in the isolated headless link.
-        const giac::gen variableA(
-            giac::identificateur(expr._impl->variableName));
-        const giac::gen variableB(
-            giac::identificateur(expr._impl->variableName2));
-        giac::gen sub = giac::subst(expr._impl->expr, variableA,
-                                    giac::gen(a), false, _state->ctx);
-        sub = giac::subst(sub, variableB, giac::gen(b), false,
-                          _state->ctx);
+        const giac::gen variableA(giac::identificateur(expr._impl->variableName));
+        const giac::gen variableB(giac::identificateur(expr._impl->variableName2));
 #else
-        giac::vecteur vars(2), vals(2);
-        vars[0] = expr._impl->var;  vars[1] = expr._impl->var2;
-        vals[0] = giac::gen(a);     vals[1] = giac::gen(b);
-        giac::gen sub = giac::subst(expr._impl->expr, vars, vals, false,
-                                    _state->ctx);
+        const giac::gen& variableA = expr._impl->var;
+        const giac::gen& variableB = expr._impl->var2;
 #endif
+        giac::gen sub = giac::subst(expr._impl->expr, variableA, giac::gen(a), false, _state->ctx);
+        sub = giac::subst(sub, variableB, giac::gen(b), false, _state->ctx);
         giac::gen num = giac::evalf_double(sub, 1, _state->ctx);
         return classifyNumericResult(num, out);
     } catch (...) {

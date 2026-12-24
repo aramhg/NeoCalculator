@@ -3035,21 +3035,17 @@ namespace giac {
       return exactvalue;
     if (debug_infolevel)
       *logptr(contextptr) << gettext("Checking exact value of integral with numeric approximation")<<"\n";
-    gen tmp2;
-    if (!tegral(f,x,a,b,1e-6,(1<<10),tmp2,true,contextptr))
+    gen tmp2,scale=0;
+    if (!tegral(f,x,a,b,1e-6,(1<<10),tmp2,true,contextptr,&scale))
       return exactvalue;
     tmp2=evalf_double(tmp2,1,contextptr);
     if ( (tmp2.type!=_DOUBLE_ && tmp2.type!=_CPLX) || 
-	 (abs(tmp,contextptr)._DOUBLE_val<1e-8 && abs(tmp2,contextptr)._DOUBLE_val<1e-8) || 
-	 abs(tmp-tmp2,contextptr)._DOUBLE_val<=1e-3*abs(tmp2,contextptr)._DOUBLE_val
+	 // NumOS: what counts is the area of |f|. 0 for an odd function is right beside
+	 // 1e-17, and 0 beside 1e-10 for a positive function is wrong.
+	 abs(tmp-tmp2,contextptr)._DOUBLE_val<=1e-3*abs(tmp2,contextptr)._DOUBLE_val ||
+	 abs(tmp-tmp2,contextptr)._DOUBLE_val<=2e-6*abs(evalf_double(scale,1,contextptr),contextptr)._DOUBLE_val
 	 )
-      {
-	// NumOS: the check is worth nothing if the simpler form has another value.
-	gen simple=simplifier(exactvalue,contextptr),off=evalf_double(simple-exactvalue,1,contextptr);
-	if ((off.type!=_DOUBLE_ && off.type!=_CPLX) || abs(off,contextptr)._DOUBLE_val>1e-9+1e-6*abs(tmp2,contextptr)._DOUBLE_val)
-	  return exactvalue;
-	return simple;
-      }
+      return exactvalue;   // NumOS: simplified later, where its value is looked at again
     *logptr(contextptr) << gettext("Error while checking exact value with approximate value, returning the approximate one") << "\n";
     // NumOS: an area is one number, and of the two the exact one is not to be trusted:
     // a limit of the antiderivative can get lost, which one depends on the order of
@@ -3788,7 +3784,7 @@ namespace giac {
   }
 
   // nmax=max number of subdivisions (may be 1000 or more...)
-  bool tegral(const gen & f,const gen & x,const gen & a_,const gen &b_,const gen & eps,int nmax,gen & value,bool exactcheck,GIAC_CONTEXT){
+  bool tegral(const gen & f,const gen & x,const gen & a_,const gen &b_,const gen & eps,int nmax,gen & value,bool exactcheck,GIAC_CONTEXT,gen * scale){
     //dbg_printf("tegral f=%s a=%s b=%s eps=%s",f.print().c_str(),a_.print().c_str(),b_.print().c_str(),eps.print().c_str());
     gen a=evalf(a_,1,contextptr),b=evalf(b_,1,contextptr);
     if (a==b){
@@ -3833,6 +3829,8 @@ namespace giac {
 	}
       }
       value=i30;
+      if (scale)
+	*scale=I30ABS;
       // minimal number of intervals added for int(frac(x),x,0,6.4)
       if (!is_undef(ERR) && is_greater(eps,ERR/I30ABS,contextptr)) 
 	return true;

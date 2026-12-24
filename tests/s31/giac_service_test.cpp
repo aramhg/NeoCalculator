@@ -314,6 +314,11 @@ void sampledNames() {
     both("sin(x)+", false, "half an expression");
     both(sum(2000, "x"), false, "not seen whole");
     engine.release("hidden");
+    // The mark of an input too large does not stay for the next one.
+    check(engine.compileNumeric(nested(300, "x").c_str(), "x", true, Angle::RAD).diagnostic() == kInputTooComplex, "too deep");
+    check(engine.compileNumeric("  ", "x", true, Angle::RAD).diagnostic() != kInputTooComplex, "a blank text after it");
+    check(engine.compileNumeric2D(nested(300, "y").c_str(), "x", "y", Angle::RAD).diagnostic() == kInputTooComplex, "too deep");
+    check(engine.compileNumeric2D("x+y", "x", "y", Angle::RAD).valid(), "and a right one after it");
 }
 
 // GIAC-04: at any depth that the contract allows, numbers or a refusal that says why.
@@ -356,13 +361,6 @@ void nestedDeeply() {
     }
 }
 
-void transforms() {
-    const auto to = [](AlgebraTransform kind, const char* text) { return run(TransformOp{kind, ex(text)}); };
-    values(to(AlgebraTransform::Expand, "(x+1)^2"), "x^2+2*x+1", nullptr, "expand");
-    values(to(AlgebraTransform::Factor, "x^2-1"), "(x-1)*(x+1)", nullptr, "factor");
-    values(to(AlgebraTransform::Simplify, "sin(x)^2+cos(x)^2"), "1", nullptr, "simplify");
-}
-
 struct Roots {
     MathResult result;
     const RootSet* set;
@@ -383,6 +381,93 @@ Roots roots(std::vector<std::pair<const char*, const char*>> equations, std::vec
                 out.all += (root.exactText.empty() ? "~" + root.approximateText : root.exactText) + " ";
     return out;
 }
+
+// GIAC-05: a very small number is not 0, and 0 is not a very small number.
+void smallNumbers() {
+    const auto near = [](const MathResult& r, double wanted, const std::string& what) {
+        const auto* v = std::get_if<Values>(&r.payload);
+        const std::string text = !v ? "" : v->items[0].approximateText.empty() ? v->items[0].exactText
+                                                                              : v->items[0].approximateText;
+        const double got = text.empty() ? NAN : std::strtod(text.c_str(), nullptr);
+        check(std::fabs(got - wanted) <= 1e-9 * std::fabs(wanted), what + ": " + text + told(r));
+    };
+    const auto area = [](const char* f, const char* from, const char* to) {
+        return run(IntegralOp{ex(f), "x", ex(from), ex(to)});
+    };
+    const double quartic = 0.866972987339911;   // of 1/(x^4+1) from 0 to 1
+    for (const int digits : {8, 10, 20, 40}) {
+        const std::string small = "10^(0-" + std::to_string(digits) + ")";
+        const double unit = std::pow(10.0, -digits);
+        near(run(EvaluateOp{ex(small + "*(sqrt(2)+sqrt(3))")}), unit * (std::sqrt(2.0) + std::sqrt(3.0)), "a sum of roots " + small);
+        near(run(EvaluateOp{ex("frac(" + small + ",1+sqrt(2))")}), unit * (std::sqrt(2.0) - 1), "a quotient " + small);
+        near(run(TransformOp{AlgebraTransform::Simplify, ex(small + "*(sqrt(6)-sqrt(2)*sqrt(3)+pi)")}), unit * M_PI, "simplify " + small);
+        near(area(("frac(" + small + ",x^4+1)").c_str(), "0", "1"), unit * quartic, "an area " + small);
+        near(area((small + "*x").c_str(), "1", "2"), unit * 1.5, "a simple area " + small);
+        near(run(DerivativeOp{ex(small + "*x^2"), "x", ex("2")}), unit * 4, "a slope " + small);
+        refused(area((small + "*sqrt(x)").c_str(), "0-1", "1"), MathErrorCode::InvalidDomain, "a small complex area " + small);
+        refused(run(DerivativeOp{ex(small + "*x*sqrt(x)"), "x", ex("0")}), MathErrorCode::InvalidDomain,
+                "small and complex beside the point " + small);
+        const auto none = roots({{"x^2", ("0-" + small).c_str()}}, {"x"});
+        check(none.set && none.set->kind == SolutionSetKind::NoSolution, "no real root of x^2 = -" + small + " " + none.all);
+    }
+    near(run(EvaluateOp{ex("(1+10^(0-12))*sqrt(2)-sqrt(2)")}), 1e-12 * std::sqrt(2.0), "a small difference");
+    near(run(EvaluateOp{ex("atan(frac(1,3))+atan(frac(1,2))-frac(pi,4)+10^(0-11)")}), 1e-11, "a small rest");
+    values(run(EvaluateOp{ex("sqrt(2+sqrt(3))-frac(sqrt(6),2)-frac(sqrt(2),2)")}), "0", nullptr, "and this is 0");
+    values(area("x^3", "0-1", "1"), "0", nullptr, "an odd function");
+    values(area("10^(0-20)*sin(x)", "0-1", "1"), "0", nullptr, "a small odd function");
+}
+
+// GIAC-06: Giac took hours for four roots inside each other, and nothing can stop it.
+void nestedRootsEnd() {
+    for (const char* inner : {"1", "x"}) {
+        std::string text = inner;
+        double at2 = inner[0] == 'x' ? 2 : 1;
+        for (int i = 0; i < 6; ++i) {
+            text = "sqrt(1+" + text + ")";
+            at2 = std::sqrt(1 + at2);
+        }
+        const auto start = std::chrono::steady_clock::now();
+        const auto f = ex(text);
+        const auto value = run(EvaluateOp{f});
+        const auto* v = std::get_if<Values>(&value.payload);
+        check(v && (inner[0] == 'x' || std::fabs(std::strtod(v->items[0].approximateText.c_str(), nullptr) - at2) < 1e-11),
+              "nested roots of " + text + told(value));
+        for (const auto kind : {AlgebraTransform::Simplify, AlgebraTransform::Expand}) {
+            const auto same = run(TransformOp{kind, f});
+            check(same.status == MathStatus::Success, "nested roots, transformed" + told(same));
+        }
+        refused(run(TransformOp{AlgebraTransform::Factor, f}), MathErrorCode::InputTooLarge, "nested roots, factored");
+        run(DerivativeOp{f, "x", {}});
+        run(DerivativeOp{f, "x", ex("2")});
+        const auto area = run(IntegralOp{f, "x", ex("2"), ex("2.000001")});
+        const auto* a = std::get_if<Values>(&area.payload);
+        check(a && std::fabs(std::strtod((a->items[0].approximateText.empty() ? a->items[0].exactText
+                                                                              : a->items[0].approximateText).c_str(),
+                                         nullptr) / 1e-6 - at2) < 1e-6, "the area under nested roots" + told(area));
+        if (inner[0] == 'x')
+            refused(run(IntegralOp{f, "x", {}, {}}), MathErrorCode::InputTooLarge, "no antiderivative of nested roots");
+        run(SolveOp{{{f, ex("frac(3,2)")}}, {"x"}});
+        check(std::chrono::steady_clock::now() - start < std::chrono::seconds(10), "nested roots take too long: " + text);
+    }
+    std::string powers = "x";
+    for (int i = 0; i < 9; ++i) powers = "(" + powers + ")^(frac(1,2))";
+    SampleOp plane{ex(powers + "+y"), "x", {1, 2, 5}};
+    plane.secondVariable = "y";
+    plane.secondRange = {1, 2, 5};
+    const auto start = std::chrono::steady_clock::now();
+    const auto flat = run(plane);
+    const auto* cells = std::get_if<SampleGrid>(&flat.payload);
+    check(cells && std::fabs(cells->values[4] - (std::pow(2.0, 1.0 / 512) + 1)) < 1e-14 &&
+              std::chrono::steady_clock::now() - start < std::chrono::seconds(3), "nested powers in a grid" + told(flat));
+}
+
+void transforms() {
+    const auto to = [](AlgebraTransform kind, const char* text) { return run(TransformOp{kind, ex(text)}); };
+    values(to(AlgebraTransform::Expand, "(x+1)^2"), "x^2+2*x+1", nullptr, "expand");
+    values(to(AlgebraTransform::Factor, "x^2-1"), "(x-1)*(x+1)", nullptr, "factor");
+    values(to(AlgebraTransform::Simplify, "sin(x)^2+cos(x)^2"), "1", nullptr, "simplify");
+}
+
 void expect(const Roots& r, SolutionSetKind kind, Completeness completeness, const char* all, const std::string& what) {
     check(r.set && r.set->kind == kind && r.result.completeness == completeness && r.all == all,
           what + ": " + (r.set ? "kind " + std::to_string(int(r.set->kind)) + " completeness " +
@@ -783,6 +868,8 @@ int main() {
         lostValues();
         sampledNames();
         nestedDeeply();
+        smallNumbers();
+        nestedRootsEnd();
         transforms();
         equations();
         calculus();
