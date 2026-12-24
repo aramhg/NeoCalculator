@@ -19,12 +19,14 @@
  */
 
 #include "MathApi.h"
+#include "../VariableManager.h"
 #include "../tutor/RetainedBytes.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <new>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -137,10 +139,16 @@ struct Valid {
     }
 };
 
+// The variables that hold a value. x, y and z are free symbols.
+bool storedName(char name) {
+    return (name >= 'A' && name <= 'F') || name == 'M' || name == vpam::VAR_ANS ||
+           name == vpam::VAR_PREANS;
+}
+
 bool valid(const VariableSnapshot& snapshot) {
     const auto& values = snapshot.values;
     for (auto it = values.begin(); it != values.end(); ++it) {
-        if (!it->name || (it->exactText.empty() && !it->quantity)) return false;
+        if (!storedName(it->name) || (it->exactText.empty() && !it->quantity)) return false;
         const auto& scalar = it->scalar;
         if (scalar.ok ? it->scalarIsExact == scalar.approximate : it->scalarIsExact) return false;
         if (scalar.ok && !(scalar.approximate ? std::isfinite(scalar.approxVal) : scalar.den > 0))
@@ -264,10 +272,12 @@ bool digits(const std::string& text, size_t& at) {
     while (at < text.size() && text[at] >= '0' && text[at] <= '9') ++at;
     return at > from;
 }
+// Each integer has one spelling: no -0 and no 007, so "0" is the only zero.
 bool integerText(const std::string& text) {
     if (text.empty()) return false;
-    size_t at = text[0] == '-' ? 1 : 0;
-    return digits(text, at) && at == text.size();
+    const size_t first = text[0] == '-' ? 1 : 0;
+    size_t at = first;
+    return digits(text, at) && at == text.size() && (text[first] != '0' || text == "0");
 }
 // -12, 0.5, 1.5e-30: no plus in front and a digit on both sides of the point.
 bool decimalText(const std::string& text) {
@@ -312,12 +322,27 @@ bool closedNumber(const EngineResultNode& node) {
         default: return false;
     }
 }
-// Zero or less at first sight. That a longer expression is positive is proved by the
-// engine.
-bool notPositive(const EngineResultNode& node) {
-    if (node.kind == EngineNodeKind::Integer) return node.text == "0" || node.text[0] == '-';
-    if (node.kind == EngineNodeKind::Neg) return true;
-    return node.kind == EngineNodeKind::Rational && notPositive(node.children[0]);
+// -1, 0 or 1 where the signs of the parts decide it. nullopt for a sum or a function:
+// that such a period is positive is proved by the engine.
+std::optional<int> signOf(const EngineResultNode& node) {
+    using K = EngineNodeKind;
+    switch (node.kind) {
+        case K::Integer: return node.text == "0" ? 0 : node.text[0] == '-' ? -1 : 1;
+        case K::Pi: case K::EulerE: return 1;
+        case K::Neg: case K::Inv: case K::Rational: case K::Mul: {
+            int sign = node.kind == K::Neg ? -1 : 1;
+            bool known = true;
+            for (const auto& child : node.children) {
+                const auto part = signOf(child);
+                if (part == 0) return 0;
+                known = known && part;
+                sign *= part.value_or(1);
+            }
+            return known ? std::optional<int>(sign) : std::nullopt;
+        }
+        case K::Sqrt: return signOf(node.children[0]) == 1 ? std::optional<int>(1) : std::nullopt;
+        default: return std::nullopt;
+    }
 }
 
 // The text, the children and the other fields that go with the kind.
@@ -482,7 +507,7 @@ struct Agrees {
                 family.degrees != (request.context.angle == vpam::AngleMode::DEG) ||
                 !member(family.offsetValue, family.offset) || !number(family.offsetValue) ||
                 !member(family.periodValue, family.period) || !number(family.periodValue) ||
-                notPositive(family.periodValue))
+                signOf(family.periodValue).value_or(1) <= 0)
                 return false;
         for (const auto& condition : set.restrictions)
             if (!member(condition.expression, condition.exactText)) return false;

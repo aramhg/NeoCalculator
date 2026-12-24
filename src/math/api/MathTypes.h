@@ -41,7 +41,7 @@ namespace numos {
  * included); Symbol/Function carry the identifier/function name.
  */
 enum class EngineNodeKind : uint8_t {
-    Integer,           // text = decimal digits, optional leading '-'
+    Integer,           // text = 12, -12 or 0; no -0 and no 012
     Decimal,           // text = finite double: 0.5, -12, 1.5e-30
     Rational,          // children = { numerator, denominator }, each an Integer,
                        // i, -i or a Complex of Integers; denominator not 0

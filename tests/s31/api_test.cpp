@@ -551,7 +551,7 @@ static void shapeTests() {
     for (const char* text : {"", "infinity", "nan", "-", ".", ".5", "1.", "+1", "--1", "1.2.3", "1e",
                              "1e+", "1xyz", "abc1", " 1", "1 ", "0x10", "1e400", "1,5"})
         bad = bad || number(text);
-    for (const char* text : {"-", "", "+1", "1-", "--1", "1 "}) bad = bad || ok(node(K::Integer, text));
+    for (const char* text : {"-", "", "+1", "1-", "--1", "1 ", "-0", "00", "-012", "01"}) bad = bad || ok(node(K::Integer, text));
     const auto whole = node(K::Complex, "", two), part = node(K::ImagUnit);
     good = good && ok(node(K::Rational, "", {one, whole})) && ok(node(K::Rational, "", {part, one})) &&
            ok(node(K::Rational, "", {node(K::Neg, "", {part}), one})) && ok(node(K::Function, "log10", two));
@@ -720,6 +720,31 @@ static void rootTests() {
                   !offset(node(K::ImagUnit)) && !offset(node(K::PlusInfinity)) &&
                   !offset(node(K::List, "", {two_})),
               "offset and period are closed real numbers");
+        const auto period = [&](EngineResultNode tree) {
+            return !broken([&](Family& f) { f.periodValue = std::move(tree); });
+        };
+        const auto whole = [](const char* text) { return integer(text).tree; };
+        const auto ratio = [&](const char* up, const char* down) {
+            return node(K::Rational, "", {whole(up), whole(down)});
+        };
+        const auto minus = [&](EngineResultNode tree) { return node(K::Neg, "", {std::move(tree)}); };
+        const auto times = [&](EngineResultNode a, EngineResultNode b) {
+            return node(K::Mul, "", {std::move(a), std::move(b)});
+        };
+        const auto inverse = [&](EngineResultNode tree) { return node(K::Inv, "", {std::move(tree)}); };
+        const auto root = node(K::Sqrt, "", {two_});
+        check(period(ratio("2", "3")) && period(ratio("-2", "-3")) && !period(ratio("2", "-3")) &&
+                  !period(ratio("-2", "3")) && !period(ratio("0", "-3")) &&
+                  !period(node(K::Rational, "", {two_, minus(two_)})),
+              "the sign of a fraction is that of both its parts");
+        check(period(times(two_, pi)) && !period(times(whole("-2"), pi)) && !period(times(whole("0"), pi)) &&
+                  !period(minus(times(two_, pi))) && period(minus(times(whole("-2"), pi))) &&
+                  !period(times(pi, inverse(whole("-2")))) && !period(minus(times(root, pi))) &&
+                  period(times(ratio("2", "3"), pi)) && !period(times(ratio("2", "-3"), pi)),
+              "the sign of a product");
+        const auto difference = node(K::Add, "", {whole("1"), minus(pi)});
+        check(period(minus(difference)) && period(times(difference, whole("-2"))),
+              "a sign that is not seen at once is left to the engine");
         auto two = families;
         two.families.push_back(two.families[0]);
         const bool same = ok(two);
@@ -976,6 +1001,14 @@ static void requestTests() {
     check(with(snapshot), "a snapshot with one variable");
     snapshot.values = {a, a};
     check(!with(snapshot), "a variable has one value");
+    std::string names;
+    for (int c = 0; c < 256; ++c) {
+        auto named = a;
+        named.name = static_cast<char>(c);
+        snapshot.values = {named};
+        if (with(snapshot)) names += named.name;
+    }
+    check(names == "#$ABCDEFM", "only A-F, M, Ans and PreAns have a value");
     a.scalarIsExact = true;
     snapshot.values = {a};
     check(!with(snapshot), "a rounded scalar is not exact");
