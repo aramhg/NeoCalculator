@@ -203,15 +203,22 @@ add_custom_target(emulator-scripts
     USES_TERMINAL VERBATIM)
 
 # --- Tests of the Giac engine ----------------------------------------------
-add_executable(giac_contract_test
-    tests/s31/giac_contract_test.cpp
+set(MATH_API_SOURCES
     src/math/api/MathApi.cpp
     src/math/api/NodeShape.cpp
-    src/math/api/NumberBounds.cpp
-    $<TARGET_OBJECTS:numos_app>)
-target_compile_options(giac_contract_test PRIVATE -O1 -g)
-target_link_options(giac_contract_test PRIVATE -Wl,--gc-sections)
-target_link_libraries(giac_contract_test PRIVATE numos_lvgl numos_giac SDL2::SDL2 Threads::Threads)
-add_test(NAME giac_contract COMMAND giac_contract_test)
-set_tests_properties(giac_contract PROPERTIES TIMEOUT 600)
-add_dependencies(s31-tests giac_contract_test)
+    src/math/api/NumberBounds.cpp)
+add_executable(giac_contract_test tests/s31/giac_contract_test.cpp)
+# Giac behind the math service, as the applications will use it.
+add_executable(giac_service_test
+    tests/s31/giac_service_test.cpp
+    src/math/giac/GiacMathEngine.cpp
+    src/math/service/MathService.cpp)
+foreach(test IN ITEMS giac_contract giac_service)
+    target_sources(${test}_test PRIVATE ${MATH_API_SOURCES} $<TARGET_OBJECTS:numos_app>)
+    target_compile_options(${test}_test PRIVATE -O1 -g)
+    target_link_options(${test}_test PRIVATE -Wl,--gc-sections)
+    target_link_libraries(${test}_test PRIVATE numos_lvgl numos_giac SDL2::SDL2 Threads::Threads)
+    add_test(NAME ${test} COMMAND ${test}_test)
+    set_tests_properties(${test} PROPERTIES TIMEOUT 600)
+    add_dependencies(s31-tests ${test}_test)
+endforeach()

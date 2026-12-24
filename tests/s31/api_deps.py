@@ -25,7 +25,8 @@ ENGINES = re.compile(r"math/(giac/|engines/|service/|cas/(?!PSRAMAllocator)|(Cal
                      r"|apps/(Matrix|Stats|Regression|Prob)Engine\.h$")
 APPLICATIONS = ("apps", "ui", "input", "main.cpp", "SystemApp.cpp", "SystemApp.h")
 GLOBAL_ANGLE = re.compile(r"\bg_angleMode\b|\bangleModeIsDeg\b|\blegacyAngleMode\b|AngleModeRuntime\.h")
-ANGLE_FROM_CALLER = ("math/giac/GiacEngine.cpp", "math/CalculationEngine.cpp", "math/Quantity.cpp")
+ANGLE_FROM_CALLER = ("math/giac/GiacEngine.cpp", "math/giac/GiacMathEngine.cpp",
+                     "math/CalculationEngine.cpp", "math/Quantity.cpp")
 SOURCES = {".h", ".hpp", ".cpp", ".inc"}
 
 
