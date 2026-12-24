@@ -312,7 +312,7 @@ static Answer exactAnswer(const char* text) {
     Answer answer;
     answer.exact = integer(text);
     if (std::string(text).find_first_not_of("0123456789") != std::string::npos)
-        answer.exact->tree.kind = EngineNodeKind::Symbol;   // what it is does not matter here
+        answer.exact->tree = node(EngineNodeKind::Symbol, "s");   // what it is does not matter here
     answer.exactText = text;
     return answer;
 }
@@ -405,7 +405,7 @@ static void answerTests() {
     check(ok(rounded) && ok(rounded, AnswerMode::Approximate) && !ok(rounded, AnswerMode::Exact),
           "a number without an exact form answers Auto and Approximate, not Exact");
     auto decimal = exactAnswer("0.5");
-    decimal.exact->tree.kind = EngineNodeKind::Decimal;
+    decimal.exact->tree = node(EngineNodeKind::Decimal, "0.5");
     auto inside = exactAnswer("-0.5");
     inside.exact->tree = node(EngineNodeKind::Neg);
     inside.exact->tree.children = {decimal.exact->tree};
@@ -1637,7 +1637,10 @@ class EchoEngine : public IMathEngine {
 public:
     const char* name() const override { return "echo"; }
     MathResult evaluate(const EvaluateOp&, const EvaluationContext& context) override {
-        return success(Values{{exactAnswer(context.variables.values.at(0).exactText.c_str())}});
+        auto result = success(Values{{exactAnswer(context.variables.values.at(0).exactText.c_str())}});
+        result.id = 999;       // not the engine's to say: the service writes its own
+        result.client = 999;
+        return result;
     }
     MathResult transform(const TransformOp&, const EvaluationContext&) override {
         MathResult result;

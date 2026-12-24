@@ -108,6 +108,7 @@ bool evaluationFits(const StructuredEngineResult& r) {
     auto& text = r.base.hasDouble ? answer.approximateText : answer.exactText;
     text = r.base.exactText;
     if (found) (r.base.hasDouble ? answer.approximate : answer.exact) = MathValue{tree, nullptr};
+    answer.reuse = CalculationEngine::reusePolicyForResult(tree);
     auto result = success(Values{{answer}});
     if (!found) {
         result.completeness = Completeness::TextOnly;
@@ -342,6 +343,59 @@ void angles() {
     }
 }
 
+// Every quantity that the quantity code makes follows the contract.
+void quantities() {
+    int made = 0, points = 0, uncertain = 0;
+    std::string wrong;
+    const auto keep = [&](const quantity::Analysis& analysis, const char* what) {
+        if (analysis.error != quantity::Error::None) return;
+        ++made;
+        points += analysis.value.role == quantity::Value::Role::TemperaturePoint;
+        uncertain += bool(analysis.value.uncertainty);
+        VariableValue value;
+        value.name = 'A';
+        value.scalar.ok = false;
+        value.quantity = std::make_shared<const quantity::Value>(analysis.value);
+        auto request = ask(EvaluateOp{one()});
+        request.context.variables.values = {value};
+        if (validate(request) != MathErrorCode::None) wrong += std::string(" ") + what;
+    };
+    const auto product = [](vpam::NodePtr first, vpam::NodePtr second) {
+        auto out = vpam::makeRow();
+        auto* row = static_cast<vpam::NodeRow*>(out.get());
+        row->appendChild(std::move(first));
+        row->appendChild(std::move(second));
+        return out;
+    };
+    const auto measured = [&](uint32_t source, const units::Atom& atom) {
+        return product(vpam::makeMeasurement(vpam::makeNumber("9.81"), vpam::makeNumber("0.02"), source),
+                       vpam::makeUnit(atom));
+    };
+    for (const auto& definition : units::kDefinitions)
+        for (int role = 0; role < 3; ++role) {
+            units::Atom atom;
+            atom.unit = definition.id;
+            atom.role = units::TemperatureRole(role);
+            if (!units::valid(atom)) continue;
+            keep(quantity::evaluate(product(vpam::makeNumber("5"), vpam::makeUnit(atom)).get(), nullptr,
+                                    nullptr, vpam::AngleMode::RAD), definition.key);
+            const auto uncertainValue = measured(1, atom);
+            keep(quantity::evaluate(uncertainValue.get(), nullptr, nullptr, vpam::AngleMode::RAD), definition.key);
+            const auto ratio = vpam::makeFraction(measured(3, atom), measured(2, atom));
+            keep(quantity::evaluate(ratio.get(), nullptr, nullptr, vpam::AngleMode::RAD), definition.key);
+        }
+    for (unsigned id = 1; id < 400; ++id) {
+        units::ReferenceAtom reference;
+        reference.reference = units::ReferenceId(id);
+        if (!units::valid(reference)) continue;
+        const auto node = vpam::makeQuantityReference(reference);
+        keep(quantity::evaluate(node.get(), nullptr, nullptr, vpam::AngleMode::RAD), "constant");
+    }
+    std::printf("quantities: %d made, %d temperature points, %d uncertain\n", made, points, uncertain);
+    check(wrong.empty(), "quantities outside the contract:" + wrong);
+    check(made > 100 && points && uncertain > 50, "quantities of many units were made");
+}
+
 // A stored value stays the same number when the mode changes.
 void storedValues() {
     using vpam::AngleMode;
@@ -425,6 +479,7 @@ void storedValues() {
 int main() {
     angles();
     storedValues();
+    quantities();
     ask(vpam::AngleMode::RAD);
     evaluations();
     sets();

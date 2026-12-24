@@ -24,8 +24,9 @@ namespace numos {
 /// letter is the same family. binderScope and binderId say which k is meant: the
 /// same pair is the same k. All families of one answer have one binderScope. The
 /// engine derives it from the equation; 0 means that it was not set and is not valid
-/// in an answer. Families are alternatives, a root is in one or in another, so they
-/// can all use one k and have the same binderId. It is not a number to show or store.
+/// in an answer. Families are alternatives, a root is in one or in another, so all
+/// families of one answer use one k: they have the same binderId too. It is not a
+/// number to show or store.
 ///
 /// StructuredPeriodicFamily adds the trees of offset and period. The engine makes the
 /// tree and the text of each from one expression, never one from the other.

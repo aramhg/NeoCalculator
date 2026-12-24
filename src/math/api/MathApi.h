@@ -158,6 +158,15 @@ Frozen freeze(const vpam::MathNode& authored, const EvaluationLimits& limits = {
 /// means that no node has a unit. A matrix or a list whose elements have
 /// different units cannot be written here: it is UnsupportedOperation, not a
 /// value without units.
+///
+/// What every quantity here and in a variable keeps, and validate() and consistent()
+/// check: a coefficient, role and provenance with a name, powers within
+/// quantity::kExponentLimit, a meaning that is 0 or a known unit, a role of a
+/// temperature exactly for a temperature, and an uncertainty with 1 to
+/// scientific::kMaximumSources different sources in growing order, finite and not 0,
+/// never beside Provenance::Exact. That the coefficient is a scalar, that the meaning
+/// fits the dimension and that a source is a known constant is the duty of the
+/// quantity code, the only one that makes these values.
 struct MathValue {
     EngineResultNode tree;
     quantity::Owned quantity;   // unit and uncertainty
@@ -189,13 +198,19 @@ enum class AnswerMode : uint8_t {
 
 struct VariableValue {
     char name = 0;              // A-F, M, vpam::VAR_ANS, vpam::VAR_PREANS
-    // The value; the scalar only repeats it. It is written for the angle mode of the
+    // The value, and the only source of it: the scalar repeats it and is made from it
+    // by the one who makes the snapshot. It is written for the angle mode of the
     // request: a value stored in degrees, asin(1/3), is 180/pi*asin(1/3) in radians.
+    // A rational number is written -12 or -12/7. Empty only beside a quantity.
     std::string exactText;
     // For numeric engines, one of three:
     //   scalarIsExact          the same value as exactText
     //   scalar.approximate     approxVal is the nearest double
-    //   !scalar.ok             no real number: a complex one, a matrix, a quantity
+    //   !scalar.ok             no real number that a double can hold: a complex one, a
+    //                          matrix, 10^400; always so beside a quantity
+    // validate() compares a rational text with the scalar, and refuses a rational
+    // scalar beside any other text. That sqrt(2) and its scalar are the same number
+    // only an engine can tell, so there the maker of the snapshot answers for it.
     // ExactVal::fromDouble() is none of them: it cuts to ten decimals, makes 0 of
     // 1e-12 and calls the result exact.
     vpam::ExactVal scalar;
@@ -222,6 +237,12 @@ struct EvaluationContext {
 // Expressions and names are required. Only DerivativeOp::at, the bounds of
 // IntegralOp and SampleOp::secondVariable may be empty, with the meaning given
 // there.
+//
+// A name is a free name: ASCII letters, digits and _, not a digit first, at most
+// limits::kMaxNameLength, not the name of a constant or a function (e, i, pi, sin, see
+// unknownName() in MathNames.h) and not a stored variable, because A is replaced by
+// its value. It need not stand in the expression: the derivative of 5 by x is 0. And
+// other free names may stand there: they are parameters, x + a = 0 gives x = -a.
 
 struct EvaluateOp {
     MathExpression expression;
@@ -235,6 +256,10 @@ struct SolveOp {
     std::vector<std::string> unknowns;                                  // all different
     bool withSteps = false;
 };
+/// From 1 to limits::kMaxSolveEquations equations; more is InputTooLarge. From 1 to as
+/// many unknowns as equations: with fewer equations than unknowns the roots are not a
+/// list of groups, and a RootSet could not hold them. How large a system an engine
+/// really solves in time is its own matter: it answers UnsupportedOperation or Timeout.
 struct DerivativeOp {
     MathExpression expression;
     std::string variable = "x";
@@ -265,9 +290,11 @@ struct SampleOp {
     std::string secondVariable;    // empty: a curve, and secondRange is unused
     SampleRange secondRange;
     // How far, in units of y, the drawn line may be from the curve. The engine adds
-    // points between the evenly spaced ones to reach it; 0 adds none. Curves only.
+    // points between the evenly spaced ones to reach it; 0 adds none. Curves only: a
+    // grid has no line, and a tolerance beside secondVariable is InvalidRequest.
     double tolerance = 0.0;
-    bool findBreaks = true;        // curves only
+    // Curves only. A grid ignores it, whatever it says, because true is the default.
+    bool findBreaks = true;
 };
 using Operation = std::variant<EvaluateOp, TransformOp, SolveOp,
                                DerivativeOp, IntegralOp, SampleOp>;
@@ -283,9 +310,11 @@ struct EvaluationRequest {
 
 /// None, or the first of these. The worker asks before it calls an engine or
 /// makes room for the result.
-///   InvalidRequest   a rule above is broken
-///   InputTooLarge    an expression is over inputNodes or inputDepth. inputBytes
-///                    is known only when an engine writes the expression out
+///   InvalidRequest   a rule above is broken, or an enum has a value without a name
+///   InputTooLarge    an expression is over inputNodes or inputDepth, or there are too
+///                    many equations. inputBytes is known only when an engine writes
+///                    the expression out
+/// Not checked: client. The service knows which clients are open.
 ///   ResultTooLarge   more points than samplePoints, or points that alone need
 ///                    more than resultBytes. The products are 64-bit
 MathErrorCode validate(const EvaluationRequest& request) noexcept;
@@ -425,6 +454,9 @@ struct SampleGrid {
 /// After Success the payload is the one the operation asks for: RootSet for
 /// SolveOp, Samples or SampleGrid for SampleOp, Values for the others.
 /// Otherwise it is empty.
+///
+/// The service writes id and client when it publishes the result, over anything an
+/// engine left there. consistent() is asked before that, so it does not look at them.
 struct MathResult {
     RequestId id = 0;
     ClientId client = 0;
@@ -454,6 +486,7 @@ inline constexpr uint32_t kDeepestTree = 256;
 bool withinResultBudget(const MathResult& result, uint32_t resultBytes) noexcept;
 
 /// Does the result follow the rules above and answer this request?
+/// Every enum has a value with a name, and then:
 ///   Success      code None, a valid request, the payload it asks for, and
 ///                withinResultBudget()
 ///   Cancelled    code None, no payload
@@ -463,7 +496,8 @@ bool withinResultBudget(const MathResult& result, uint32_t resultBytes) noexcept
 /// approximate are the same value, that a missing exact value was really not
 /// found, that a NaN is really a place without a value, that a break is where the
 /// curve really breaks, and that a line stays within the tolerance. That needs the
-/// function itself. Those are the engine's duty.
+/// function itself. Those are the engine's duty. So is the sign of a period when its
+/// parts do not show it: 7 - pi is accepted, -(2 + pi) is not.
 bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept;
 
 // ── Service ─────────────────────────────────────────────────────────────

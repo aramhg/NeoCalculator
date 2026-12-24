@@ -45,7 +45,8 @@ enum class EngineNodeKind : uint8_t {
     Decimal,           // text = finite double: 0.5, -12, 1.5e-30
     Rational,          // children = { numerator, denominator }, each an Integer,
                        // i, -i or a Complex of Integers; denominator not 0
-    Symbol,            // text = identifier name
+                       // and not 0+0i
+    Symbol,            // text = name: letters, digits, _; not a digit first
     Add,               // n-ary sum, children in printed order
     Neg,               // unary minus, 1 child
     Mul,               // n-ary product
@@ -63,13 +64,16 @@ enum class EngineNodeKind : uint8_t {
     UnsignedInfinity,
     Equation,          // children = { lhs, rhs }
     Assignment,        // children = { variable, value }, display equality
-    List,              // children = elements, can be empty
-    Set,               // children = deterministic finite set elements, can be empty
-    Matrix,            // rows * columns children, row by row; at least 1 by 1
+    List,              // children = elements, 0 to kMaxListElements
+    Set,               // children = deterministic finite set elements, 0 to
+                       // kMaxSetElements
+    Matrix,            // rows * columns children, row by row; from 1 by 1 to
+                       // kMaxMatrixRows by kMaxMatrixColumns
     Interval,          // children = { lower, upper }; leftClosed, rightClosed: the
                        // end belongs to it, never so for an infinite end
     Piecewise,         // children = one or more pairs { condition, value }, then
-                       // perhaps the value for all other cases
+                       // perhaps the value for all other cases. At most
+                       // kMaxPiecewiseBranches values, that one included
     Complex,           // children = { re, im }
     Unevaluated,       // 1 child: a valid call the engine left unevaluated
     Undefined,         // explicit undefined sentinel (never reusable)
@@ -108,8 +112,13 @@ const char* engineFallbackReasonName(EngineFallbackReason reason);
 /// The reason of an Unsupported node says why. None means that there was nothing to
 /// describe: no exact value was found, and exactText is empty too.
 ///
-/// A condition is a Relation, Logic, Boolean or Equation. rows and columns are 0 and
-/// the flags of an Interval are false in every other kind.
+/// A condition is a Relation, Logic, Boolean or Equation. The text is empty in every
+/// kind without "text =" in the list, rows and columns are 0 and the flags of an
+/// Interval are false in every other kind.
+///
+/// The limits named in the list are in MathLimits.h. A larger value has no tree and
+/// the reason of its limit, such as ListLimit. An expression that a user writes has
+/// other limits: it is measured by EvaluationLimits.
 ///
 /// This holds for results of the math API, and api::consistent() checks it. Inside
 /// the Giac engine a part of a tree can still be Unsupported, sometimes with a
@@ -186,6 +195,15 @@ struct StructuredSolutionGroup {
 /// What Ans or a variable may do with an answer. One for the whole answer, because
 /// one value is stored: the exact form, or the approximate one when no exact form
 /// was found. The approximate form beside an exact one is only shown.
+///
+/// The kind of the stored tree gives the most that is allowed, and an engine may
+/// allow less, never more:
+///   FullyRoundTrippable   a number or an expression: all kinds but those below
+///   DisplayOnly           Equation, Assignment, List, Set, Matrix, Interval,
+///                         Piecewise, Relation, Logic, Boolean, Unevaluated and the
+///                         infinities
+///   NonReusable           Undefined, and a value that is only a text: without a
+///                         tree nothing can check what would be stored
 enum class ResultReusePolicy : uint8_t {
     FullyRoundTrippable,   // it can stand in a new expression
     DisplayOnly,           // it can be stored and shown, not put into an expression

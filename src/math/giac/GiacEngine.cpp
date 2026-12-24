@@ -53,6 +53,7 @@
 
 #include "math/giac/GiacEngine.h"
 #include "math/giac/GiacEngineInternal.h"
+#include "math/api/MathNames.h"
 #include "math/giac/EngineContracts.h"
 #include "math/tutor/RetainedBytes.h"
 #include "Config.h"
@@ -1819,21 +1820,6 @@ namespace {
 
 constexpr int kSolveWalkBudget = 800;
 
-bool isValidSolveIdentifier(const std::string& name) {
-    if (!enginecontract::isPlainIdentifier(name, 31)) return false;
-
-    // WHY: these names are parsed as constants/commands by Giac and therefore
-    // cannot safely designate an authored equation variable.
-    static const char* const kReserved[] = {
-        "pi", "e", "i", "oo", "undef", "solve", "csolve", "fsolve",
-        "sin", "cos", "tan", "asin", "acos", "atan", "ln", "log",
-        "log10", "sqrt", "surd", "exp", "abs", "diff", "integrate"
-    };
-    for (const char* reserved : kReserved)
-        if (name == reserved) return false;
-    return true;
-}
-
 bool containsUndef(const giac::gen& g, int depth, int& budget) {
     if (depth > 64 || --budget < 0) return true;
     if (giac::is_undef(g)) return true;
@@ -2194,7 +2180,7 @@ StructuredSolveResult runStructuredSolve(
         return result;
     }
     for (const auto& name : variableNames) {
-        if (!isValidSolveIdentifier(name)) {
+        if (!unknownName(name)) {
             result.status = MathEngineStatus::ParseError;
             result.diagnostic = "invalid or reserved solve variable: " + name;
             return result;

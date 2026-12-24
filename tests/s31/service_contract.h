@@ -40,8 +40,8 @@ inline void run(IMathService& service, const std::function<void()>& settle,
     settle();
     auto mine = drain(first), other = drain(second);
     check(mine.size() == 2 && mine[0].id == a && mine[1].id == c && other.size() == 1 &&
-              other[0].id == b && other[0].client == second &&
-              mine[0].status == MathStatus::Success,
+              other[0].id == b && other[0].client == second && mine[0].client == first &&
+              mine[1].client == first && mine[0].status == MathStatus::Success,
           "each client reads one result for each of its requests");
     service.cancel(a);
     settle();
@@ -52,7 +52,8 @@ inline void run(IMathService& service, const std::function<void()>& settle,
     service.cancel(waiting);
     settle();
     mine = drain(first);
-    check(mine.size() == 1 && mine[0].id == waiting && mine[0].status == MathStatus::Cancelled &&
+    check(mine.size() == 1 && mine[0].id == waiting && mine[0].client == first &&
+              mine[0].status == MathStatus::Cancelled &&
               consistent(request(), mine[0]),
           "a request cancelled twice gives one Cancelled");
 
@@ -61,7 +62,8 @@ inline void run(IMathService& service, const std::function<void()>& settle,
     service.cancel(ready);
     settle();
     mine = drain(first);
-    check(mine.size() == 1 && mine[0].id == ready && mine[0].status == MathStatus::Cancelled,
+    check(mine.size() == 1 && mine[0].id == ready && mine[0].client == first &&
+              mine[0].status == MathStatus::Cancelled,
           "a ready but unread result becomes Cancelled");
 
     auto broken = request();
@@ -70,7 +72,7 @@ inline void run(IMathService& service, const std::function<void()>& settle,
     const RequestId invalid = service.submit(std::move(broken));
     settle();
     mine = drain(first);
-    check(invalid && mine.size() == 1 && mine[0].id == invalid &&
+    check(invalid && mine.size() == 1 && mine[0].id == invalid && mine[0].client == first &&
               mine[0].status == MathStatus::InvalidInput,
           "an invalid request is answered with InvalidInput");
 
@@ -120,7 +122,7 @@ inline void race(IMathService& service, const std::function<void()>& settle,
         const auto take = [&] {
             while (service.poll(client, result)) {
                 ++results;
-                known = known && result.id == id;
+                known = known && result.id == id && result.client == client;
                 if (result.status == MathStatus::Cancelled) ++cancelled;
                 else if (result.status == MathStatus::Success) ++finished;
                 else known = false;
