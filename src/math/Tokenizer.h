@@ -67,6 +67,18 @@ struct TokenizeResult {
     std::vector<Token> tokens;
 };
 
+// "rt3" names the real cube root, rt5 the fifth root: defined for x < 0 too,
+// unlike x^(1/3). 0 for any other name and for an even degree.
+inline int oddRootDegree(const char* name) {
+    if ((name[0] | 0x20) != 'r' || (name[1] | 0x20) != 't' || !name[2]) return 0;
+    int degree = 0;
+    for (const char* p = name + 2; *p; ++p) {
+        if (*p < '0' || *p > '9' || degree > 999) return 0;
+        degree = degree * 10 + (*p - '0');
+    }
+    return degree % 2 ? degree : 0;
+}
+
 class Tokenizer {
 public:
     Tokenizer() = default;

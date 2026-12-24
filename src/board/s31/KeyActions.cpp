@@ -59,14 +59,17 @@ void press(const ActionHost& host, const Codes... codes) {
 }
 
 // Inserts through the toolbox: it knows the editor of every app.
-void insert(const ActionHost& host, const ui::toolbox::DirectInsert item) {
+// False when no editor took the item.
+bool insert(const ActionHost& host, const ui::toolbox::DirectInsert item) {
     ui::toolbox::insertNext(item);
     press(host, KeyCode::TOOLBOX);
+    const bool taken = !ui::toolbox::directInsertPending();
     ui::toolbox::insertNext({});
+    return taken;
 }
 
-void insertEntry(const ActionHost& host, const uint16_t id) {
-    insert(host, {{id, 0}, nullptr});
+bool insertEntry(const ActionHost& host, const uint16_t id) {
+    return insert(host, {{id, 0}, nullptr});
 }
 
 void insertRandom(const ActionHost& host) {
@@ -109,9 +112,9 @@ void run(const Action action, const ActionHost& host) {
             return;
         case Action::NthRoot: insertEntry(host, kIndexedRoot); return;
         case Action::CubeRoot:
-            if (host.editor == Editor::Grapher) break;
-            insertEntry(host, kIndexedRoot);
-            press(host, KeyCode::NUM_3, KeyCode::RIGHT);
+            if (insertEntry(host, kIndexedRoot)) {
+                press(host, KeyCode::NUM_3, KeyCode::RIGHT);
+            }
             return;
         case Action::Combinations: insert(host, {{}, "binomial"}); return;
         case Action::Permutations: insert(host, {{}, "perm"}); return;

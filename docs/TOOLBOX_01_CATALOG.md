@@ -6,11 +6,11 @@ Previews use the same AST structure with display-only parameter letters. Inserti
 |---|---|---|---|---|---|---|---|---|
 | 101:0 | Fraction / Fracción | Fraction(0) | CEDG | Keyboard / existing favorites | ab | 6, 2 | 3 | Numerator, then denominator. |
 | 102:0 | Power / Potencia | Power(0) | CEDG | Keyboard / existing favorites | ab | 2, 3 | 8 | Base, then exponent. No operand is captured. |
-| 103:0 | Absolute value / Valor absoluto | Abs(0) | CED | Toolbox | x | -3 | 3 | Magnitude of a real or complex value. |
+| 103:0 | Absolute value / Valor absoluto | Abs(0) | CEDG | Toolbox | x | -3 | 3 | Magnitude of a real or complex value. |
 | 104:0 | Parentheses / Paréntesis | Paren(0) | CEDG | Keyboard / existing favorites | x | 2 | 2 | Group an expression. |
 | 105:0 | Square brackets / Corchetes | Paren(1) | CED | Keyboard / existing favorites | x | 2 | 2 | Scalar grouping, not a list or matrix. |
 | 110:0 | Square root / Raíz cuadrada | Root(0) | CEDG | Keyboard / existing favorites | x | 9 | 3 | Enter the radicand. |
-| 111:0 | Indexed root / Raíz de índice editable | NthRoot(0) | CED | Toolbox | xn | 3, 8 | 2 | Index, then radicand. RIGHT changes slot. |
+| 111:0 | Indexed root / Raíz de índice editable | NthRoot(0) | CEDG | Toolbox | xn | 3, 8 | 2 | Index, then radicand. RIGHT changes slot. |
 | 112:0 | Power of ten / Potencia de diez | PowerTen(0) | CEDG | Keyboard / existing favorites | x | 3 | 1000 | Enter an exponent on the fixed base ten. |
 | 120:0 | Logarithm / Logaritmo | LogBase(0) | CEDG | Toolbox | ax | 2, 8 | 3 | Base, then argument. Base must be positive and not 1. |
 | 120:1 | Decimal logarithm / Logaritmo decimal | Function(Log) | CEDG | Toolbox | x | 100 | 2 | Base ten logarithm. Enter the argument. |

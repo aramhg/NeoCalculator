@@ -1207,7 +1207,9 @@ static void serializeRow(const vpam::NodeRow* row, char* buf, int& pos, int maxL
             }
             if (!afterOperator) for (; signs; --signs) put(')');
         } else if (node && before && !isOperator(before) &&
-                   (node->type() == NodeType::Function || node->type() == NodeType::Root) &&
+                   (node->type() == NodeType::Function || node->type() == NodeType::Root ||
+                    (node->type() == NodeType::Paren &&
+                     static_cast<const NodeParen*>(node)->delimKind() == DelimKind::Bar)) &&
                    !(before->type() == NodeType::Variable &&
                      std::strchr("=<>", static_cast<const NodeVariable*>(before)->name()))) {
             // Names run together in the text: x sin(x) must not become xsin(x).
@@ -1305,18 +1307,29 @@ static void serializeNode(const vpam::MathNode* node, char* buf, int& pos, int m
         }
         case NodeType::Root: {
             auto* r = static_cast<const NodeRoot*>(node);
-            const char* s = r->hasDegree() ? "(" : "sqrt(";
-            for (int j = 0; s[j] && pos < maxLen - 1; ++j) buf[pos++] = s[j];
-            if (r->radicand()) {
-                if (r->radicand()->type() == NodeType::Row)
-                    serializeRow(static_cast<const NodeRow*>(r->radicand()), buf, pos, maxLen);
-                else serializeNode(r->radicand(), buf, pos, maxLen);
-            }
-            if (pos < maxLen - 1) buf[pos++] = ')';
+            const auto emit = [&](const char* text) {
+                for (; *text && pos < maxLen - 1; ++text) buf[pos++] = *text;
+            };
+            // An odd root is written rt3(x), see oddRootDegree(). Any other
+            // degree is a power: (x)^(1/(n)).
+            char odd[8] = "";
             if (r->hasDegree()) {
-                for (const char* t = "^(1/("; *t && pos < maxLen - 1; ++t) buf[pos++] = *t;
+                const auto* degree = r->degree();
+                if (degree->type() == NodeType::Row && degree->childCount() == 1) degree = degree->child(0);
+                if (degree->type() == NodeType::Number &&
+                    static_cast<const NodeNumber*>(degree)->length() <= 3) {
+                    snprintf(odd, sizeof(odd), "rt%s", static_cast<const NodeNumber*>(degree)->value().c_str());
+                    if (!oddRootDegree(odd)) odd[0] = '\0';
+                }
+            }
+            emit(r->hasDegree() ? odd : "sqrt");
+            emit("(");
+            serializeNode(r->radicand(), buf, pos, maxLen);
+            emit(")");
+            if (r->hasDegree() && !odd[0]) {
+                emit("^(1/(");
                 serializeNode(r->degree(), buf, pos, maxLen);
-                for (const char* t = "))"; *t && pos < maxLen - 1; ++t) buf[pos++] = *t;
+                emit("))");
             }
             break;
         }

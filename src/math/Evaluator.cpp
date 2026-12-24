@@ -155,6 +155,8 @@ EvalResult Evaluator::evaluateRPN(const std::vector<Token> &rpn, VariableContext
                     val = log(a);
                 } else if (name == "abs") {
                     val = fabs(a);
+                } else if (oddRootDegree(t.text.c_str())) {
+                    val = std::copysign(pow(fabs(a), 1.0 / oddRootDegree(t.text.c_str())), a);
                 } else {
                     res.errorMessage = "Función no soportada: " + t.text;
                     return res;

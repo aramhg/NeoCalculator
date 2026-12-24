@@ -124,7 +124,7 @@ static bool isSupportedFunctionName(const Token& t) {
     std::string lc(t.text.c_str());
     for (char& c : lc) if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
     for (const char* f : kFuncs) if (lc == f) return true;
-    return false;
+    return oddRootDegree(lc.c_str()) != 0;
 }
 
 static std::vector<Token> expandImplicitVarMul(const std::vector<Token>& in) {
@@ -346,6 +346,10 @@ bool GraphModel::rpnToGiacText(const std::vector<Token>& rpn, std::string& out) 
                 if (st.empty()) return false;
                 String lc = t.text;
                 lc.toLowerCase();
+                if (const int degree = oddRootDegree(lc.c_str())) {
+                    st.back() = "surd(" + st.back() + "," + std::to_string(degree) + ")";
+                    break;
+                }
                 const char* name = nullptr;
                 if      (lc == "sin")  name = "sin";
                 else if (lc == "cos")  name = "cos";
