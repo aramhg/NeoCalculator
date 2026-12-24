@@ -466,7 +466,8 @@ std::optional<int> signBySize(const EngineResultNode& node) {
 
 // -1, 0 or 1 of a closed number: by the signs of its parts, and for a sum with both
 // signs or a function by its size. A sign is also a proof that the number is real.
-// nullopt: not proved.
+// nullopt: not proved. It reads children by number: only for a tree that whole() has
+// accepted.
 std::optional<int> signOf(const EngineResultNode& node) {
     using K = EngineNodeKind;
     switch (node.kind) {
@@ -718,6 +719,7 @@ struct Agrees {
                 !family.binderScope || family.binderScope != set.families[0].binderScope ||
                 family.binderId != set.families[0].binderId ||
                 family.degrees != (request.context.angle == vpam::AngleMode::DEG) ||
+                // member() first: the checks after it rely on the shape of the tree.
                 !member(family.offsetValue, family.offset) || !number(family.offsetValue) ||
                 !member(family.periodValue, family.period) || !number(family.periodValue) ||
                 signOf(family.periodValue) != 1)

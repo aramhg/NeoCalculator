@@ -1190,6 +1190,15 @@ static void familyMatrix() {
               !period(node(K::Root, "", {whole("2"), whole("0")})) &&
               period(power(whole("2"), less(root("2"), root("2")))),
           "what is not proved to be a real number has no sign");
+    // The shape is checked before the sign, at any depth.
+    const auto inSum = [&](EngineResultNode bad) {
+        return sum(whole("9"), node(K::Mul, "", {whole("2"), sum(whole("1"), std::move(bad))}));
+    };
+    check(period(inSum(pi)) && !period(inSum(node(K::Rational, "", {whole("1")}))) &&
+              !period(inSum(node(K::Root, "", {whole("2")}))) &&
+              !period(inSum(node(K::Pow))) && !period(inSum(node(K::Integer, "abc"))) &&
+              !period(inSum(node(K::Integer))) && !period(inSum(node(K::Neg))),
+          "a period with a broken node inside is refused");
 }
 
 // The bounds of NumberBounds.h against the long double functions of this computer. A
@@ -1264,6 +1273,27 @@ static void numberBounds() {
               !realBounds(node(K::Inv, "", {whole("0")})) &&
               !realBounds(node(K::Sqrt, "", {whole("-2")})),
           "no bounds outside of the domain");
+    // Trees that consistent() refuses before it asks for a sign.
+    std::vector<EngineResultNode> broken;
+    for (const char* text : {"", "-", "abc", "1.5", "--1", "1 "})
+        broken.push_back(node(K::Integer, text, {}));
+    for (const auto kind : {K::Rational, K::Pow, K::Root})
+        for (const size_t count : {0, 1, 3})
+            broken.push_back(node(kind, "", std::vector<EngineResultNode>(count, whole("2"))));
+    for (const auto kind : {K::Neg, K::Inv, K::Sqrt, K::Function})
+        for (const size_t count : {0, 2})
+            broken.push_back(node(kind, kind == K::Function ? "ln" : "",
+                                  std::vector<EngineResultNode>(count, whole("2"))));
+    broken.push_back(node(K::Add));
+    broken.push_back(node(K::Mul));
+    for (const auto kind : {K::Symbol, K::List, K::Decimal, K::Unsupported, K::Complex})
+        broken.push_back(node(kind, "", {whole("2")}));
+    auto deep = whole("2");
+    for (int i = 0; i < 200; ++i) deep = node(K::Neg, "", {std::move(deep)});
+    broken.push_back(std::move(deep));
+    size_t bounded = 0;
+    for (const auto& tree : broken) bounded += bool(realBounds(tree));
+    check(!bounded, "a broken tree has no bounds");
     // sin(355) and ln(1 +- 10^-12) are close to 0 and still have a sign.
     const auto above = call("ln", fraction(1000000000001LL, 1000000000000LL));
     const auto below = call("ln", fraction(999999999999LL, 1000000000000LL));

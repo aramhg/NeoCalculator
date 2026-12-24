@@ -20,6 +20,7 @@
  * that. A function is a series, and what the series leaves out is in the bounds too.
  */
 
+#include "MathLimits.h"
 #include "NumberBounds.h"
 
 #include <algorithm>
@@ -76,16 +77,22 @@ Maybe growing(F at, const Maybe& a) {
     return low && high ? Maybe(Bounds{low->low, high->high}) : std::nullopt;
 }
 
-// Each series below is written from the inside out: a term and the next ones are
-// "term times (1 + ...)". The innermost bracket, which stands for all the terms
-// left out, starts as the two numbers it is proved to lie between.
+// Every series below is rewritten without leaving anything out: a finite number of
+// steps around one last bracket T, which is the whole rest of the series, not its next
+// term. The proof beside each says between which two numbers T lies for the arguments
+// that the code lets through, and the loop starts from these two numbers. Each step
+// keeps the true value inside, so the result holds it for any number of steps: fewer
+// steps would make the bounds wider, never wrong.
 
 Maybe expAt(double x) {
     if (std::fabs(x) > 700) return std::nullopt;
-    // x = n ln 2 + r with |r| < 0.36
+    // x = n ln 2 + r. A bad n would only make r large, and that is refused.
     const int n = static_cast<int>(x / 0.693147180559945309 + (x < 0 ? -0.5 : 0.5));
     const Maybe r = Maybe(point(x)) - Maybe(point(n)) * ln2();
-    Maybe sum = Bounds{0, 2};   // 1 + r/21 + r^2/(21*22) + ...
+    if (!r || r->low < -0.5 || r->high > 0.5) return std::nullopt;
+    // e^r = 1 + r/1 (1 + r/2 (... (1 + r/20 T))), T = 1 + r/21 + r^2/(21*22) + ...
+    // |T - 1| <= q + q^2 + ... with q = |r|/21 < 0.03, so 0 < T < 2.
+    Maybe sum = Bounds{0, 2};
     for (int k = 20; k >= 1; --k) sum = point(1) + r * sum / point(k);
     return sum ? widened(std::ldexp(sum->low, n), std::ldexp(sum->high, n)) : sum;
 }
@@ -97,9 +104,12 @@ Maybe lnAt(double x) {
         m *= 2;
         --n;
     }
-    // x = m 2^n with 0.7 <= m < 1.4, ln m = 2 (z + z^3/3 + z^5/5 + ...), z^2 < 0.032
+    // x = m 2^n exactly, ln m = 2 z (1 + z^2/3 + z^4/5 + ...)
     const Maybe z = (Maybe(point(m)) - point(1)) / (Maybe(point(m)) + point(1));
-    Maybe sum = Bounds{0, 1};   // 1/31 + z^2/33 + ...
+    if (!z || z->low < -0.5 || z->high > 0.5) return std::nullopt;
+    // The rest after 1/29 is z^2 T, T = 1/31 + z^2/33 + ... No term is negative and
+    // z^2 <= 1/4, so 0 < T <= 1/31 (1 + 1/4 + 1/16 + ...) < 1.
+    Maybe sum = Bounds{0, 1};
     for (int k = 29; k >= 1; k -= 2) sum = inverse(point(k)) + z * z * sum;
     const Maybe small = point(2) * z * sum;
     return n ? Maybe(point(n)) * ln2() + small : small;
@@ -111,7 +121,8 @@ Maybe atanAt(double x) {
         const Maybe turned = (Maybe(point(x)) - point(1)) / (Maybe(point(x)) + point(1));
         return pi() / point(4) + growing(atanAt, turned);
     }
-    // x (1 - x^2/3 + x^4/5 - ...), x^2 < 0.21. The terms left out fall and alternate.
+    // x (1 - x^2/3 + x^4/5 - ...). The rest after 1/51 is -x^2 T, T = 1/53 - x^2/55 + ...
+    // Its terms change sign and fall, because x^2 < 1, so 0 < T < 1/53.
     Maybe sum = Bounds{0, 1};
     for (int k = 51; k >= 1; k -= 2)
         sum = inverse(point(k)) - Maybe(point(x)) * point(x) * sum;
@@ -132,6 +143,8 @@ Maybe sine(const Maybe& x, int quarters) {
     const int quarter = static_cast<int>((static_cast<long long>(turns) + quarters) & 3);
     const bool cosine = quarter % 2;
     // sin r = r (1 - r^2/(2*3) (1 - r^2/(4*5) (...))), cos r = 1 - r^2/(1*2) (1 - ...)
+    // The last bracket T = 1 - r^2/(k(k+1)) + ... has terms that change sign and fall,
+    // because r^2 <= 1 as checked above, so 0 < T <= 1.
     Maybe sum = Bounds{0, 1};
     for (int k = cosine ? 21 : 22; k >= 1; k -= 2)
         sum = point(1) - r * r * sum / point(k * (k + 1));
@@ -158,7 +171,8 @@ Maybe function(const std::string& name, const Bounds& a) {
 }
 // 15 digits are exact in a double. The digits after them add less than one.
 Maybe integer(const std::string& text) {
-    const size_t sign = text[0] == '-', digits = text.size() - sign;
+    const size_t sign = !text.empty() && text[0] == '-', digits = text.size() - sign;
+    if (!digits || text.find_first_not_of("0123456789", sign) != std::string::npos) return std::nullopt;
     double value = 0;
     for (size_t i = 0; i < std::min<size_t>(digits, 15); ++i) value = value * 10 + (text[sign + i] - '0');
     Maybe out = Bounds{value, digits > 15 ? value + 1 : value};
@@ -166,23 +180,25 @@ Maybe integer(const std::string& text) {
     return sign ? -out : out;
 }
 
-}  // namespace
-
-std::optional<NumberBounds> realBounds(const EngineResultNode& node) {
+Maybe boundsAt(const EngineResultNode& node, int depth) {
     using K = EngineNodeKind;
+    if (depth > limits::kMaxTreeDepth) return std::nullopt;
     if (node.kind == K::Integer) return integer(node.text);
     if (node.kind == K::Pi) return pi();
     if (node.kind == K::EulerE) return expAt(1);
-    if (node.children.empty()) return std::nullopt;
-    Maybe out = realBounds(node.children[0]);
+    const size_t children = node.children.size();
+    const bool many = node.kind == K::Add || node.kind == K::Mul;
+    const bool two = node.kind == K::Rational || node.kind == K::Pow || node.kind == K::Root;
+    if (many ? !children : children != (two ? 2 : 1)) return std::nullopt;
+    Maybe out = boundsAt(node.children[0], depth + 1);
     if (!out) return out;
     if (node.kind == K::Neg) return -out;
     if (node.kind == K::Inv) return inverse(out);
     if (node.kind == K::Sqrt) return power(out, point(0.5));
-    if (node.kind == K::Function)
-        return node.children.size() == 1 ? function(node.text, *out) : std::nullopt;
-    for (size_t i = 1; out && i < node.children.size(); ++i) {
-        const Maybe next = realBounds(node.children[i]);
+    if (node.kind == K::Function) return function(node.text, *out);
+    if (!many && !two) return std::nullopt;
+    for (size_t i = 1; out && i < children; ++i) {
+        const Maybe next = boundsAt(node.children[i], depth + 1);
         switch (node.kind) {
             case K::Add: out = out + next; break;
             case K::Mul: out = out * next; break;
@@ -194,5 +210,9 @@ std::optional<NumberBounds> realBounds(const EngineResultNode& node) {
     }
     return out;
 }
+
+}  // namespace
+
+std::optional<NumberBounds> realBounds(const EngineResultNode& node) { return boundsAt(node, 0); }
 
 }  // namespace numos::api
