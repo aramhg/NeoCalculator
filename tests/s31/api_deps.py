@@ -9,6 +9,8 @@
 3. Only the files in api_exceptions.txt include an engine from the application
    side. A new one is an error, and so is a line that is no longer needed, so
    the list only gets shorter.
+4. The engine behind the API takes degrees or radians from its caller. Only the
+   default arguments in its headers name the global setting, for the old apps.
 """
 import re
 import sys
@@ -22,6 +24,8 @@ ENGINES = re.compile(r"math/(giac/|engines/|cas/(?!PSRAMAllocator)|(CalculationE
                      r"EquationSolver|MathAnalysis|GiacBridge)\.h$)"
                      r"|apps/(Matrix|Stats|Regression|Prob)Engine\.h$")
 APPLICATIONS = ("apps", "ui", "input", "main.cpp", "SystemApp.cpp", "SystemApp.h")
+GLOBAL_ANGLE = re.compile(r"\bg_angleMode\b|\bangleModeIsDeg\b|\blegacyAngleMode\b|AngleModeRuntime\.h")
+ANGLE_FROM_CALLER = ("math/giac/GiacEngine.cpp", "math/CalculationEngine.cpp", "math/Quantity.cpp")
 SOURCES = {".h", ".hpp", ".cpp", ".inc"}
 
 
@@ -84,6 +88,10 @@ def main():
     errors += [f"{a} includes {b}: use math/api/MathApi.h" for a, b in sorted(uses - allowed)]
     errors += [f"{a} no longer includes {b}: remove it from api_exceptions.txt"
                for a, b in sorted(allowed - uses)]
+    errors += [f"{file} reads the global angle mode: take it as an argument"
+               for file in [*ANGLE_FROM_CALLER, *(f.relative_to(src).as_posix()
+                                                  for f in sorted((src / "math/giac").glob("*.inc")))]
+               if GLOBAL_ANGLE.search((src / file).read_text(encoding="utf-8"))]
     print(*errors, sep="\n", end="\n" if errors else "")
     print(f"math API dependencies: {len(errors)} errors, {len(uses)} old engine includes left")
     return bool(errors)

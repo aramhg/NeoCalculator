@@ -1962,9 +1962,9 @@ tutor::Verdict GiacEngine::verifyDerivation(const tutor::Derivation &trace,
     }
 }
 bool GiacEngine::tutorSnapshotCurrent(const tutor::Snapshot &input, uint32_t epoch,
-                                      bool complexDomain) {
+                                      bool complexDomain, vpam::AngleMode angle) {
     if (!tutorkernel::inputValid(input) || input.inputEpoch != epoch || input.engineGeneration != _generation ||
-        input.complex != complexDomain || input.degrees != numos::angleModeIsDeg() || !begin())
+        input.complex != complexDomain || input.degrees != (angle == vpam::AngleMode::DEG) || !begin())
         return false;
     CallGuard guard(_inCall);
     if (!guard.entered())

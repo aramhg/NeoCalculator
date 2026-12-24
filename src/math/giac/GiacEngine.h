@@ -30,7 +30,7 @@
  *    assignments (a:=5) are forgotten, and every CompiledExpression from
  *    before the reset becomes invalid (evaluateNumeric returns false — no
  *    silent stale-context evaluation).
- *  - Angle mode: synchronized from AngleModeRuntime (vpam::g_angleMode) at
+ *  - Angle mode: an argument of each call, set in the context at
  *    every evaluate/simplify/compileNumeric/evaluateNumeric entry. The legacy
  *    UART path pins radians instead (its historical behavior).
  *  - Semantics are Giac's, reported honestly: 1/0 -> "infinity"/oo is Ok
@@ -47,6 +47,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "../AngleMode.h"
 #include "../api/MathTypes.h"
 #include "../tutor/Derivation.h"
 
@@ -237,6 +238,11 @@ private:
     Impl* _impl;  // null for the empty handle
 };
 
+///
+/// Every call that depends on degrees or radians takes the angle mode as its last
+/// argument. The engine never reads the global setting: without the argument the
+/// caller reads it, here in the default value. That is for the old apps only; code
+/// behind MathApi.h gives RequestContext::angle.
 class GiacEngine {
 public:
     /// The single engine (and single giac::context) in the system.
@@ -249,7 +255,7 @@ public:
     tutor::Verdict verifyDerivation(const tutor::Derivation& trace,
                                    const tutor::Snapshot& expectedInput);
     bool tutorSnapshotCurrent(const tutor::Snapshot& input, uint32_t epoch,
-                              bool complexDomain);
+                              bool complexDomain, vpam::AngleMode angle = vpam::g_angleMode);
     StructuredEngineResult tutorFormula(const tutor::Equation& equation, bool scopedAuxiliary = false);
 
     /// Idempotent. Returns false only if the context could not be created.
@@ -271,10 +277,10 @@ public:
 #endif
 
     /// Plain Giac eval of one expression. No implicit simplification.
-    MathEngineResult evaluate(const char* expression);
+    MathEngineResult evaluate(const char* expression, vpam::AngleMode angle = vpam::g_angleMode);
 
     /// Explicit simplify mode (giac _simplify on the parsed input).
-    MathEngineResult simplify(const char* expression);
+    MathEngineResult simplify(const char* expression, vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * GIAC-B01: plain evaluate() plus the structural result view. Same
@@ -282,18 +288,16 @@ public:
      * result shape (see EngineNodeKind). hasTree is false when the shape
      * walk hit an internal limit — the textual result still stands.
      */
-    enum class EvaluationAngle : uint8_t { Current, Radians };
-    // Radians is scoped to this call, for mathematical display transforms
-    // (complex phase). It never changes the user's input angle setting.
     StructuredEngineResult evaluateStructured(const char* expression, bool calculationPolicy = false,
-        EvaluationAngle angle = EvaluationAngle::Current);
+        vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * Apply one typed algebraic transform to an already-authored expression.
      * The operation is selected by enum, never manufactured as command text.
      */
     StructuredEngineResult transformStructured(
-        AlgebraTransform operation, const char* expression);
+        AlgebraTransform operation, const char* expression,
+        vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * Return exact Taylor coefficients [c0, ..., c_order] about `center`.
@@ -301,7 +305,8 @@ public:
      * intentionally omitted because NeoLanguage's established result is the
      * truncated coefficient list.
      */
-    StructuredEngineResult taylorStructured(const TaylorRequest& request);
+    StructuredEngineResult taylorStructured(const TaylorRequest& request,
+        vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * GIAC-E01: execute one typed CalculusApp operation. Input length/tree and
@@ -310,7 +315,8 @@ public:
      * fallback without invoking another answer engine.
      */
     StructuredCalculusResult evaluateCalculusStructured(
-        const CalculusRequest& request);
+        const CalculusRequest& request,
+        vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * Independently verify a native tutor's final expression against Giac.
@@ -320,7 +326,8 @@ public:
      */
     CalculusTutorVerification verifyCalculusTutor(
         const CalculusRequest& request,
-        const std::string& nativeResultExpression);
+        const std::string& nativeResultExpression,
+        vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * GIAC-D01: solve one equation in one Giac call and adapt the returned
@@ -332,7 +339,8 @@ public:
     StructuredSolveResult solveStructured(
         const SolveEquation& equation,
         const std::string& variable,
-        SolveDomainPolicy policy = SolveDomainPolicy::RealOnly);
+        SolveDomainPolicy policy = SolveDomainPolicy::RealOnly,
+        vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * GIAC-D01: solve a simultaneous system as one Giac operation. Solution
@@ -341,7 +349,8 @@ public:
     StructuredSolveResult solveSystemStructured(
         const std::vector<SolveEquation>& equations,
         const std::vector<std::string>& solveVariables,
-        SolveDomainPolicy policy = SolveDomainPolicy::RealOnly);
+        SolveDomainPolicy policy = SolveDomainPolicy::RealOnly,
+        vpam::AngleMode angle = vpam::g_angleMode);
 
 #ifdef NUMOS_GIAC_HOST_HARNESS
     // Host-only structural seam: validates Giac equality/nested-list shapes
@@ -358,7 +367,8 @@ public:
      * the Calculation adapter to mirror NumOS variables (A-F, Ans, PreAns)
      * before each evaluation; assignments live until reset().
      */
-    MathEngineResult assign(const char* name, const char* valueExpression);
+    MathEngineResult assign(const char* name, const char* valueExpression,
+                            vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * Parse + evaluate once for repeated numeric sampling in `variable`
@@ -376,7 +386,8 @@ public:
      */
     CompiledExpression compileNumeric(const char* expression,
                                       const char* variable = "x",
-                                      bool strictVariables = false);
+                                      bool strictVariables = false,
+                                      vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * GIAC-C01: parse once for repeated 2-variable sampling (implicit
@@ -385,7 +396,8 @@ public:
      */
     CompiledExpression compileNumeric2D(const char* expression,
                                         const char* variableA,
-                                        const char* variableB);
+                                        const char* variableB,
+                                        vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * Numeric value at x without any string parsing. Returns true and sets
@@ -393,21 +405,22 @@ public:
      * (discontinuities are preserved as non-finite values). Returns false
      * (out = NaN) for invalid/stale handles and non-real/symbolic residues.
      */
-    bool evaluateNumeric(const CompiledExpression& expr, double x,
-                         double& out);
+    bool evaluateNumeric(const CompiledExpression& expr, double x, double& out,
+                         vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
      * GIAC-C01: numeric value at (a, b) for a 2-variable handle. Both
      * variables are substituted simultaneously (never assigned into the
      * shared context). Same result contract as evaluateNumeric().
      */
-    bool evaluateNumeric2D(const CompiledExpression& expr, double a, double b,
-                           double& out);
+    bool evaluateNumeric2D(const CompiledExpression& expr, double a, double b, double& out,
+                           vpam::AngleMode angle = vpam::g_angleMode);
 
     /// Monotonic context generation, exposed as an engine-neutral diagnostic.
     /// It changes only when reset() invalidates every retained handle.
     uint32_t generation() const { return _generation; }
-    bool periodicAnswerCurrent(const StructuredSolveResult& answer);
+    bool periodicAnswerCurrent(const StructuredSolveResult& answer,
+                               vpam::AngleMode angle = vpam::g_angleMode);
     SetComparison comparePeriodicSets(const std::vector<AffinePeriodicFamily>& left,
                                       const std::vector<AffinePeriodicFamily>& right);
 

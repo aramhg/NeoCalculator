@@ -1925,7 +1925,7 @@ vpam::NodePtr CalculationApp::formattedResult() {
                 if (_phaseUnit == F::Gradians) radians = "(" + radians + ")*200/pi";
             }
             auto argument = engine.evaluateStructured(radians.c_str(), true,
-                numos::GiacEngine::EvaluationAngle::Radians);
+                vpam::AngleMode::RAD);
             if (!magnitude.base.ok() || !magnitude.hasTree || !argument.base.ok() || !argument.hasTree) return nullptr;
             auto r = numos::CalculationEngine::resultTreeToAST(magnitude.tree);
             auto theta = numos::CalculationEngine::resultTreeToAST(argument.tree);

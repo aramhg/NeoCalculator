@@ -119,7 +119,8 @@ public:
 
     /// Full ENTER pipeline: serialize -> mirror variables -> Giac evaluate
     /// -> presentation tiers. Never re-evaluates through the legacy engine.
-    CalculationEvaluation evaluate(const vpam::MathNode* root);
+    CalculationEvaluation evaluate(const vpam::MathNode* root,
+                                   vpam::AngleMode angle = vpam::g_angleMode);
 
     /// The entry is one Pol(x, y) or Rec(r, theta) and nothing else.
     static bool isCoordinateConversion(const vpam::MathNode* root);
@@ -145,7 +146,10 @@ public:
 
     /// Gives Giac the current values of A-F, M, Ans and PreAns. Call before an
     /// app evaluates or solves text that may name them.
-    void syncVariables() { std::string ignored; syncVariablesToGiac(ignored); }
+    void syncVariables(vpam::AngleMode angle = vpam::g_angleMode) {
+        std::string ignored;
+        syncVariablesToGiac(ignored, angle);
+    }
     /// Exact texts of the stored variables (complex numbers, integers above
     /// int64, irrationals) live in /exact.dat beside /vars.dat. Load it after
     /// VariableManager::loadFromFlash().
@@ -186,7 +190,7 @@ private:
 
     static int sessionIndex(char varName);           // A-F,'#','$',M -> 0..8
     static const char* giacNameFor(char varName);    // 'A'..'F', numos_Ans...
-    void syncVariablesToGiac(std::string& diagnostic);
+    void syncVariablesToGiac(std::string& diagnostic, vpam::AngleMode angle);
     ResultPresentation inputPresentation(const vpam::MathNode* root) const;
     static bool resolveQuantity(const void*,char,quantity::Value&);
 

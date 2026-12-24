@@ -4,6 +4,7 @@
 // absence of doubles in an exact form, the members of a set, and whether a set is
 // called whole only when it is.
 #include "math/AngleModeRuntime.h"
+#include "math/CalculationEngine.h"
 #include "math/MathAST.h"
 #include "math/api/MathApi.h"
 #include "math/giac/GiacEngine.h"
@@ -25,6 +26,14 @@ void check(bool ok, const std::string& what) {
     if (ok) return;
     ++g_failed;
     std::printf("FAIL %s\n", what.c_str());
+}
+
+// The angle mode of the requests. The global setting is always the other one, so an
+// engine that looks at it instead of the request gives a wrong answer.
+vpam::AngleMode g_angle;
+void ask(vpam::AngleMode angle) {
+    g_angle = angle;
+    setAngleMode(angle == vpam::AngleMode::DEG ? vpam::AngleMode::RAD : vpam::AngleMode::DEG);
 }
 
 GiacEngine& engine() { return GiacEngine::instance(); }
@@ -56,7 +65,7 @@ EngineResultNode whole(const EngineResultNode& tree) {
 EvaluationRequest ask(Operation operation) {
     EvaluationRequest request;
     request.operation = std::move(operation);
-    request.context.angle = angleModeIsDeg() ? vpam::AngleMode::DEG : vpam::AngleMode::RAD;
+    request.context.angle = g_angle;
     return request;
 }
 MathExpression one() {
@@ -73,7 +82,7 @@ MathResult success(decltype(MathResult::payload) payload) {
 }
 
 StructuredEngineResult evaluated(const std::string& text) {
-    return engine().evaluateStructured(text.c_str(), true);
+    return engine().evaluateStructured(text.c_str(), true, g_angle);
 }
 // The tree as text. Giac may turn the terms of a sum round when it reads a text
 // again, so their order is left out.
@@ -86,7 +95,7 @@ std::string spelled(const EngineResultNode& node) {
     return out + ")";
 }
 EngineResultNode evaluatedRadians(const std::string& text) {
-    return engine().evaluateStructured(text.c_str(), true, GiacEngine::EvaluationAngle::Radians).tree;
+    return engine().evaluateStructured(text.c_str(), true, vpam::AngleMode::RAD).tree;
 }
 bool evaluationFits(const StructuredEngineResult& r) {
     Answer answer;
@@ -145,7 +154,7 @@ struct Set {
 Set solved(const std::string& left, const std::string& right,
            SolveDomainPolicy domain = SolveDomainPolicy::RealOnly) {
     Set out;
-    out.raw = engine().solveStructured({left, right}, "x", domain);
+    out.raw = engine().solveStructured({left, right}, "x", domain, g_angle);
     const auto& raw = out.raw;
     RootSet set;
     set.kind = raw.setKind;
@@ -197,7 +206,7 @@ void sets() {
         {"ln(x)", "x-2", partial, 2}, {"2^x+3^x", "0", partial, 0}, {"x^x", "0.1", partial, 0},
         {"cos(x)", "x", partial, 1}, {"tan(x)", "tan(2*x)", partial, 1}};
     for (const bool degrees : {false, true}) {
-        setAngleMode(degrees ? vpam::AngleMode::DEG : vpam::AngleMode::RAD);
+        ask(degrees ? vpam::AngleMode::DEG : vpam::AngleMode::RAD);
         for (const auto& c : cases) {
             const auto set = solved(c.left, c.right);
             const std::string name = std::string(c.left) + " = " + c.right + (degrees ? " deg" : " rad");
@@ -224,7 +233,7 @@ void sets() {
                     };
                     const auto difference = engine().evaluateStructured(
                         ("evalf(" + put(c.left) + "-(" + put(c.right) + "))").c_str(), false,
-                        GiacEngine::EvaluationAngle::Radians);
+                        vpam::AngleMode::RAD);
                     check(difference.base.ok() && std::fabs(std::strtod(difference.base.exactText.c_str(),
                                                                         nullptr)) < 1e-6,
                           name + ": k = " + k + " leaves " + difference.base.exactText);
@@ -243,7 +252,7 @@ void sets() {
     const auto family = solved("sin(x)", "1/2").raw.families;
     check(family.size() == 2 && family[0].offset == "30" && family[0].period == "360",
           "a family in degrees is 30 + 360k");
-    setAngleMode(vpam::AngleMode::RAD);
+    ask(vpam::AngleMode::RAD);
     const auto complex = solved("x^5-x-1", "0", SolveDomainPolicy::RealAndComplex);
     check(complex.fits && complex.raw.groups.size() == 5, "complex roots found as numbers");
 }
@@ -270,17 +279,69 @@ void polynomials() {
             real += 2;
         }
         const auto expanded = engine().transformStructured(AlgebraTransform::Expand,
-                                                           (text + "+0").c_str()).base.exactText;
+                                                           (text + "+0").c_str(), g_angle).base.exactText;
         const auto set = solved(expanded, "0");
         check(set.fits && set.result.completeness == Completeness::Complete &&
                   set.raw.groups.size() == real,
               expanded + ": " + std::to_string(set.raw.groups.size()) + " of " + std::to_string(real));
     }
 }
+
+// Two modes in turn, through every call that takes one.
+void angles() {
+    using vpam::AngleMode;
+    auto& e = engine();
+    vpam::NodePtr sine = vpam::makeRow(), turn = vpam::makeRow(), polar = vpam::makeRow();
+    const auto put = [](vpam::NodePtr& row, vpam::NodePtr node) {
+        static_cast<vpam::NodeRow*>(row.get())->appendChild(std::move(node));
+    };
+    put(sine, vpam::makeFunction(vpam::FuncKind::Sin, vpam::makeNumber("30")));
+    put(turn, vpam::makeFunction(vpam::FuncKind::ArcTan, vpam::makeNumber("1")));
+    auto call = vpam::makeCall("Pol");
+    for (int i = 0; i < 2; ++i)
+        static_cast<vpam::NodeCall*>(call.get())->appendArgument(vpam::makeNumber("1"));
+    put(polar, std::move(call));
+    auto& calculation = CalculationEngine::instance();
+    for (int i = 0; i < 4; ++i) {
+        const bool degrees = i & 1;
+        ask(degrees ? AngleMode::DEG : AngleMode::RAD);
+        const auto global = angleMode();
+        const std::string unit = degrees ? " in degrees" : " in radians";
+        const auto is = [&](const std::string& got, const char* deg, const char* rad, const char* what) {
+            check(got == (degrees ? deg : rad), what + unit + ": " + got);
+        };
+        is(e.evaluate("asin(1)", g_angle).exactText, "90", "pi/2", "evaluate");
+        is(e.simplify("asin(1)", g_angle).exactText, "90", "pi/2", "simplify");
+        is(evaluated("sin(30)").base.exactText, "1/2", "sin(30)", "evaluateStructured");
+        is(e.transformStructured(AlgebraTransform::Simplify, "cos(180)", g_angle).base.exactText,
+           "-1", "cos(180)", "transform");
+        is(calculation.evaluate(sine.get(), g_angle).exactText, "1/2", "sin(30)", "Calculation");
+        is(calculation.evaluate(turn.get(), g_angle).exactText, "45", "pi/4", "Calculation atan");
+        const auto both = calculation.evaluate(polar.get(), g_angle);
+        is(both.second ? both.second->exactText : "none", "45", "pi/4", "Pol");
+        const auto quantity = quantity::evaluate(sine.get(), nullptr, nullptr, g_angle);
+        is(quantity.value.coefficient, "1/2", "sin(30)", "Quantity");
+        double y = 0;
+        const auto curve = e.compileNumeric("sin(x)", "x", true, g_angle);
+        const bool one = e.evaluateNumeric(curve, 90, y, g_angle);
+        check(one && std::fabs(y - (degrees ? 1 : std::sin(90.0))) < 1e-9, "a curve" + unit);
+        const auto plane = e.compileNumeric2D("sin(x)+y", "x", "y", g_angle);
+        const bool two = e.evaluateNumeric2D(plane, 90, 1, y, g_angle);
+        check(two && std::fabs(y - 1 - (degrees ? 1 : std::sin(90.0))) < 1e-9, "a relation" + unit);
+        const auto family = e.solveStructured({"sin(x)", "1/2"}, "x", SolveDomainPolicy::RealOnly, g_angle);
+        is(family.families.empty() ? "none" : family.families[0].period, "360", "2*pi", "solve");
+        check(e.periodicAnswerCurrent(family, g_angle) && !e.periodicAnswerCurrent(family, global),
+              "an answer belongs to the mode it was made in");
+        e.assign("Q", "asin(1)", g_angle);
+        is(e.evaluate("Q", g_angle).exactText, "90", "pi/2", "assign");
+        check(angleMode() == global, "the global setting is untouched");
+    }
+}
 } // namespace
 
 int main() {
-    setAngleMode(vpam::AngleMode::RAD);
+    angles();
+    ask(vpam::AngleMode::RAD);
     evaluations();
     sets();
     polynomials();

@@ -60,7 +60,6 @@
 #if NUMOS_PRODUCTION_DEMO_PROFILE
 #include "demo/DemoLiveness.h"
 #endif
-#include "math/AngleModeRuntime.h"
 
 namespace giac {
 extern const unary_function_ptr * const at_logb;
@@ -834,11 +833,10 @@ void GiacEngine::shutdown() {
 }
 #endif
 
-// Reads vpam::g_angleMode (AngleModeRuntime single source of truth) into the
-// shared context. Giac contexts default to radians, matching the vpam boot
-// default; this keeps them aligned when the user flips DEG.
-static void syncAngleMode(giac::context* ctx) {
-    giac::angle_radian(!numos::angleModeIsDeg(), ctx);
+// Every public call sets the angle mode it was given, so nothing is left over from
+// the call before it.
+static void setContextAngle(giac::context* ctx, vpam::AngleMode angle) {
+    giac::angle_radian(angle == vpam::AngleMode::RAD, ctx);
 }
 
 // Calculation validates log bases before evaluation rewrites logb into a
@@ -1483,7 +1481,7 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
     }
 }
 
-MathEngineResult GiacEngine::evaluate(const char* expression) {
+MathEngineResult GiacEngine::evaluate(const char* expression, vpam::AngleMode angle) {
     CallGuard guard(_inCall);
     if (!guard.entered()) return rejectedReentrant();
     if (!begin()) {
@@ -1492,11 +1490,11 @@ MathEngineResult GiacEngine::evaluate(const char* expression) {
         r.diagnostic = "Giac context initialization failed";
         return r;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     return runTextual(_state->ctx, expression, /*simplifyMode=*/false);
 }
 
-MathEngineResult GiacEngine::simplify(const char* expression) {
+MathEngineResult GiacEngine::simplify(const char* expression, vpam::AngleMode angle) {
     CallGuard guard(_inCall);
     if (!guard.entered()) return rejectedReentrant();
     if (!begin()) {
@@ -1505,12 +1503,12 @@ MathEngineResult GiacEngine::simplify(const char* expression) {
         r.diagnostic = "Giac context initialization failed";
         return r;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     return runTextual(_state->ctx, expression, /*simplifyMode=*/true);
 }
 
 StructuredEngineResult GiacEngine::evaluateStructured(const char* expression, bool calculationPolicy,
-                                                       EvaluationAngle angle) {
+                                                       vpam::AngleMode angle) {
 #ifdef NATIVE_SIM
     ++g_runtimeDiagnostics.structuredEvaluations;
 #endif
@@ -1525,8 +1523,7 @@ StructuredEngineResult GiacEngine::evaluateStructured(const char* expression, bo
         sr.base.diagnostic = "Giac context initialization failed";
         return sr;
     }
-    syncAngleMode(_state->ctx);
-    ScopedRadianMode radianMode(_state->ctx, angle == EvaluationAngle::Radians);
+    setContextAngle(_state->ctx, angle);
     sr.base = runTextual(_state->ctx, expression, calculationPolicy,
                          &sr.tree, &sr.hasTree,
                          &sr.approximateTree, &sr.hasApproximateTree, calculationPolicy);
@@ -1535,7 +1532,7 @@ StructuredEngineResult GiacEngine::evaluateStructured(const char* expression, bo
 }
 
 StructuredEngineResult GiacEngine::transformStructured(
-    AlgebraTransform operation, const char* expression) {
+    AlgebraTransform operation, const char* expression, vpam::AngleMode angle) {
     StructuredEngineResult sr;
     CallGuard guard(_inCall);
     if (!guard.entered()) {
@@ -1552,7 +1549,7 @@ StructuredEngineResult GiacEngine::transformStructured(
         sr.base.diagnostic = "empty expression";
         return sr;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     try {
         DiagnosticCapture capture(_state->ctx);
         giac::gen authored(std::string(expression), _state->ctx);
@@ -1607,7 +1604,7 @@ StructuredEngineResult GiacEngine::transformStructured(
 }
 
 StructuredEngineResult GiacEngine::taylorStructured(
-    const TaylorRequest& request) {
+    const TaylorRequest& request, vpam::AngleMode angle) {
     StructuredEngineResult sr;
     CallGuard guard(_inCall);
     if (!guard.entered()) {
@@ -1632,7 +1629,7 @@ StructuredEngineResult GiacEngine::taylorStructured(
         sr.base.diagnostic = "Taylor request exceeds limits";
         return sr;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     try {
         DiagnosticCapture capture(_state->ctx);
         giac::gen authored(request.expression, _state->ctx);
@@ -1684,7 +1681,7 @@ StructuredEngineResult GiacEngine::taylorStructured(
 }
 
 StructuredCalculusResult GiacEngine::evaluateCalculusStructured(
-    const CalculusRequest& request) {
+    const CalculusRequest& request, vpam::AngleMode angle) {
     StructuredCalculusResult result;
     CallGuard guard(_inCall);
     if (!guard.entered()) {
@@ -1697,7 +1694,7 @@ StructuredCalculusResult GiacEngine::evaluateCalculusStructured(
         result.diagnostic = "Giac context initialization failed";
         return result;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
 
     giac::gen exact;
     result.status = computeCalculusGen(
@@ -1732,7 +1729,7 @@ StructuredCalculusResult GiacEngine::evaluateCalculusStructured(
 
 CalculusTutorVerification GiacEngine::verifyCalculusTutor(
     const CalculusRequest& request,
-    const std::string& nativeResultExpression) {
+    const std::string& nativeResultExpression, vpam::AngleMode angle) {
     CalculusTutorVerification verification;
     CallGuard guard(_inCall);
     if (!guard.entered()) {
@@ -1744,7 +1741,7 @@ CalculusTutorVerification GiacEngine::verifyCalculusTutor(
         verification.diagnostic = "Giac context initialization failed";
         return verification;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     if (nativeResultExpression.empty() ||
         nativeResultExpression.size() > kCalculusMaxSerializedLength) {
         verification.diagnostic = "native tutor result exceeds verification limits";
@@ -2199,7 +2196,7 @@ StructuredSolveResult runStructuredSolve(
 
     try {
         DiagnosticCapture capture(ctx);
-        const bool authoredInDegrees = numos::angleModeIsDeg();
+        const bool authoredInDegrees = !giac::angle_radian(ctx);
         std::vector<giac::gen> variables;
         variables.reserve(variableNames.size());
         for (const auto& name : variableNames) {
@@ -2510,7 +2507,7 @@ StructuredSolveResult runStructuredSolve(
 
 StructuredSolveResult GiacEngine::solveStructured(
     const SolveEquation& equation, const std::string& variable,
-    SolveDomainPolicy policy) {
+    SolveDomainPolicy policy, vpam::AngleMode angle) {
 #ifdef NATIVE_SIM
     ++g_runtimeDiagnostics.structuredSolves;
 #endif
@@ -2523,14 +2520,14 @@ StructuredSolveResult GiacEngine::solveStructured(
         return result;
     }
     try {
-        syncAngleMode(_state->ctx);
+        setContextAngle(_state->ctx, angle);
         return runStructuredSolve(_state->ctx, {equation}, {variable}, policy,_generation);
     } catch(const std::bad_alloc&) {return solveFailure(MathEngineStatus::OutOfMemory);}
 }
 
-bool GiacEngine::periodicAnswerCurrent(const StructuredSolveResult& answer) {
+bool GiacEngine::periodicAnswerCurrent(const StructuredSolveResult& answer, vpam::AngleMode angle) {
     if(answer.origin!=SolveOrigin::GiacAllTrig)return true;
-    if(answer.engineGeneration!=_generation||answer.degrees!=numos::angleModeIsDeg())return false;
+    if(answer.engineGeneration!=_generation||answer.degrees!=(angle==vpam::AngleMode::DEG))return false;
     CallGuard guard(_inCall);if(!guard.entered()||!begin())return false;
     try {
         for(const auto& f:answer.families)if(_state->ctx->tabptr&&_state->ctx->tabptr->find(f.variable.c_str())!=_state->ctx->tabptr->end())return false;
@@ -2557,7 +2554,7 @@ uint64_t GiacEngine::debugPeriodicContextState() const {
 StructuredSolveResult GiacEngine::solveSystemStructured(
     const std::vector<SolveEquation>& equations,
     const std::vector<std::string>& solveVariables,
-    SolveDomainPolicy policy) {
+    SolveDomainPolicy policy, vpam::AngleMode angle) {
 #ifdef NATIVE_SIM
     ++g_runtimeDiagnostics.structuredSolves;
 #endif
@@ -2569,7 +2566,7 @@ StructuredSolveResult GiacEngine::solveSystemStructured(
         result.diagnostic = "Giac context initialization failed";
         return result;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     return runStructuredSolve(_state->ctx, equations, solveVariables, policy,_generation);
 }
 
@@ -2629,7 +2626,7 @@ void GiacEngine::debugRecordStructuredResultLayout(uint16_t width,
 #endif
 
 MathEngineResult GiacEngine::assign(const char* name,
-                                    const char* valueExpression) {
+                                    const char* valueExpression, vpam::AngleMode angle) {
     MathEngineResult bad;
     bad.status = MathEngineStatus::ParseError;
     if (!name || !*name || !valueExpression || !*valueExpression) {
@@ -2655,13 +2652,13 @@ MathEngineResult GiacEngine::assign(const char* name,
         r.diagnostic = "Giac context initialization failed";
         return r;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     return runTextual(_state->ctx, stmt.c_str(), /*simplifyMode=*/false);
 }
 
 CompiledExpression GiacEngine::compileNumeric(const char* expression,
                                               const char* variable,
-                                              bool strictVariables) {
+                                              bool strictVariables, vpam::AngleMode angle) {
     CompiledExpression handle;
     handle._impl = new CompiledExpression::Impl();
     handle._impl->generation = _generation;
@@ -2675,7 +2672,7 @@ CompiledExpression GiacEngine::compileNumeric(const char* expression,
         handle._impl->diag = "invalid input or Giac context unavailable";
         return handle;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     try {
         DiagnosticCapture capture(_state->ctx);
         handle._impl->var = giac::gen(giac::identificateur(variable));
@@ -2727,7 +2724,7 @@ CompiledExpression GiacEngine::compileNumeric(const char* expression,
 
 CompiledExpression GiacEngine::compileNumeric2D(const char* expression,
                                                 const char* variableA,
-                                                const char* variableB) {
+                                                const char* variableB, vpam::AngleMode angle) {
     CompiledExpression handle;
     handle._impl = new CompiledExpression::Impl();
     handle._impl->generation = _generation;
@@ -2743,7 +2740,7 @@ CompiledExpression GiacEngine::compileNumeric2D(const char* expression,
         handle._impl->diag = "invalid input or Giac context unavailable";
         return handle;
     }
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     try {
         DiagnosticCapture capture(_state->ctx);
         handle._impl->var  = giac::gen(giac::identificateur(variableA));
@@ -2805,7 +2802,7 @@ static bool classifyNumericResult(const giac::gen& num, double& out) {
 }
 
 bool GiacEngine::evaluateNumeric(const CompiledExpression& expr, double x,
-                                 double& out) {
+                                 double& out, vpam::AngleMode angle) {
 #ifdef NATIVE_SIM
     ++g_runtimeDiagnostics.numericSamples;
 #endif
@@ -2815,7 +2812,7 @@ bool GiacEngine::evaluateNumeric(const CompiledExpression& expr, double x,
     CallGuard guard(_inCall);
     if (!guard.entered()) return false;
     if (!begin()) return false;
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     try {
 #ifdef NUMOS_MATH_HEADLESS_WASM
         // Recreate the identifier at sample time. The isolated khicas Wasm
@@ -2837,7 +2834,7 @@ bool GiacEngine::evaluateNumeric(const CompiledExpression& expr, double x,
 }
 
 bool GiacEngine::evaluateNumeric2D(const CompiledExpression& expr, double a,
-                                   double b, double& out) {
+                                   double b, double& out, vpam::AngleMode angle) {
 #ifdef NATIVE_SIM
     ++g_runtimeDiagnostics.numericSamples;
 #endif
@@ -2847,7 +2844,7 @@ bool GiacEngine::evaluateNumeric2D(const CompiledExpression& expr, double a,
     CallGuard guard(_inCall);
     if (!guard.entered()) return false;
     if (!begin()) return false;
-    syncAngleMode(_state->ctx);
+    setContextAngle(_state->ctx, angle);
     try {
 #ifdef NUMOS_MATH_HEADLESS_WASM
         // Simultaneous substitution of both sampling variables — the shared

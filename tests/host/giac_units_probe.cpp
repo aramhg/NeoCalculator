@@ -16,7 +16,7 @@ int main() {
           result.hasTree?unsigned(result.tree.kind):255,result.base.diagnostic.c_str());
     }
     numos::setAngleMode(vpam::AngleMode::DEG);
-    auto scoped=engine.evaluateStructured("sin(pi/2)",true,numos::GiacEngine::EvaluationAngle::Radians);
+    auto scoped=engine.evaluateStructured("sin(pi/2)",true,vpam::AngleMode::RAD);
     auto restored=engine.evaluateStructured("sin(90)",true);
     std::printf("scoped=%s restored=%s global=%s\n",scoped.base.exactText.c_str(),restored.base.exactText.c_str(),numos::angleModeName());
     return scoped.base.exactText=="1" && restored.base.exactText=="1" && numos::angleModeIsDeg()?0:2;

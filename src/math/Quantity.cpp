@@ -1,7 +1,6 @@
 #include "Quantity.h"
 #include "CalculationEngine.h"
 #include "InputRowSyntax.h"
-#include "AngleModeRuntime.h"
 #include "scientific/PhysicalConstants.h"
 #include <algorithm>
 #include <cstring>
@@ -74,10 +73,10 @@ bool imaginaryTree(const EngineResultNode& n) {
     for(const auto& c:n.children)if(imaginaryTree(c))return true;
     return false;
 }
-Error scalar(const std::string& source,StructuredEngineResult& result,bool radians=true) {
+Error scalar(const std::string& source,StructuredEngineResult& result,AngleMode angle=AngleMode::RAD) {
     if(source.size()>kText)return Error::ExpressionLimit;
     result=GiacEngine::instance().evaluateStructured(source.c_str(),true,
-        radians?GiacEngine::EvaluationAngle::Radians:GiacEngine::EvaluationAngle::Current);
+        angle);
     if(result.base.status==MathEngineStatus::OutOfMemory)return Error::Allocation;
     if(!result.base.ok() || !result.hasTree)return Error::ScalarDomain;
     unsigned budget=400;
@@ -184,8 +183,8 @@ bool numericTree(const EngineResultNode& n,double& out,unsigned depth=0) {
     }
     return std::isfinite(out) && (out==0 || std::fpclassify(out)!=FP_SUBNORMAL);
 }
-Error numeric(const std::string& source,double& out,bool radians=true) {
-    StructuredEngineResult result;const auto e=scalar(source,result,radians);if(e!=Error::None)return e;
+Error numeric(const std::string& source,double& out,AngleMode angle=AngleMode::RAD) {
+    StructuredEngineResult result;const auto e=scalar(source,result,angle);if(e!=Error::None)return e;
     // Prefer the exact arithmetic/function tree where supported; evalf is a
     // fallback only for other closed functions, never nominal comparison.
     if(!numericTree(result.tree,out) &&
@@ -210,12 +209,12 @@ UnitId propagated(const Value& a,const Value& b,bool divide) {
     return UnitId{};
 }
 struct Walker {
-    const void* owner;Resolve resolve;
+    const void* owner;Resolve resolve;AngleMode angle;
     Error error=Error::None;unsigned nodes=0,calls=0;
     bool fail(Error e){if(error==Error::None)error=e;return false;}
-    bool number(const Value& value,double& out,bool radians=true) {
+    bool number(const Value& value,double& out,AngleMode angle=AngleMode::RAD) {
         if(++calls>kCalls)return fail(Error::ExpressionLimit);
-        const auto e=numeric(value.coefficient,out,radians);return e==Error::None || fail(e);
+        const auto e=numeric(value.coefficient,out,angle);return e==Error::None || fail(e);
     }
     bool propagate(scientific::UncertaintyError e){return e==scientific::UncertaintyError::None || fail(uncertaintyError(e));}
     bool unary(Value& value,scientific::Unary function,double argumentScale=1) {
@@ -226,9 +225,9 @@ struct Walker {
            !propagate(scientific::unary(input,x*argumentScale,function,next)))return false;
         value.uncertainty=std::move(next);value.provenance=Value::Provenance::DerivedUncertain;return true;
     }
-    bool checked(Value& value,bool radians=true) {
+    bool checked(Value& value,AngleMode angle=AngleMode::RAD) {
         if(++calls>kCalls)return fail(Error::ExpressionLimit);
-        StructuredEngineResult r;const auto e=scalar(value.coefficient,r,radians);
+        StructuredEngineResult r;const auto e=scalar(value.coefficient,r,angle);
         if(e!=Error::None)return fail(e);
         value.radianFunctions=radianFunctions(r.tree);
         value.coefficient=std::move(r.base.exactText);return true;
@@ -399,14 +398,14 @@ struct Walker {
                 if(resolve && resolve(owner,static_cast<const NodeVariable*>(n)->name(),out))return true;
                 std::string error;
                 if(!CalculationEngine::serializeForGiac(n,out.coefficient,error,true))return fail(Error::SymbolicPending);
-                if(angleModeIsDeg()) {
+                if(angle==AngleMode::DEG) {
                     // Legacy scalar memories belong to the normal input-mode
                     // evaluator. Import their exact typed result once, and
                     // normalize forward/inverse trig structurally. Canonical
                     // Quantity values never depend on a future DEG/RAD change.
                     if(++calls>kCalls)return fail(Error::ExpressionLimit);
                     StructuredEngineResult imported;
-                    const auto e=scalar(out.coefficient,imported,false);if(e!=Error::None)return fail(e);
+                    const auto e=scalar(out.coefficient,imported,angle);if(e!=Error::None)return fail(e);
                     if(radianFunctions(imported.tree)) {
                         normalizeDegreeTree(imported.tree);
                         unsigned budget=400;
@@ -467,14 +466,14 @@ struct Walker {
                 else if(same(function,"tan"))kind=scientific::Unary::Tan;
                 else if(same(function,"ln"))kind=scientific::Unary::Ln;
                 else if(same(function,"log10"))kind=scientific::Unary::Log10;
-                const double angleScale=trig && !radians && angleModeIsDeg()?3.141592653589793238462643383279502884/180:1;
+                const double angleScale=trig && !radians && angle==AngleMode::DEG?3.141592653589793238462643383279502884/180:1;
                 if(!unary(out,kind,angleScale))return false;
                 // WHY: input-mode conversion occurs exactly once at the typed
                 // function boundary. Stored expressions, later arithmetic,
                 // FORMAT, and numeric sensitivity companions are all radians.
-                if(trig && !radians && angleModeIsDeg())out.coefficient=group(out.coefficient)+"*pi/180";
+                if(trig && !radians && angle==AngleMode::DEG)out.coefficient=group(out.coefficient)+"*pi/180";
                 out.dimension={};out.meaning=UnitId{};out.coefficient=std::string(function)+"("+out.coefficient+")";
-                return checked(out,true);
+                return checked(out);
             }
             default:return fail(Error::FunctionUnsupported);
         }
@@ -543,8 +542,8 @@ Dimension dimension(units::Atom a) {
     }
     return result;
 }
-Analysis evaluate(const MathNode* root,const void* owner,Resolve resolve) {
-    Analysis a;Walker w{owner,resolve};
+Analysis evaluate(const MathNode* root,const void* owner,Resolve resolve,AngleMode angle) {
+    Analysis a;Walker w{owner,resolve,angle};
     if(w.node(root,a.value) && w.checked(a.value))a.error=Error::None;else a.error=w.error;
     a.calls=w.calls;return a;
 }

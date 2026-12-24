@@ -1,5 +1,4 @@
 #include "MathInputCalls.h"
-#include "AngleModeRuntime.h"
 #include "InputSymbols.h"
 #include "InputRowSyntax.h"
 /*
@@ -1274,7 +1273,7 @@ const char* CalculationEngine::giacNameFor(char varName) {
     return idx >= 0 ? names[idx] : nullptr;
 }
 
-void CalculationEngine::syncVariablesToGiac(std::string& diagnostic) {
+void CalculationEngine::syncVariablesToGiac(std::string& diagnostic, vpam::AngleMode angle) {
     static const char kMirrored[] = {'A', 'B', 'C', 'D', 'E', 'F',
                                      vpam::VAR_ANS, vpam::VAR_PREANS, 'M'};
     auto& vm = vpam::VariableManager::instance();
@@ -1287,7 +1286,7 @@ void CalculationEngine::syncVariablesToGiac(std::string& diagnostic) {
             (se.valid && se.revision == vm.revision(c) && exactValEquals(se.snapshot, val))
                 ? (se.quantity ? "undef" : se.text)
                 : exactValToGiacText(val);
-        const MathEngineResult r = eng.assign(giacNameFor(c), text.c_str());
+        const MathEngineResult r = eng.assign(giacNameFor(c), text.c_str(), angle);
         if (!r.ok()) {
             if (!diagnostic.empty()) diagnostic += "\n";
             diagnostic += "variable mirror failed for ";
@@ -1624,22 +1623,23 @@ vpam::NodePtr coordinateDisplay(const CalculationEvaluation* const (&values)[2],
     return display;
 }
 
-CalculationEvaluation evaluateCoordinates(CalculationEngine& engine, const vpam::NodeCall& call) {
+CalculationEvaluation evaluateCoordinates(CalculationEngine& engine, const vpam::NodeCall& call,
+                                          vpam::AngleMode angle) {
     const bool polar = call.name() == "Pol";
     CalculationEvaluation failed;
     failed.status = MathEngineStatus::Undefined;
     for (int i = 0; polar && i < 2; ++i) {
         // Pol(i, 1) would find a radius, but the plane has real coordinates.
-        const auto coordinate = engine.evaluate(call.child(i));
+        const auto coordinate = engine.evaluate(call.child(i), angle);
         if (coordinate.ok() && !isRealNumber(coordinate)) return failed;
     }
     const auto firstValue = coordinateValue(call, 0);
-    auto first = engine.evaluate(firstValue.get());
+    auto first = engine.evaluate(firstValue.get(), angle);
     if (!first.ok()) return first;
     const auto secondValue = coordinateValue(call, 1);
-    auto second = std::make_unique<CalculationEvaluation>(engine.evaluate(secondValue.get()));
+    auto second = std::make_unique<CalculationEvaluation>(engine.evaluate(secondValue.get(), angle));
     if (!second->ok()) return std::move(*second);
-    if (polar && angleModeIsDeg() && second->exactText.find('.') != std::string::npos) {
+    if (polar && angle == vpam::AngleMode::DEG && second->exactText.find('.') != std::string::npos) {
         // Giac rounds arg() in degrees to a double: give 45 back for 45.0.
         const double degrees = std::strtod(second->exactText.c_str(), nullptr);
         const long steps = std::lround(degrees / 15.0);
@@ -1648,7 +1648,7 @@ CalculationEvaluation evaluateCoordinates(CalculationEngine& engine, const vpam:
             auto* row = static_cast<vpam::NodeRow*>(whole.get());
             if (steps < 0) row->appendChild(vpam::makeOperator(vpam::OpKind::Sub));
             row->appendChild(vpam::makeNumber(std::to_string(std::labs(steps) * 15)));
-            *second = engine.evaluate(whole.get());
+            *second = engine.evaluate(whole.get(), angle);
         }
     }
     if (!isRealNumber(first) || !isRealNumber(*second)) return failed;
@@ -1671,12 +1671,12 @@ bool CalculationEngine::isCoordinateConversion(const vpam::MathNode* root) {
     return coordinateConversion(root) != nullptr;
 }
 
-CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root) {
+CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root, vpam::AngleMode angle) {
     if (const auto* call = coordinateConversion(root)) {
 #if defined(__cpp_exceptions)
         try {
 #endif
-            return evaluateCoordinates(*this, *call);
+            return evaluateCoordinates(*this, *call, angle);
 #if defined(__cpp_exceptions)
         } catch (const std::bad_alloc&) {
             CalculationEvaluation failed;
@@ -1698,8 +1698,8 @@ CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root) {
 #if defined(__cpp_exceptions)
         try {
 #endif
-            syncVariablesToGiac(ev.diagnostic);
-            auto analyzed=quantity::evaluate(root,this,resolveQuantity);
+            syncVariablesToGiac(ev.diagnostic, angle);
+            auto analyzed=quantity::evaluate(root,this,resolveQuantity,angle);
             auto error=analyzed.error;
             if(error==quantity::Error::None) {
                 const auto descriptor=quantity::coherent(analyzed.value);
@@ -1726,7 +1726,7 @@ CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root) {
                             // canonical radian semantics when reused in DEG.
                             if(!analyzed.value.dimension.scalar() || analyzed.value.provenance!=quantity::Value::Provenance::Exact || analyzed.value.radianFunctions)ev.quantity=std::make_shared<const quantity::Value>(std::move(analyzed.value));
                             else {
-                                auto scalar=GiacEngine::instance().evaluateStructured(ev.exactText.c_str(),true);
+                                auto scalar=GiacEngine::instance().evaluateStructured(ev.exactText.c_str(),true,angle);
                                 if(scalar.hasTree)ev.exactValValid=resultTreeToExactVal(scalar.tree,ev.exactVal);
                             }
                             ev.status=MathEngineStatus::Ok;ev.kind=CalcResultKind::Structured;
@@ -1758,10 +1758,10 @@ CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root) {
         return ev;
     }
 
-    syncVariablesToGiac(ev.diagnostic);
+    syncVariablesToGiac(ev.diagnostic, angle);
 
     StructuredEngineResult sr =
-        GiacEngine::instance().evaluateStructured(ev.serialized.c_str(), true);
+        GiacEngine::instance().evaluateStructured(ev.serialized.c_str(), true, angle);
     ev.status = sr.base.status;
     ev.exactText = sr.base.exactText;
     ev.approximateText = sr.base.approximateText;

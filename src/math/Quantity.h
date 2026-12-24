@@ -1,5 +1,6 @@
 #pragma once
 // Owned, bounded quantity values; no Giac, Toolbox, LVGL or context in the model.
+#include "AngleMode.h"
 #include "MathAST.h"
 #include "units/UnitRegistry.h"
 #include "ScientificUncertainty.h"
@@ -56,7 +57,8 @@ using Resolve=bool(*)(const void*,char,Value&);
 struct Analysis {Value value;Error error=Error::None;unsigned calls=0;};
 Error admissible(units::Atom);
 Dimension dimension(units::Atom);
-Analysis evaluate(const vpam::MathNode*,const void* owner,Resolve);
+// angle is the unit of an angle that is written without one: sin(30).
+Analysis evaluate(const vpam::MathNode*,const void* owner,Resolve,vpam::AngleMode angle=vpam::g_angleMode);
 bool contains(const vpam::MathNode*,const void* owner,Resolve);
 bool descriptor(uint16_t item,uint8_t prefix,Descriptor&);
 bool descriptorDimension(const Descriptor&,Dimension&);
