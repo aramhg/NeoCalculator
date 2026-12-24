@@ -27,6 +27,8 @@ namespace numos::limits {
 inline constexpr int kMaxTreeDepth = 40;
 inline constexpr int kMaxTreeNodes = 400;
 inline constexpr std::size_t kMaxSourceBytes = 2000;
+inline constexpr std::size_t kMaxNameLength = 31;   // of an unknown or a variable of x
+inline constexpr std::size_t kMaxSolveEquations = 8;   // and so of unknowns
 
 // MATH-RESULTS-01: presentation limits are deliberately lower than the general
 // expression limits. They bound both conversion-time ownership and the
@@ -38,7 +40,7 @@ inline constexpr int kMaxSetElements = 32;
 inline constexpr int kMaxMatrixRows = 6;
 inline constexpr int kMaxMatrixColumns = 6;
 inline constexpr int kMaxMatrixCells = 36;
-inline constexpr int kMaxPiecewiseBranches = 6;
+inline constexpr int kMaxPiecewiseBranches = 6;   // the value for all other cases too
 inline constexpr int kMaxRenderedWidth = 4096;
 inline constexpr int kMaxRenderedHeight = 1024;
 

@@ -1013,7 +1013,7 @@ static void requestTests() {
     snapshot.values = {a};
     check(!with(snapshot), "a rounded scalar is not exact");
     a.scalar = {};
-    a.scalar.num = 5;
+    a.scalar.inner = 2;
     snapshot.values = {a};
     check(with(snapshot), "an exact scalar");
     a.scalar.den = 0;
@@ -1026,6 +1026,417 @@ static void requestTests() {
     a.scalarIsExact = false;
     snapshot.values = {a};
     check(with(snapshot), "a value without a real number");
+}
+
+// ── The matrix of the contract audit ────────────────────────────────────
+// For each rule what must pass and what must not. The names are those of the audit.
+
+static bool requested(const VariableValue& value) {
+    auto request = ask(EvaluateOp{frozenThird()});
+    request.context.variables.values = {value};
+    return validate(request) == MathErrorCode::None;
+}
+static VariableValue stored(const char* text) {
+    VariableValue out;
+    out.name = 'A';
+    out.exactText = text;
+    return out;
+}
+static VariableValue exactly(const char* text, int64_t num, int64_t den = 1) {
+    auto out = stored(text);
+    out.scalar.num = num;
+    out.scalar.den = den;
+    out.scalarIsExact = true;
+    return out;
+}
+static VariableValue nearly(const char* text, double value) {
+    auto out = stored(text);
+    out.scalar.approximate = true;
+    out.scalar.approxVal = value;
+    return out;
+}
+static VariableValue noScalar(const char* text) {
+    auto out = stored(text);
+    out.scalar.ok = false;
+    return out;
+}
+
+static void scalarMatrix() {
+    check(requested(exactly("1/3", 1, 3)) && requested(exactly("-1/3", -1, 3)) &&
+              requested(exactly("2", 4, 2)) && requested(exactly("0", 0)) &&
+              requested(exactly("9223372036854775807", INT64_MAX)) &&
+              requested(exactly("-9223372036854775808", INT64_MIN)),
+          "API-03: an exact scalar equal to the text");
+    check(!requested(exactly("1/3", 1, 2)) && !requested(exactly("1/3", -1, 3)) &&
+              !requested(exactly("7", 6)) && !requested(exactly("9223372036854775808", INT64_MAX)) &&
+              !requested(exactly("sqrt(2)", 5)),
+          "API-03: an exact scalar that is another number");
+    auto root = exactly("sqrt(2)", 1);
+    root.scalar.inner = 2;
+    auto pi = exactly("2*pi", 2);
+    pi.scalar.piMul = 1;
+    auto third = exactly("1/3", 1, 3);
+    third.scalar.piMul = 1;
+    auto doubled = exactly("3", 1);
+    doubled.scalar.outer = 3;
+    auto imaginary = root;
+    imaginary.scalar.inner = -2;
+    check(requested(root) && requested(pi) && requested(doubled) && !requested(third) &&
+              !requested(imaginary),
+          "API-03: a fraction has no root and no pi, a scalar no root of a negative number");
+    const std::string huge = "1" + std::string(400, '0');
+    check(requested(nearly("1/3", 1.0 / 3)) && requested(nearly("sqrt(2)", std::sqrt(2.0))) &&
+              requested(nearly("100000000000000000000", 1e20)) && !requested(nearly("1/3", 0.333333)) &&
+              !requested(nearly("1/3", -1.0 / 3)) && !requested(nearly("0", 1e-12)) &&
+              !requested(nearly("sqrt(2)", INFINITY)) && !requested(nearly("sqrt(2)", NAN)),
+          "API-03: a rounded scalar is the nearest double");
+    check(requested(noScalar("2+3*i")) && requested(noScalar("[1,2]")) &&
+              requested(noScalar(huge.c_str())) && !requested(noScalar("1/3")) && !requested(noScalar("7")),
+          "API-03: a real number that a double can hold has a scalar");
+    auto both = nearly("1/3", 1.0 / 3);
+    both.scalarIsExact = true;
+    auto neither = exactly("1/3", 1, 3);
+    neither.scalarIsExact = false;
+    check(!requested(both) && !requested(neither), "API-03: the flags agree");
+}
+
+static void familyMatrix() {
+    using K = EngineNodeKind;
+    const auto e = frozenThird();
+    const auto whole = [](const char* text) { return integer(text).tree; };
+    RootSet set;
+    set.kind = SolutionSetKind::Periodic;
+    set.families.resize(2);
+    for (auto& family : set.families) {
+        family.variable = family.lhs = "x";
+        family.degrees = true;
+        family.binderScope = 5;
+        family.offset = family.period = "2";
+        family.offsetValue = family.periodValue = whole("2");
+    }
+    const auto ok = [&](const RootSet& set) {
+        return consistent(ask(SolveOp{{{e, e}}, {"x"}}), success(set));
+    };
+    auto other = set;
+    other.families[1].binderId = 2;
+    auto moved = set;
+    for (auto& family : moved.families) family.binderId = 9;
+    check(ok(set) && ok(moved) && !ok(other), "API-01: the families of one answer have one k");
+
+    const auto period = [&](EngineResultNode tree) {
+        auto copy = set;
+        copy.families[0].periodValue = std::move(tree);
+        return ok(copy);
+    };
+    const auto minus = [&](EngineResultNode tree) { return node(K::Neg, "", {std::move(tree)}); };
+    const auto pi = node(K::Pi);
+    const auto sum = [&](EngineResultNode a, EngineResultNode b) {
+        return node(K::Add, "", {std::move(a), std::move(b)});
+    };
+    const auto power = [&](EngineResultNode a, EngineResultNode b) {
+        return node(K::Pow, "", {std::move(a), std::move(b)});
+    };
+    check(period(sum(whole("2"), pi)) && period(sum(whole("0"), pi)) &&
+              !period(minus(sum(whole("2"), pi))) && !period(sum(whole("-2"), minus(pi))) &&
+              !period(sum(whole("0"), whole("0"))),
+          "API-04: the sign of a sum whose parts agree");
+    check(period(sum(whole("7"), minus(pi))) && period(minus(sum(whole("1"), minus(pi)))),
+          "API-04: a sum whose parts do not agree is left to the engine");
+    check(period(power(pi, whole("-2"))) && !period(minus(power(pi, whole("2")))) &&
+              period(power(whole("-2"), whole("2"))) && !period(power(whole("-2"), whole("-3"))) &&
+              period(node(K::Root, "", {whole("2"), whole("3")})) &&
+              !period(minus(node(K::Root, "", {whole("2"), whole("3")}))) &&
+              !period(node(K::Sqrt, "", {whole("0")})),
+          "API-04: the sign of a power and of a root");
+}
+
+static void nodeMatrix() {
+    using K = EngineNodeKind;
+    const auto ok = [](EngineResultNode tree, ResultReusePolicy reuse = ResultReusePolicy::NonReusable) {
+        Answer answer;
+        answer.exact = MathValue{std::move(tree), nullptr};
+        answer.exactText = "?";
+        answer.reuse = reuse;
+        return consistent(ask(EvaluateOp{frozenThird()}), success(Values{{std::move(answer)}}));
+    };
+    const auto one = integer("1").tree, zero = integer("0").tree;
+    const std::vector<EngineResultNode> two{one, one};
+    const auto complex = [&](EngineResultNode re, EngineResultNode im) {
+        return node(K::Complex, "", {std::move(re), std::move(im)});
+    };
+    const auto over = [&](EngineResultNode bottom) {
+        return node(K::Rational, "", {one, std::move(bottom)});
+    };
+    check(ok(over(complex(one, zero))) && ok(over(complex(zero, one))) && !ok(over(complex(zero, zero))) &&
+              !ok(over(zero)) && !ok(over(integer("-0").tree)) && !ok(over(integer("00").tree)),
+          "API-05: no spelling of zero is a denominator");
+
+    const auto many = [&](size_t count) { return std::vector<EngineResultNode>(count, one); };
+    const auto matrix = [&](uint8_t rows, uint8_t columns) {
+        auto out = node(K::Matrix, "", many(size_t(rows) * columns));
+        out.rows = rows;
+        out.columns = columns;
+        return out;
+    };
+    check(ok(matrix(6, 6)) && ok(matrix(1, 6)) && ok(matrix(6, 1)) && !ok(matrix(7, 1)) &&
+              !ok(matrix(1, 7)) && !ok(matrix(7, 7)) && !ok(matrix(1, 36)),
+          "API-06: a matrix has at most 6 rows and 6 columns");
+    check(ok(node(K::List, "", many(limits::kMaxListElements))) &&
+              !ok(node(K::List, "", many(limits::kMaxListElements + 1))) &&
+              ok(node(K::Set, "", many(limits::kMaxSetElements))) &&
+              !ok(node(K::Set, "", many(limits::kMaxSetElements + 1))),
+          "API-06: a list and a set have at most 32 elements");
+    const auto cases = [&](int pairs, bool other) {
+        auto out = node(K::Piecewise);
+        for (int i = 0; i < pairs; ++i) {
+            out.children.push_back(node(K::Relation, ">", two));
+            out.children.push_back(one);
+        }
+        if (other) out.children.push_back(one);
+        return out;
+    };
+    check(ok(cases(6, false)) && ok(cases(5, true)) && !ok(cases(6, true)) && !ok(cases(7, false)),
+          "API-06: a piecewise value has at most 6 cases, the last one included");
+
+    bool plain = true, stray = false;
+    const auto text = [&](EngineResultNode tree) {
+        plain = plain && ok(tree);
+        tree.text = "abc";
+        stray = stray || ok(tree);
+    };
+    for (const K kind : {K::Pi, K::EulerE, K::ImagUnit, K::PlusInfinity, K::MinusInfinity,
+                         K::UnsignedInfinity, K::Undefined, K::List, K::Set})
+        text(node(kind));
+    for (const K kind : {K::Neg, K::Inv, K::Sqrt, K::Unevaluated}) text(node(kind, "", {one}));
+    for (const K kind : {K::Pow, K::Equation, K::Assignment, K::Complex, K::Interval, K::Rational,
+                         K::Add, K::Mul})
+        text(node(kind, "", two));
+    text(node(K::Root, "", {one, integer("2").tree}));
+    text(matrix(1, 1));
+    text(cases(1, true));
+    check(plain && !stray, "API-07: a text only where the kind has one");
+
+    const auto symbol = [&](const char* name) { return ok(node(K::Symbol, name)); };
+    check(symbol("x") && symbol("x_1") && symbol("_a") && symbol("\xce\xb1") && !symbol("") &&
+              !symbol("2x") && !symbol("a b") && !symbol("x+1") && !symbol("x\n"),
+          "Q03: a symbol is one name");
+
+    using R = ResultReusePolicy;
+    const auto most = [&](const EngineResultNode& tree, R limit) {
+        bool right = true;
+        for (const R reuse : {R::FullyRoundTrippable, R::DisplayOnly, R::NonReusable})
+            right = right && ok(tree, reuse) == (reuse >= limit);
+        return right && !ok(tree, R(3));
+    };
+    check(most(one, R::FullyRoundTrippable) && most(node(K::Symbol, "x"), R::FullyRoundTrippable) &&
+              most(complex(one, one), R::FullyRoundTrippable) &&
+              most(node(K::Function, "sin", {one}), R::FullyRoundTrippable) &&
+              most(node(K::Equation, "", two), R::DisplayOnly) && most(node(K::List), R::DisplayOnly) &&
+              most(matrix(2, 2), R::DisplayOnly) && most(node(K::PlusInfinity), R::DisplayOnly) &&
+              most(node(K::Unevaluated, "", {one}), R::DisplayOnly) &&
+              most(node(K::Undefined), R::NonReusable),
+          "Q05: what a value can be used for follows from its kind");
+    const auto stored = [&](Answer answer, R reuse, bool text) {
+        answer.reuse = reuse;
+        return consistent(ask(EvaluateOp{frozenThird()}),
+                          text ? success(Values{{answer}}, Completeness::TextOnly,
+                                         EngineFallbackReason::NodeLimit)
+                               : success(Values{{answer}}));
+    };
+    Answer mixed = exactAnswer("1");
+    mixed.exact->tree = node(K::List);
+    mixed.approximate = integer("1");
+    mixed.approximateText = "1";
+    Answer rounded = mixed;
+    rounded.exact.reset();
+    rounded.exactText.clear();
+    check(!stored(textAnswer("f(x)"), R::FullyRoundTrippable, true) &&
+              !stored(textAnswer("f(x)"), R::DisplayOnly, true) &&
+              stored(textAnswer("f(x)"), R::NonReusable, true) &&
+              !stored(mixed, R::FullyRoundTrippable, false) && stored(mixed, R::DisplayOnly, false) &&
+              stored(rounded, R::FullyRoundTrippable, false),
+          "Q05: the stored form decides, and a text alone is not stored");
+}
+
+static void enumMatrix() {
+    const auto e = frozenThird();
+    const auto with = [&](auto change) {
+        auto request = ask(EvaluateOp{e});
+        change(request.context);
+        return validate(request) == MathErrorCode::None;
+    };
+    using vpam::AngleMode;
+    bool good = true;
+    for (const auto angle : {AngleMode::DEG, AngleMode::RAD})
+        good = good && with([&](EvaluationContext& c) { c.angle = angle; });
+    for (const auto domain : {SolveDomainPolicy::RealOnly, SolveDomainPolicy::RealAndComplex})
+        good = good && with([&](EvaluationContext& c) { c.domain = domain; });
+    for (const auto mode : {AnswerMode::Auto, AnswerMode::Exact, AnswerMode::Approximate})
+        good = good && with([&](EvaluationContext& c) { c.mode = mode; });
+    for (const auto kind : {AlgebraTransform::Simplify, AlgebraTransform::Expand, AlgebraTransform::Factor})
+        good = good && validate(ask(TransformOp{kind, e})) == MathErrorCode::None;
+    check(good && !with([](EvaluationContext& c) { c.angle = AngleMode(9); }) &&
+              !with([](EvaluationContext& c) { c.domain = SolveDomainPolicy(9); }) &&
+              !with([](EvaluationContext& c) { c.mode = AnswerMode(9); }) &&
+              validate(ask(TransformOp{AlgebraTransform(9), e})) == MathErrorCode::InvalidRequest,
+          "API-08: a request has only values that exist");
+
+    const auto answer = Values{{exactAnswer("1")}};
+    const auto request = ask(EvaluateOp{e});
+    auto strange = success(answer, Completeness(9));
+    MathResult failure;
+    failure.status = MathStatus::InternalError;
+    const bool usual = consistent(request, success(answer)) && consistent(request, failure);
+    failure.diagnostics.code = MathErrorCode(99);
+    bool bad = consistent(request, strange) || consistent(request, failure);
+    failure.diagnostics.code = MathErrorCode::InternalFailure;
+    failure.diagnostics.quantity = quantity::Error(99);
+    bad = bad || consistent(request, failure);
+    failure.diagnostics.quantity = quantity::Error::None;
+    failure.diagnostics.treeFallback = EngineFallbackReason(99);
+    bad = bad || consistent(request, failure);
+    bad = bad || consistent(request, success(Values{{textAnswer("f(x)")}}, Completeness::TextOnly,
+                                             EngineFallbackReason(99)));
+    check(usual && !bad, "API-08: a result has only values that exist");
+
+    RootSet set;
+    set.kind = SolutionSetKind::NoSolution;
+    set.restrictions.resize(1);
+    set.restrictions[0].expression = integer("1").tree;
+    set.restrictions[0].exactText = "1";
+    const auto solved = [&](Completeness completeness) {
+        return consistent(ask(SolveOp{{{e, e}}, {"x"}}), success(set, completeness));
+    };
+    const bool sides = solved(Completeness::Conditional);
+    const bool complete = solved(Completeness(9));
+    set.restrictions[0].side = EquationSide(9);
+    check(sides && !complete && !solved(Completeness::Conditional),
+          "API-08: so has a set of roots");
+}
+
+static void requestMatrix() {
+    const auto e = frozenThird();
+    SampleOp grid;
+    grid.expression = e;
+    grid.range = grid.secondRange = {0, 1, 3};
+    auto curve = grid;
+    curve.tolerance = 0.01;
+    grid.secondVariable = "y";
+    auto fine = grid;
+    fine.tolerance = 0.01;
+    auto silent = grid;
+    silent.findBreaks = false;
+    const auto ok = [](Operation operation) {
+        return validate(ask(std::move(operation))) == MathErrorCode::None;
+    };
+    check(ok(curve) && ok(grid) && ok(silent) && !ok(fine), "API-09: a tolerance is for curves only");
+
+    const std::string longest(limits::kMaxNameLength, 'a');
+    const auto everywhere = [&](const std::string& name) {
+        SampleOp first = grid, second = grid;
+        first.variable = name;
+        second.variable = name == "x" ? "t" : "x";
+        second.secondVariable = name;
+        const bool all[] = {ok(SolveOp{{{e, e}}, {name}}), ok(DerivativeOp{e, name, {}}),
+                            ok(IntegralOp{e, name, {}, {}}), ok(first), ok(second)};
+        const int count = int(std::count(std::begin(all), std::end(all), true));
+        check(count == 0 || count == 5, "Q03: a name is judged alike in every operation");
+        return count == 5;
+    };
+    bool good = true, bad = false;
+    for (const char* name : {"x", "t", "z", "x1", "alpha", "_n", "X", "G", "sinus"})
+        good = good && everywhere(name);
+    for (const char* name : {"2x", "x+1", "a b", " x", "x;", "\xce\xb1", "A", "F", "M", "#", "$", "e", "i",
+                             "pi", "sin", "integrate"})
+        bad = bad || everywhere(name);
+    check(good && !bad && everywhere(longest) && !everywhere(longest + "a"),
+          "Q03: a free name, not a stored variable, a constant or a function");
+
+    const auto system = [&](size_t equations, size_t unknowns) {
+        SolveOp op;
+        op.equations.assign(equations, {e, e});
+        for (size_t i = 0; i < unknowns; ++i) op.unknowns.push_back("x" + std::to_string(i));
+        return validate(ask(std::move(op)));
+    };
+    const auto most = size_t(limits::kMaxSolveEquations);
+    check(system(1, 1) == MathErrorCode::None && system(3, 3) == MathErrorCode::None &&
+              system(3, 2) == MathErrorCode::None && system(most, most) == MathErrorCode::None &&
+              system(1, 2) == MathErrorCode::InvalidRequest && system(2, 3) == MathErrorCode::InvalidRequest &&
+              system(most + 1, 1) == MathErrorCode::InputTooLarge &&
+              system(most + 1, most + 1) == MathErrorCode::InputTooLarge,
+          "Q04: a system has a largest size and at least as many equations as unknowns");
+}
+
+static void quantityMatrix() {
+    using quantity::Value;
+    const auto uncertain = [](std::initializer_list<scientific::Contribution> parts) {
+        auto out = std::make_shared<scientific::Uncertainty>();
+        for (const auto& part : parts) out->contributions[out->count++] = part;
+        return out;
+    };
+    Value metre;
+    metre.coefficient = "5";
+    metre.dimension.powers[0] = 1;
+    metre.meaning = units::UnitId(1);
+    // In an answer and in a stored variable alike.
+    const auto ok = [](const Value& value) {
+        const auto owned = std::make_shared<const Value>(value);
+        auto answer = exactAnswer("5");
+        answer.exact->quantity = owned;
+        auto variable = noScalar("");
+        variable.quantity = owned;
+        const bool given = consistent(ask(EvaluateOp{frozenThird()}), success(Values{{answer}}));
+        check(given == requested(variable), "Q02: a quantity is judged alike in an answer and a variable");
+        return given;
+    };
+    const auto changed = [&](auto change) {
+        auto copy = metre;
+        change(copy);
+        return ok(copy);
+    };
+    check(ok(metre) && changed([](Value& v) { v.meaning = {}; }) &&
+              changed([](Value& v) { v.dimension.powers[0] = -64; }) &&
+              !changed([](Value& v) { v.coefficient.clear(); }) &&
+              !changed([](Value& v) { v.meaning = units::UnitId(65535); }) &&
+              !changed([](Value& v) { v.dimension.powers[16] = 65; }) &&
+              !changed([](Value& v) { v.dimension.powers[0] = -65; }) &&
+              !changed([](Value& v) { v.role = Value::Role(3); }) &&
+              !changed([](Value& v) { v.provenance = Value::Provenance(3); }),
+          "Q02: a quantity has a number, a dimension and a unit that exist");
+    auto warm = metre;
+    warm.dimension = {};
+    warm.dimension.powers[4] = 1;
+    warm.meaning = units::UnitId(5);
+    const bool linear = ok(warm);
+    warm.role = Value::Role::TemperaturePoint;
+    const bool point = ok(warm);
+    warm.role = Value::Role::TemperatureDifference;
+    check(!linear && point && ok(warm) &&
+              !changed([](Value& v) { v.role = Value::Role::TemperaturePoint; }) &&
+              !changed([](Value& v) { v.role = Value::Role::TemperatureDifference; }),
+          "Q02: a temperature, and nothing else, is a point or a difference");
+    const auto measured = [&](std::shared_ptr<scientific::Uncertainty> value) {
+        return changed([&](Value& v) {
+            v.provenance = Value::Provenance::Measured;
+            v.uncertainty = value;
+        });
+    };
+    auto full = uncertain({}), over = uncertain({});
+    for (unsigned i = 0; i < scientific::kMaximumSources; ++i) full->contributions[i] = {i + 1, 0.1};
+    full->count = scientific::kMaximumSources;
+    *over = *full;
+    ++over->count;
+    check(measured(uncertain({{1, 0.1}})) && measured(uncertain({{1, 0.1}, {7, -0.2}})) && measured(full) &&
+              measured(nullptr) && !measured(uncertain({})) && !measured(over) &&
+              !measured(uncertain({{0, 0.1}})) && !measured(uncertain({{7, 0.1}, {1, 0.2}})) &&
+              !measured(uncertain({{1, 0.1}, {1, 0.2}})) && !measured(uncertain({{1, NAN}})) &&
+              !measured(uncertain({{1, INFINITY}})) && !measured(uncertain({{1, 0.0}})),
+          "Q02: the sources of an uncertainty are different, in order and finite");
+    check(!changed([&](Value& v) { v.uncertainty = uncertain({{1, 0.1}}); }),
+          "Q02: an exact quantity has no uncertainty");
+    auto number = exactly("5", 5);
+    number.quantity = std::make_shared<const Value>(metre);
+    check(!requested(number), "API-03: a quantity has no scalar");
 }
 
 // ── The size of a result ────────────────────────────────────────────────
@@ -1415,6 +1826,12 @@ int main() {
     shapeTests();
     rootTests();
     sampleTests();
+    scalarMatrix();
+    familyMatrix();
+    nodeMatrix();
+    enumMatrix();
+    requestMatrix();
+    quantityMatrix();
     budgetTests();
     stepsTests();
     {
