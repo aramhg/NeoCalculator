@@ -456,6 +456,10 @@ void nestedRootsEnd() {
         const auto* v = std::get_if<Values>(&r.payload);
         check(v && std::fabs(std::strtod(v->items[0].approximateText.c_str(), nullptr) - wanted) < 1e-11,
               std::string("several nested roots: ") + text + told(r));
+        const auto simple = run(TransformOp{AlgebraTransform::Simplify, ex(text)});
+        const auto* s = std::get_if<Values>(&simple.payload);
+        check(s && std::fabs(std::strtod(s->items[0].approximateText.c_str(), nullptr) - wanted) < 1e-11,
+              std::string("several nested roots, simplified: ") + text + told(simple));
     };
     const double p = std::sqrt(1 + std::sqrt(2.0)), q = std::sqrt(1 + std::sqrt(3.0));
     number("frac(1,sqrt(2)*sqrt(1+sqrt(2)))+frac(1,sqrt(3)*sqrt(1+sqrt(3)))", 1 / (std::sqrt(2.0) * p) + 1 / (std::sqrt(3.0) * q));
@@ -468,6 +472,8 @@ void nestedRootsEnd() {
     for (const char* f : {"sqrt(1+sqrt(x))+sqrt(2+sqrt(x))", "sqrt(1+sqrt(x))+sqrt(1+sqrt(x+1))",
                           "sqrt(1+sqrt(x))*sqrt(1+sqrt(x+1))", "sqrt(1+sqrt(x))+sqrt(2+sqrt(y))",
                           "sqrt(1+x)*sqrt(1+sqrt(4+x))", "sqrt(1+x)+sqrt(1+sqrt(4+x))",
+                          "frac(1,sqrt(x)*sqrt(1+sqrt(x)))+frac(1,sqrt(x+1)*sqrt(1+sqrt(x+1)))",
+                          "frac(sqrt(1+sqrt(x)),sqrt(2+sqrt(x)))+frac(1,3)",
                           "sqrt(x+sqrt(x+1))+sqrt(x+sqrt(x+2))", "sqrt(1+x)+sqrt(1+sqrt(x))+sqrt(2+sqrt(x+1))"}) {
         check(run(EvaluateOp{ex(f)}).status == MathStatus::Success, std::string("evaluate ") + f);
         for (const auto kind : {AlgebraTransform::Simplify, AlgebraTransform::Expand})

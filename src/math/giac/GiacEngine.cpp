@@ -1350,6 +1350,10 @@ bool rootsTooDeep(const giac::gen& g) { return nestedRoots(g) > 2; }
 // The different roots of an expression, up to 8.
 void collectRoots(const giac::gen& g, std::vector<giac::gen>& out, int depth = 0) {
     if (depth > kWalkMaxDepth || out.size() >= 8) return;
+    if (g.type == giac::_FRAC) {
+        collectRoots(g._FRACptr->num, out, depth + 1);
+        collectRoots(g._FRACptr->den, out, depth + 1);
+    }
     if (g.type == giac::_VECT)
         for (const auto& child : *g._VECTptr) collectRoots(child, out, depth + 1);
     if (g.type != giac::_SYMB) return;
