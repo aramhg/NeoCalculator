@@ -225,6 +225,25 @@ static void statusTests() {
           "only a success has a payload, and always");
     result.payload = {};
     check(consistent(evaluate, result), "Cancelled has no code of its own");
+    result.completeness = Completeness::Partial;
+    check(consistent(evaluate, result), "completeness has no meaning without Success");
+    // No other status may carry anything, whatever the operation.
+    bool empty = true;
+    for (const auto code : {MathErrorCode::ParseError, MathErrorCode::EngineFailure,
+                            MathErrorCode::Timeout, MathErrorCode::InternalFailure}) {
+        auto failure = success(Values{{exactAnswer("1")}});
+        failure.diagnostics.code = code;
+        failure.status = statusOf(code);
+        empty = empty && !consistent(evaluate, failure);
+        failure.payload = {};
+        empty = empty && consistent(evaluate, failure);
+    }
+    check(empty, "a failure has no payload");
+    auto small = evaluate;
+    small.context.limits.resultBytes = 1000;
+    check(consistent(small, success(Values{{exactAnswer("1")}})) &&
+              !consistent(small, success(Values{{exactAnswer(std::string(500, '1').c_str())}})),
+          "a result over resultBytes is not published");
     result.status = MathStatus::DomainError;
     check(!consistent(evaluate, result), "a failure has a code");
     result.diagnostics.code = MathErrorCode::DivisionByZero;
@@ -351,6 +370,11 @@ static void rootTests() {
           "one root without a tree is not TextOnly and can be in a Partial set");
     textRoot.groups[0].values[0].exactText.clear();
     check(!ok(textRoot, Completeness::Partial, reason), "a root without a tree has a text");
+    auto unclassified = roots;
+    unclassified.kind = SolutionSetKind::Unsupported;
+    check(!ok(unclassified) && !ok(unclassified, Completeness::Partial) &&
+              !ok(unclassified, Completeness::TextOnly, reason),
+          "a set with roots has a kind");
     auto numeric = roots;
     numeric.groups[0].values[0].hasApproximateReal = true;
     check(ok(numeric) && !ok(numeric, Completeness::Complete, EngineFallbackReason::None,
@@ -402,6 +426,7 @@ static void sampleTests() {
         return consistent(request, success(Samples{std::move(x), std::move(y), std::move(breaks)}));
     };
     check(curve({0, 1, 2}, {5, nan, 7}, {1, 2}), "NaN and breaks are allowed in a curve");
+    check(curve({0, 1, 2}, {5, nan, 7}), "NaN needs no break beside it");
     check(!curve({0, 1, 2}, {5, 6}) && !curve({}, {}), "x and y have the same size");
     check(!curve({0, 1, 1}, {5, 6, 7}) && !curve({0, nan, 1}, {5, 6, 7}) &&
               !curve({0, 1}, {5, inf}),
@@ -424,6 +449,12 @@ static void sampleTests() {
     shorter.values.pop_back();
     auto turned = grid;
     std::swap(turned.rows, turned.columns);
+    auto thin = op;
+    thin.secondRange.points = 1;
+    auto line = grid;
+    line.rows = 1;
+    line.values.resize(3);
+    check(!consistent(ask(thin), success(line)), "one row is not a grid, even if asked");
     check(!consistent(ask(op), success(shorter)) && !consistent(ask(op), success(turned)),
           "a grid has rows * columns values, as asked");
 }
@@ -467,15 +498,15 @@ static void requestTests() {
     check(!ok(sample), "one row more does not");
     sample.secondRange.points = 2;
     auto poor = ask(sample);
-    poor.context.limits.memoryBytes = 2 * 320 * sizeof(double);
+    poor.context.limits.resultBytes = 2 * 320 * sizeof(double);
     const bool enough = validate(poor) == MathErrorCode::None;
-    --poor.context.limits.memoryBytes;
+    --poor.context.limits.resultBytes;
     check(enough && validate(poor) == MathErrorCode::InputTooLarge,
-          "points that alone need more than the memory are refused before");
+          "points that alone need more than the result may take are refused before");
 
     EvaluationRequest request;
     request.operation = EvaluateOp{e};
-    for (auto field : {&EvaluationLimits::timeMs, &EvaluationLimits::memoryBytes,
+    for (auto field : {&EvaluationLimits::timeMs, &EvaluationLimits::resultBytes, &EvaluationLimits::engineBytes,
                        &EvaluationLimits::inputBytes, &EvaluationLimits::samplePoints}) {
         auto unlimited = request;
         unlimited.context.limits.*field = 0;

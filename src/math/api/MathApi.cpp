@@ -79,7 +79,7 @@ struct TreeSize {
 
 bool filled(const EvaluationLimits& l) {
     return l.inputBytes && l.inputNodes && l.inputDepth && l.resultNodes &&
-           l.resultDepth && l.samplePoints && l.timeMs && l.memoryBytes;
+           l.resultDepth && l.samplePoints && l.timeMs && l.resultBytes && l.engineBytes;
 }
 
 bool filled(const SampleRange& range) {
@@ -144,7 +144,7 @@ struct Fits {
         const bool curve = op.secondVariable.empty();
         const uint64_t values = uint64_t(op.range.points) * (curve ? 1 : op.secondRange.points);
         const uint64_t bytes = values * sizeof(double) * (curve ? 2 : 1);   // x and y, or G
-        return one(op.expression) && values <= limits.samplePoints && bytes <= limits.memoryBytes;
+        return one(op.expression) && values <= limits.samplePoints && bytes <= limits.resultBytes;
     }
 };
 
@@ -152,6 +152,51 @@ struct Fits {
 bool points(const std::vector<double>& values) {
     return std::none_of(values.begin(), values.end(), [](double v) { return std::isinf(v); });
 }
+
+// What a payload keeps in memory. Counted by size, not by capacity.
+struct Bytes {
+    uint64_t operator()(std::monostate) const { return 0; }
+    uint64_t operator()(const Values& values) const {
+        uint64_t sum = 0;
+        for (const auto& item : values.items) {
+            sum += sizeof item + item.exactText.size() + item.approximateText.size();
+            if (item.exact) sum += tree(item.exact->tree);
+            if (item.approximate) sum += tree(item.approximate->tree);
+        }
+        return sum;
+    }
+    uint64_t operator()(const RootSet& set) const {
+        uint64_t sum = set.exactText.size();
+        for (const auto& group : set.groups)
+            for (const auto& root : group.values)
+                sum += sizeof root + root.variable.size() + root.exactText.size() +
+                       root.approximateText.size() + tree(root.exactValue);
+        for (const auto& family : set.families)
+            sum += sizeof family + family.variable.size() + family.lhs.size() +
+                   family.offset.size() + family.period.size() + tree(family.offsetValue) +
+                   tree(family.periodValue);
+        for (const auto& condition : set.restrictions)
+            sum += sizeof condition + condition.exactText.size() + tree(condition.expression);
+        for (const auto& binding : set.bindings)
+            sum += sizeof binding + binding.name.size() + binding.value.size();
+        return sum;
+    }
+    uint64_t operator()(const Samples& samples) const {
+        return (uint64_t(samples.x.size()) + samples.y.size()) * sizeof(double) +
+               uint64_t(samples.breaks.size()) * sizeof(uint32_t);
+    }
+    uint64_t operator()(const SampleGrid& grid) const {
+        return uint64_t(grid.values.size()) * sizeof(double);
+    }
+
+private:
+    // Called after the rules, so the depth of a tree is already limited.
+    static uint64_t tree(const EngineResultNode& node) {
+        uint64_t sum = sizeof node + node.text.size();
+        for (const auto& child : node.children) sum += tree(child);
+        return sum;
+    }
+};
 
 // The rules of a successful payload, for the operation that was asked.
 struct Agrees {
@@ -270,7 +315,7 @@ struct Agrees {
                grid.columns == op->range.points && grid.rows == op->secondRange.points &&
                grid.xFrom == op->range.from && grid.xTo == op->range.to &&
                grid.yFrom == op->secondRange.from && grid.yTo == op->secondRange.to &&
-               grid.values.size() == size_t(grid.rows) * grid.columns && points(grid.values);
+               grid.values.size() == uint64_t(grid.rows) * grid.columns && points(grid.values);
     }
 };
 
@@ -337,8 +382,10 @@ bool consistent(const EvaluationRequest& request, const MathResult& result) noex
         return false;
     if (result.status != MathStatus::Success)
         return std::holds_alternative<std::monostate>(result.payload);
+    if (validate(request) != MathErrorCode::None) return false;
     Agrees agrees{request, result};
     return std::visit(agrees, result.payload) &&
+           std::visit(Bytes{}, result.payload) <= request.context.limits.resultBytes &&
            agrees.textInstead == (diagnostics.treeFallback != EngineFallbackReason::None);
 }
 

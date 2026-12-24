@@ -55,6 +55,10 @@ public:
     virtual const char* name() const = 0;   // for the worker's log only
     virtual MathResult evaluate(const EvaluateOp&, const EvaluationContext&) = 0;
     virtual MathResult transform(const TransformOp&, const EvaluationContext&) = 0;
+    /// True: every allocation of a calculation is counted and stops over
+    /// EvaluationLimits::engineBytes. Free memory measured before and after is not
+    /// that, it misses the peak.
+    virtual bool keepsMemoryBudget() const { return false; }
     virtual ISolver* solver() { return nullptr; }
     virtual IDifferentiator* differentiator() { return nullptr; }
     virtual IIntegrator* integrator() { return nullptr; }

@@ -78,7 +78,7 @@ enum class MathErrorCode : uint8_t {
     EngineFailure,          // the engine gave only a text
     InputTooLarge,
     ResultTooLarge,
-    OutOfMemory,            // also over EvaluationLimits::memoryBytes
+    OutOfMemory,            // also over EvaluationLimits::engineBytes
     Timeout,
     InternalFailure
 };
@@ -101,9 +101,16 @@ struct EvaluationLimits {
     uint16_t resultDepth = limits::kMaxResultDepth;
     uint32_t samplePoints = 320 * 240;   // size of a curve or a grid, not a budget
     uint32_t timeMs = 10000;
-    uint32_t memoryBytes = 8u << 20;     // everything the calculation holds at once:
-                                         // the result, temporary trees and buffers,
-                                         // the memory of the engine
+
+    // Guaranteed for every engine: no larger result is ever published. Points
+    // are checked before they are allocated, the rest by consistent(). Counted
+    // are points, trees and texts; steps have the limits of the tutor.
+    uint32_t resultBytes = 2u << 20;
+
+    // A budget, not a guarantee. An engine that counts its own allocations stops
+    // over it with OutOfMemory; another engine ignores it, and then only the free
+    // memory of the board is a limit. See IMathEngine::keepsMemoryBudget().
+    uint32_t engineBytes = 8u << 20;
 };
 
 // ── Expression and value ────────────────────────────────────────────────
@@ -244,14 +251,14 @@ struct EvaluationRequest {
 
 /// None, InvalidRequest for a broken rule above, or InputTooLarge for an
 /// expression or a number of points over the limits, or points that alone need
-/// more than memoryBytes. The products are 64-bit. The worker asks before it
-/// calls an engine or makes room for the result. It cannot know what an engine
-/// will use: the worker measures that while it runs and ends with OutOfMemory.
+/// more than resultBytes. The products are 64-bit. The worker asks before it
+/// calls an engine or makes room for the result.
 MathErrorCode validate(const EvaluationRequest& request) noexcept;
 
 // ── Result ──────────────────────────────────────────────────────────────
 
-/// How much of the answer is here? Meaningful after Success.
+/// How much of the answer is here? After any status but Success it has no
+/// meaning and must not be read: there is no partial result of a failure.
 ///
 /// TextOnly is about the form of the answer, not about its mathematics: a part
 /// that has to be a tree is only a text. It has priority over Unevaluated.
@@ -306,14 +313,18 @@ using MathSteps = tutor::Derivation;
 /// whole. A search that found nothing and proved nothing is Solutions, no
 /// groups, Partial.
 ///
-/// TextOnly: the kind is Unsupported, the lists are empty, exactText is the set.
-/// One root, family or condition without a tree is not TextOnly, so it can be
-/// in a Partial set: its tree is an Unsupported node, its own text is shown and
-/// treeFallback has the reason.
-///
-/// A root that was found only as a number has no exactText, its tree is an
-/// Unsupported node, and hasApproximateReal and approximateText are set. That is
-/// a usual root, not one without a tree. Not in AnswerMode::Exact.
+/// Two types have a value named Unsupported, on two levels:
+///   SolutionSetKind::Unsupported   the whole set has no structure, only
+///                                  exactText. It goes with TextOnly and empty
+///                                  lists, and with nothing else
+///   EngineNodeKind::Unsupported    one root, family or condition has no tree
+/// The second never changes RootSet::kind or Completeness, so such a root can be
+/// in a Partial set. In a StructuredSolution (MathTypes.h) it means one of:
+///   exactText is set     found exactly, but only as this text; treeFallback has
+///                        the reason
+///   exactText is empty   found only as a number: hasApproximateReal and
+///                        approximateText are set. A usual root, no fallback;
+///                        not in AnswerMode::Exact
 struct RootSet {
     SolutionSetKind kind = SolutionSetKind::Unsupported;   // what kind of set
     std::vector<StructuredSolutionGroup> groups;       // Solutions: the roots
@@ -328,6 +339,8 @@ struct RootSet {
 /// that was not calculated is left out and the result is Partial. With a
 /// tolerance the engine adds points, but never goes over samplePoints: it stops
 /// there even if the tolerance is not reached, and the result is Partial.
+/// NaN and breaks are independent: a NaN already interrupts the line, so it needs
+/// no break beside it.
 struct Samples {
     std::vector<double> x, y;      // the same size; x grows
     std::vector<uint32_t> breaks;  // i: no line from point i - 1 to point i;
@@ -335,7 +348,8 @@ struct Samples {
 };
 /// G(x, y) row by row: values[row * columns + column] at x of the column and
 /// y of the row, both evenly spaced with the ends included. NaN as in Samples.
-/// Never Partial: a grid that was not finished is not a Success.
+/// Never Partial: a grid that was not finished is not a Success, and an engine
+/// must not fill the rest with NaN. At least 2 rows and 2 columns, from < to.
 struct SampleGrid {
     uint16_t rows = 0, columns = 0;
     double xFrom = 0.0, xTo = 0.0;   // column 0 and the last column
@@ -355,10 +369,15 @@ struct MathResult {
     MathDiagnostics diagnostics;
 };
 
-/// Does the result follow the rules above and answer this request? The worker
-/// publishes InternalError in place of a result that does not. Not checked: that
-/// exact and approximate are the same value, and that a missing exact value was
-/// really not found. Those are the engine's duty.
+/// Does the result follow the rules above and answer this request?
+///   Success      code None, a valid request, and the payload it asks for
+///   Cancelled    code None, no payload
+///   any other    a code of that status, no payload
+/// The worker publishes InternalError in place of a result that fails. Not
+/// checked, because the result alone does not show it: that exact and
+/// approximate are the same value, that a missing exact value was really not
+/// found, and that a NaN is really a place without a value. Those are the
+/// engine's duty.
 bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept;
 
 // ── Service ─────────────────────────────────────────────────────────────
