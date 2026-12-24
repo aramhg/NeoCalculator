@@ -370,6 +370,11 @@ public:
     MathEngineResult assign(const char* name, const char* valueExpression,
                             vpam::AngleMode angle = vpam::g_angleMode);
 
+    /// The same value written for another angle mode: asin(1/3) from degrees to radians
+    /// is 180/pi*asin(1/3). A text without trigonometry comes back as it is, and
+    /// "undef" when it cannot be done.
+    std::string inAngleMode(const std::string& exactText, vpam::AngleMode from, vpam::AngleMode to);
+
     /**
      * Parse + evaluate once for repeated numeric sampling in `variable`
      * (default "x"). Check .valid() on the returned handle.

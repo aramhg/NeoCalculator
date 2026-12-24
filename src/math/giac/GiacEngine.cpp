@@ -1309,40 +1309,47 @@ bool containsCalculusOperation(const giac::gen& g,
     return false;
 }
 
-// DEG symbolic trig is made explicit before invoking Giac algorithms that
-// are unstable with a degree-mode context. Equation solving reuses this same
-// helper below.
-giac::gen explicitDegreeTrig(const giac::gen& value, int depth, int& budget) {
+// The same value for another angle mode: sin(30) in degrees is sin(30*pi/180) in
+// radians, and asin(1/3) is 180/pi*asin(1/3).
+giac::gen trigInOtherMode(const giac::gen& value, bool toRadians, int depth, int& budget) {
     if (depth > 64 || --budget < 0) return value;
     if (value.type == giac::_VECT) {
         giac::vecteur children;
         children.reserve(value._VECTptr->size());
         for (const auto& child : *value._VECTptr) {
             children.push_back(
-                explicitDegreeTrig(child, depth + 1, budget));
+                trigInOtherMode(child, toRadians, depth + 1, budget));
         }
         return giac::gen(children, value.subtype);
     }
     if (value.type == giac::_FRAC) {
-        return explicitDegreeTrig(value._FRACptr->num, depth + 1, budget) /
-               explicitDegreeTrig(value._FRACptr->den, depth + 1, budget);
+        return trigInOtherMode(value._FRACptr->num, toRadians, depth + 1, budget) /
+               trigInOtherMode(value._FRACptr->den, toRadians, depth + 1, budget);
     }
     if (value.type != giac::_SYMB) return value;
 
     const auto function = value._SYMBptr->sommet;
     giac::gen leaf =
-        explicitDegreeTrig(value._SYMBptr->feuille, depth + 1, budget);
+        trigInOtherMode(value._SYMBptr->feuille, toRadians, depth + 1, budget);
+    const giac::gen half(180);
+    const giac::gen& to = toRadians ? giac::cst_pi : half;
+    const giac::gen& from = toRadians ? half : giac::cst_pi;
     if (function == giac::at_sin || function == giac::at_cos ||
         function == giac::at_tan) {
-        leaf = leaf * giac::cst_pi / giac::gen(180);
+        leaf = leaf * to / from;
         return giac::symbolic(function, leaf);
     }
     if (function == giac::at_asin || function == giac::at_acos ||
         function == giac::at_atan) {
-        return giac::gen(180) / giac::cst_pi *
-               giac::symbolic(function, leaf);
+        return from / to * giac::symbolic(function, leaf);
     }
     return giac::symbolic(function, leaf);
+}
+
+// DEG symbolic trig is made explicit before invoking Giac algorithms that
+// are unstable with a degree-mode context.
+giac::gen explicitDegreeTrig(const giac::gen& value, int depth, int& budget) {
+    return trigInOtherMode(value, true, depth, budget);
 }
 
 class ScopedRadianMode {
@@ -2624,6 +2631,26 @@ void GiacEngine::debugRecordStructuredResultLayout(uint16_t width,
         g_structuredDiagnostics.maximumRenderedHeight, height);
 }
 #endif
+
+std::string GiacEngine::inAngleMode(const std::string& exactText, vpam::AngleMode from,
+                                    vpam::AngleMode to) {
+    // asin, acos and atan contain these names too.
+    const auto has = [&](const char* name) { return exactText.find(name) != std::string::npos; };
+    if (from == to || !(has("sin") || has("cos") || has("tan"))) return exactText;
+    CallGuard guard(_inCall);
+    if (!guard.entered() || !begin()) return "undef";
+    setContextAngle(_state->ctx, from);
+    try {
+        DiagnosticCapture capture(_state->ctx);
+        int budget = kCalculusInputNodeBudget;
+        const giac::gen value = trigInOtherMode(giac::gen(exactText, _state->ctx),
+                                                to == vpam::AngleMode::RAD, 0, budget);
+        // No value is better than one that is right for the other mode only.
+        return budget < 0 ? "undef" : value.print(_state->ctx);
+    } catch (...) {
+        return "undef";
+    }
+}
 
 MathEngineResult GiacEngine::assign(const char* name,
                                     const char* valueExpression, vpam::AngleMode angle) {

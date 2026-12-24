@@ -202,7 +202,6 @@ void SystemApp::begin() {
             auto& variables = vpam::VariableManager::instance();
             const bool variablesLoaded = variables.loadFromFlash();
             const auto variableStatus = variables.lastLoadStatus();
-            if (variablesLoaded) numos::CalculationEngine::instance().loadExactValues();
             if (variableStatus ==
                     vpam::VariableManager::PersistentLoadStatus::Corrupt ||
                 variableStatus ==
@@ -225,6 +224,8 @@ void SystemApp::begin() {
             }
             const bool settingsExisted = LittleFS.exists("/settings.dat");
             const bool settingsLoaded = SettingsApp::loadPersistentState();
+            // After the settings: an old file needs their angle mode.
+            if (variablesLoaded) numos::CalculationEngine::instance().loadExactValues();
             if (settingsExisted && !settingsLoaded) {
                 LittleFS.remove("/settings.bad");
                 if (LittleFS.rename("/settings.dat", "/settings.bad")) {
@@ -246,8 +247,8 @@ void SystemApp::begin() {
                 "[FS] mount=ok safe-mode=1 optional-state=ignored");
         }
 #else
-        if (vpam::VariableManager::instance().loadFromFlash()) {
-            numos::CalculationEngine::instance().loadExactValues();
+        const bool variablesLoaded = vpam::VariableManager::instance().loadFromFlash();
+        if (variablesLoaded) {
             Serial.println("[SYSTEM] LittleFS OK, variables loaded");
         } else {
             Serial.println("[SYSTEM] LittleFS mounted; variables missing, unreadable or invalid");
@@ -260,6 +261,8 @@ void SystemApp::begin() {
                       static_cast<unsigned>(setting_brightness),
                       static_cast<unsigned>(numos::display::kMaximumBacklight));
 #endif
+        // After the settings: an old file needs their angle mode.
+        if (variablesLoaded) numos::CalculationEngine::instance().loadExactValues();
 #endif
     } else {
         _filesystemMounted = false;

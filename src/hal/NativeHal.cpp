@@ -4913,9 +4913,10 @@ int main(int argc, char** argv)
 
 bool nativeFS_init() {
     if (LittleFS.begin(true)) {
-        if (vpam::VariableManager::instance().loadFromFlash())
-            numos::CalculationEngine::instance().loadExactValues();
+        const bool variablesLoaded = vpam::VariableManager::instance().loadFromFlash();
         SettingsApp::loadPersistentState();
+        // After the settings: an old file needs their angle mode.
+        if (variablesLoaded) numos::CalculationEngine::instance().loadExactValues();
         std::printf("[FS] %s OK, variables cargadas\n", LittleFSClass::root());
         return true;
     }

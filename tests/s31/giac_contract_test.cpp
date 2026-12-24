@@ -3,15 +3,19 @@
 // by the shortest possible adapter and judged by consistent(): the tree, the
 // absence of doubles in an exact form, the members of a set, and whether a set is
 // called whole only when it is.
+#include "hal/FileSystem.h"
 #include "math/AngleModeRuntime.h"
 #include "math/CalculationEngine.h"
 #include "math/MathAST.h"
+#include "math/VariableManager.h"
 #include "math/api/MathApi.h"
 #include "math/giac/GiacEngine.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -337,10 +341,90 @@ void angles() {
         check(angleMode() == global, "the global setting is untouched");
     }
 }
+
+// A stored value stays the same number when the mode changes.
+void storedValues() {
+    using vpam::AngleMode;
+    const auto DEG = AngleMode::DEG, RAD = AngleMode::RAD;
+    auto& calculation = CalculationEngine::instance();
+    const auto of = [](vpam::FuncKind kind, vpam::NodePtr argument) {
+        auto row = vpam::makeRow();
+        static_cast<vpam::NodeRow*>(row.get())->appendChild(vpam::makeFunction(kind, std::move(argument)));
+        return row;
+    };
+    const auto third = [] { return vpam::makeFraction(vpam::makeNumber("1"), vpam::makeNumber("3")); };
+    const auto near = [](const CalculationEvaluation& value, double expected) {
+        return value.ok() && std::fabs(std::strtod(value.approximateText.c_str(), nullptr) - expected) < 1e-9;
+    };
+    std::vector<vpam::NodePtr> inputs;
+    inputs.push_back(of(vpam::FuncKind::ArcSin, third()));
+    inputs.push_back(of(vpam::FuncKind::ArcTan, vpam::makeNumber("2")));
+    inputs.push_back(of(vpam::FuncKind::Sin, vpam::makeNumber("20")));
+    inputs.push_back(of(vpam::FuncKind::Cos, of(vpam::FuncKind::ArcTan, vpam::makeNumber("2"))));
+    inputs.push_back(of(vpam::FuncKind::Sin, vpam::makeVariable('x')));
+    const auto ans = vpam::makeVariable(vpam::VAR_ANS), memory = vpam::makeVariable('B');
+    for (const auto& input : inputs)
+        for (const auto from : {DEG, RAD}) {
+            const auto to = from == DEG ? RAD : DEG;
+            ask(from);
+            const auto value = calculation.evaluate(input.get(), from);
+            const double number = std::strtod(value.approximateText.c_str(), nullptr);
+            check(calculation.commitResultAns(value, nullptr) && calculation.storeAns('B'),
+                  "a result is stored: " + value.exactText);
+            check(calculation.evaluate(ans.get(), from).exactText == value.exactText,
+                  "Ans is written as before in its own mode: " + value.exactText);
+            if (input == inputs.back()) continue;
+            const auto other = calculation.evaluate(ans.get(), to);
+            check(near(other, number) && near(calculation.evaluate(memory.get(), to), number),
+                  value.exactText + " in the other mode is " + other.exactText + " = " + other.approximateText);
+            // Stored again in the other mode and read back in the first.
+            check(calculation.commitResultAns(other, nullptr) &&
+                      near(calculation.evaluate(ans.get(), from), number),
+                  value.exactText + " survives the way there and back");
+        }
+    check(engine().inAngleMode("sin(x)", DEG, RAD) != "sin(x)" &&
+              engine().inAngleMode("x^2+sinh(x)", DEG, DEG) == "x^2+sinh(x)" &&
+              engine().inAngleMode("sqrt(2)", DEG, RAD) == "sqrt(2)",
+          "only trigonometry is rewritten");
+    // Through the file, also one of the first version, without a mode in it.
+    const auto folder = std::filesystem::temp_directory_path() / "numos_giac_contract_test";
+    std::filesystem::create_directories(folder);
+    LittleFS.setRoot(folder.string().c_str());
+    ask(DEG);
+    const auto value = calculation.evaluate(inputs[0].get(), DEG);
+    const bool saved = LittleFS.begin(true) && calculation.commitResultAns(value, nullptr) &&
+                       calculation.saveExactValues();
+    const auto readBack = [&](vpam::AngleMode mode) {
+        ask(mode);
+        const auto seven = calculation.evaluate(vpam::makeNumber("7").get(), mode);
+        return calculation.commitResultAns(seven, nullptr) && calculation.loadExactValues(mode);
+    };
+    check(saved && readBack(RAD) && near(calculation.evaluate(ans.get(), RAD), 19.47122063449069),
+          "the file keeps the mode");
+    const auto path = folder / "exact.dat";
+    std::string data;
+    {
+        std::ifstream in(path, std::ios::binary);
+        data.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    data[3] = '1';
+    for (size_t at = 4; at + 11 <= data.size();
+         at += 7 + uint8_t(data[at]) + 256 * uint8_t(data[at + 1]))
+        data[at + 2] &= ~0x40;
+    uint32_t sum = 2166136261u;
+    for (size_t i = 0; i + 4 < data.size(); ++i) sum = (sum ^ uint8_t(data[i])) * 16777619u;
+    for (int i = 0; i < 4; ++i) data[data.size() - 4 + i] = char(sum >> (8 * i));
+    std::ofstream(path, std::ios::binary) << data;
+    check(readBack(DEG) && near(calculation.evaluate(ans.get(), DEG), 19.47122063449069) &&
+              readBack(RAD) && near(calculation.evaluate(ans.get(), RAD), 0.339836909454122),
+          "a file without a mode is read in the current one");
+    std::filesystem::remove_all(folder);
+}
 } // namespace
 
 int main() {
     angles();
+    storedValues();
     ask(vpam::AngleMode::RAD);
     evaluations();
     sets();

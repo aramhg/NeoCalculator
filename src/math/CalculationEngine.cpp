@@ -1284,7 +1284,7 @@ void CalculationEngine::syncVariablesToGiac(std::string& diagnostic, vpam::Angle
         const SessionExact& se = _session[idx];
         const std::string text =
             (se.valid && se.revision == vm.revision(c) && exactValEquals(se.snapshot, val))
-                ? (se.quantity ? "undef" : se.text)
+                ? (se.quantity ? "undef" : eng.inAngleMode(se.text, se.angle, angle))
                 : exactValToGiacText(val);
         const MathEngineResult r = eng.assign(giacNameFor(c), text.c_str(), angle);
         if (!r.ok()) {
@@ -1296,7 +1296,8 @@ void CalculationEngine::syncVariablesToGiac(std::string& diagnostic, vpam::Angle
 }
 
 void CalculationEngine::noteAnsRotated(const std::string& exactGiacText, bool mirrorRotated,
-                                     ResultPresentation presentation, quantity::Owned quantity) {
+                                     ResultPresentation presentation, quantity::Owned quantity,
+                                     vpam::AngleMode angle) {
     auto& vm = vpam::VariableManager::instance();
     SessionExact& ans = _session[sessionIndex(vpam::VAR_ANS)];
     SessionExact& pre = _session[sessionIndex(vpam::VAR_PREANS)];
@@ -1304,6 +1305,7 @@ void CalculationEngine::noteAnsRotated(const std::string& exactGiacText, bool mi
     // it still matches what the store now holds (no silent drift).
     pre.valid = ans.valid && ans.revision + (mirrorRotated ? 1u : 0u) == vm.revision(vpam::VAR_ANS);
     pre.text = ans.text;
+    pre.angle = ans.angle;
     pre.sessionOnly = ans.sessionOnly;
     pre.presentation = ans.presentation;
     pre.quantity = ans.quantity;
@@ -1314,6 +1316,7 @@ void CalculationEngine::noteAnsRotated(const std::string& exactGiacText, bool mi
     ans.snapshot = vm.getAns();
     ans.revision = vm.revision(vpam::VAR_ANS);
     ans.text = exactGiacText;
+    ans.angle = angle;
     ans.presentation = presentation;
     ans.quantity = std::move(quantity);
 }
@@ -1330,6 +1333,7 @@ void CalculationEngine::noteVariableStored(char varName) {
         slot.snapshot = val;
         slot.revision = vm.revision(varName);
         slot.text = ans.text;
+        slot.angle = ans.angle;
         slot.sessionOnly = ans.sessionOnly;
         slot.presentation = ans.presentation;
         slot.quantity = ans.quantity;
@@ -1351,7 +1355,7 @@ bool CalculationEngine::commitResultAns(const CalculationEvaluation& result,cons
         auto& vm=vpam::VariableManager::instance();
         const bool rotate=mirror || result.quantity;
         SessionExact next;next.valid=true;next.sessionOnly=!mirror;next.presentation=result.presentation;
-        next.quantity=result.quantity;next.text=result.quantity?result.quantity->coefficient:result.exactText;
+        next.quantity=result.quantity;next.text=result.quantity?result.quantity->coefficient:result.exactText;next.angle=result.angle;
         next.snapshot=mirror?*mirror:result.quantity?vpam::ExactVal::makeError("Quantity"):vm.getAns();
         SessionExact previous=_session[6];
         previous.valid=previous.valid && previous.revision==vm.revision(vpam::VAR_ANS) && exactValEquals(previous.snapshot,vm.getAns());
@@ -1425,6 +1429,7 @@ bool CalculationEngine::storeResult(char varName, const CalculationEvaluation& r
     next.sessionOnly = !mirror;
     next.presentation = result.presentation;
     next.text = result.exactText;
+    next.angle = result.angle;
     if (mirror) vm.setVariable(varName, *mirror);
     next.snapshot = vm.getVariable(varName);
     next.revision = vm.revision(varName);
@@ -1435,18 +1440,21 @@ bool CalculationEngine::storeResult(char varName, const CalculationEvaluation& r
 }
 
 // ── /exact.dat ──────────────────────────────────────────────────────────────
-// "XV01", then one record for each of the 9 mirrored variables:
-//   length(2) + presentation and no-scalar flag(1) + snapshot hash(4) + text, then FNV-1a(4).
+// "XV02", then one record for each of the 9 mirrored variables:
+//   length(2) + presentation, no-scalar and degrees flags(1) + snapshot hash(4) + text, then FNV-1a(4).
 // The hash ties the text to the scalar in /vars.dat: when the two files do not
 // belong together (power lost between the writes), the scalar wins.
+// "XV01" is the same without the degrees flag.
 
 namespace {
 
 constexpr char kExactPath[] = "/exact.dat";
 constexpr char kExactTempPath[] = "/exact.tmp";
-constexpr char kExactMagic[] = "XV01";
+constexpr char kExactMagic[] = "XV02";
+constexpr char kExactMagicWithoutAngle[] = "XV01";
 constexpr size_t kExactTextLimit = 4096;
 constexpr uint8_t kNoScalarFlag = 0x80;
+constexpr uint8_t kDegreesFlag = 0x40;
 constexpr char kMirroredNames[9] = {'A', 'B', 'C', 'D', 'E', 'F',
                                     vpam::VAR_ANS, vpam::VAR_PREANS, 'M'};
 
@@ -1486,7 +1494,8 @@ bool CalculationEngine::saveExactValues() const {
         }
         appendUnsigned(data, static_cast<uint32_t>(text.size()), 2);
         data += static_cast<char>(static_cast<uint8_t>(slot.presentation) |
-                                  (slot.sessionOnly ? kNoScalarFlag : 0));
+                                  (slot.sessionOnly ? kNoScalarFlag : 0) |
+                                  (slot.angle == vpam::AngleMode::DEG ? kDegreesFlag : 0));
         appendUnsigned(data, fnv1a(exactValToGiacText(value)), 4);
         data += text;
     }
@@ -1504,13 +1513,15 @@ bool CalculationEngine::saveExactValues() const {
     return LittleFS.rename(kExactTempPath, kExactPath);
 }
 
-bool CalculationEngine::loadExactValues() {
+bool CalculationEngine::loadExactValues(vpam::AngleMode angle) {
     File file = LittleFS.open(kExactPath, "r");
     if (!file) return false;
     std::string data(std::min<size_t>(file.size(), 9 * (kExactTextLimit + 7) + 8), '\0');
     const bool complete = file.read(reinterpret_cast<uint8_t*>(&data[0]), data.size()) == data.size();
     file.close();
-    if (!complete || data.size() < 8 || data.compare(0, 4, kExactMagic, 4) != 0) return false;
+    if (!complete || data.size() < 8) return false;
+    const bool withAngle = data.compare(0, 4, kExactMagic, 4) == 0;
+    if (!withAngle && data.compare(0, 4, kExactMagicWithoutAngle, 4) != 0) return false;
     const size_t end = data.size() - 4;
     if (readUnsigned(data, end, 4) != fnv1a(data.substr(0, end))) return false;
 
@@ -1520,7 +1531,7 @@ bool CalculationEngine::loadExactValues() {
         if (end - at < 7) return false;
         const size_t length = readUnsigned(data, at, 2);
         const uint8_t flags = static_cast<uint8_t>(data[at + 2]);
-        const uint8_t presentation = flags & ~kNoScalarFlag;
+        const uint8_t presentation = flags & ~(kNoScalarFlag | (withAngle ? kDegreesFlag : 0));
         const uint32_t hash = readUnsigned(data, at + 3, 4);
         at += 7;
         if (end - at < length) return false;
@@ -1534,6 +1545,8 @@ bool CalculationEngine::loadExactValues() {
         slot.valid = true;
         slot.sessionOnly = flags & kNoScalarFlag;
         slot.presentation = static_cast<ResultPresentation>(presentation);
+        slot.angle = !withAngle ? angle
+                     : flags & kDegreesFlag ? vpam::AngleMode::DEG : vpam::AngleMode::RAD;
         slot.revision = vm.revision(name);
         _session[i] = std::move(slot);
     }
@@ -1686,6 +1699,7 @@ CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root, vp
 #endif
     }
     CalculationEvaluation ev;
+    ev.angle = angle;
     bool hasQuantity=false;
 #if defined(__cpp_exceptions)
     try {

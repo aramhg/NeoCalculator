@@ -94,6 +94,7 @@ struct CalculationEvaluation {
 
     std::string serialized;          // what was sent to Giac (diagnostics)
     std::string exactText;           // Giac exact print (always set when Ok)
+    vpam::AngleMode angle = vpam::AngleMode::RAD;   // the mode exactText is written for
     std::string approximateText;     // numeric companion ("" when none)
     std::string diagnostic;          // engine/serializer messages
     EngineFallbackReason fallbackReason = EngineFallbackReason::None;
@@ -130,7 +131,8 @@ public:
     /// the int64 ExactVal store.
     void noteAnsRotated(const std::string& exactGiacText, bool mirrorRotated = true,
                        ResultPresentation presentation = ResultPresentation::Canonical,
-                       quantity::Owned quantity = {});
+                       quantity::Owned quantity = {},
+                       vpam::AngleMode angle = vpam::g_angleMode);
 
     /// Call AFTER an STO wrote VariableManager: keeps the stored variable's
     /// session-exact text coherent (STO copies Ans).
@@ -154,7 +156,8 @@ public:
     /// int64, irrationals) live in /exact.dat beside /vars.dat. Load it after
     /// VariableManager::loadFromFlash().
     bool saveExactValues() const;
-    bool loadExactValues();
+    /// A file from before the angle mode was stored is read in the given one.
+    bool loadExactValues(vpam::AngleMode angle = vpam::g_angleMode);
 
     // ── Pure helpers, exposed for the host harness ───────────────────────
     /// VPAM tree -> Giac input text. False + error on unsupported shapes.
@@ -185,6 +188,7 @@ private:
         uint32_t revision = 0;
         vpam::ExactVal snapshot;   // VariableManager value the text mirrors
         std::string text;          // exact Giac expression for that value
+        vpam::AngleMode angle = vpam::AngleMode::RAD;   // the mode text is written for
         quantity::Owned quantity; // immutable canonical value, session only
     };
 

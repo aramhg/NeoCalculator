@@ -189,7 +189,9 @@ enum class AnswerMode : uint8_t {
 
 struct VariableValue {
     char name = 0;              // A-F, M, vpam::VAR_ANS, vpam::VAR_PREANS
-    std::string exactText;      // the value; the scalar only repeats it
+    // The value; the scalar only repeats it. It is written for the angle mode of the
+    // request: a value stored in degrees, asin(1/3), is 180/pi*asin(1/3) in radians.
+    std::string exactText;
     // For numeric engines, one of three:
     //   scalarIsExact          the same value as exactText
     //   scalar.approximate     approxVal is the nearest double
