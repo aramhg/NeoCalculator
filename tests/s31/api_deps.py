@@ -18,7 +18,8 @@ FORBIDDEN_DIRS = ("math/giac/", "math/engines/", "math/tutor/", "math/cas/",
                   "apps/", "ui/", "display/", "drivers/", "hal/", "board/")
 FORBIDDEN_SYSTEM = re.compile(r"(lvgl|lv_|Arduino|esp_|freertos|giac)")
 ENGINES = re.compile(r"math/(giac/|engines/|cas/(?!PSRAMAllocator)|(CalculationEngine|MathEvaluator|Evaluator|"
-                     r"EquationSolver|MathAnalysis|GiacBridge)\.h$)")
+                     r"EquationSolver|MathAnalysis|GiacBridge)\.h$)"
+                     r"|apps/(Matrix|Stats|Regression|Prob)Engine\.h$")
 APPLICATIONS = ("apps", "ui", "input", "main.cpp", "SystemApp.cpp", "SystemApp.h")
 SOURCES = {".h", ".hpp", ".cpp", ".inc"}
 
@@ -59,7 +60,8 @@ def application_uses(src):
         for file in [path] if path.is_file() else path.rglob("*"):
             if file.suffix in SOURCES:
                 uses |= {(file.relative_to(src).as_posix(), found)
-                         for _, found in includes(src, file) if found and ENGINES.match(found)}
+                         for _, found in includes(src, file) if found and ENGINES.match(found)
+                         and Path(found).stem != file.stem}
     return uses
 
 

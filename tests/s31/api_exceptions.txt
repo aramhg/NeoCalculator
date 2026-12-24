@@ -33,6 +33,7 @@ apps/IntegralApp.h math/cas/SymExprArena.h
 apps/IntegralApp.h math/cas/SymExprToAST.h
 apps/IntegralApp.h math/cas/SymIntegrate.h
 apps/IntegralApp.h math/cas/SymSimplify.h
+apps/MatricesApp.h apps/MatrixEngine.h
 apps/NeoInterpreter.h math/cas/SymExpr.h
 apps/NeoInterpreter.h math/cas/SymExprArena.h
 apps/NeoLanguageApp.h math/cas/SymExprArena.h
@@ -54,6 +55,9 @@ apps/NeoValue.h math/cas/CASRational.h
 apps/NeoValue.h math/cas/SymExpr.h
 apps/NeoValue.h math/cas/SymExprArena.h
 apps/NeoValue.h math/giac/GiacEngine.h
+apps/ProbabilityApp.h apps/ProbEngine.h
+apps/RegressionApp.h apps/RegressionEngine.h
+apps/StatisticsApp.h apps/StatsEngine.h
 apps/TutorApp.cpp math/cas/AlgebraicRules.h
 apps/TutorApp.cpp math/cas/CasToVpam.h
 apps/TutorApp.cpp math/cas/PersistentAST.h
