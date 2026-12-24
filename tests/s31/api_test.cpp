@@ -2,6 +2,7 @@
 // The math API contract: what a request owns, what a result may say, and what
 // the service guarantees. Host only; built with NUMOS_MATH_AST_TEST_ALLOCATOR.
 
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,7 @@
 #include <string>
 #include <thread>
 
+#include "math/api/NumberBounds.h"
 #include "math/engines/MathEngines.h"
 #include "math/tutor/RetainedBytes.h"
 #include "service_contract.h"
@@ -1180,6 +1182,98 @@ static void familyMatrix() {
               !period(minus(node(K::Root, "", {whole("2"), whole("3")}))) &&
               !period(node(K::Sqrt, "", {whole("0")})),
           "API-04: the sign of a power and of a root");
+    const auto notReal = call("ln", whole("-1"));
+    const auto over = [&](const char* text) { return node(K::Inv, "", {whole(text)}); };
+    check(!period(power(whole("2"), notReal)) && !period(sum(whole("1"), over("0"))) &&
+              !period(sum(whole("1"), node(K::Mul, "", {whole("0"), notReal}))) &&
+              !period(node(K::Root, "", {whole("2"), notReal})) &&
+              !period(node(K::Root, "", {whole("2"), whole("0")})) &&
+              period(power(whole("2"), less(root("2"), root("2")))),
+          "what is not proved to be a real number has no sign");
+}
+
+// The bounds of NumberBounds.h against the long double functions of this computer. A
+// long double of 64 bits shows an error 2000 times smaller than the bounds are wide.
+static void numberBounds() {
+    using numos::api::realBounds;
+    using K = EngineNodeKind;
+    const long double slack = 8 * LDBL_EPSILON;
+    const auto fraction = [](long long a, long long b) {
+        return node(K::Rational, "", {integer(std::to_string(a).c_str()).tree,
+                                      integer(std::to_string(b).c_str()).tree});
+    };
+    struct Function {
+        const char* name;
+        long double (*exact)(long double);
+        long double low, high;   // where it is asked
+    };
+    const Function functions[] = {
+        {"ln", std::log, 0, 1e18L},      {"log10", std::log10, 0, 1e18L},
+        {"exp", std::exp, -690, 690},    {"atan", std::atan, -1e18L, 1e18L},
+        {"asin", std::asin, -1, 1},      {"acos", std::acos, -1, 1},
+        {"sin", std::sin, -1e6L, 1e6L},  {"cos", std::cos, -1e6L, 1e6L}};
+    std::mt19937_64 random(20261224);
+    std::vector<std::pair<long long, long long>> inputs;
+    // Around 0, 1, -1, the ends of the steps inside, and the zeros of sin, cos and ln.
+    const long double places[] = {0, 0.36L, 0.45L, 0.7L, 1, 1.4L, 2, 10, 600,
+                                  3.14159265358979323846L / 4, 3.14159265358979323846L / 2,
+                                  3.14159265358979323846L, 100 * 3.14159265358979323846L};
+    for (const auto place : places)
+        for (const long long down : {1000LL, 1000000LL, 1000000000LL, 1000000000000LL})
+            for (long long step = -3; step <= 3; ++step)
+                for (const int sign : {1, -1})
+                    inputs.push_back({sign * (std::llround(place * down) + step), down});
+    for (int i = 0; i < 6000; ++i) {
+        const long long down = 1 + static_cast<long long>(random() % 1000000);
+        const long long size = i % 3 == 0 ? down : i % 3 == 1 ? 600 * down : 1000000000000LL;
+        inputs.push_back({static_cast<long long>(random() % (2 * size)) - size, down});
+    }
+    for (const auto& f : functions) {
+        size_t asked = 0, unknown = 0, wrong = 0, wide = 0, sign = 0;
+        for (const auto& [top, down] : inputs) {
+            const long double x = static_cast<long double>(top) / down;
+            if (x <= f.low || x >= f.high) continue;
+            ++asked;
+            const auto got = realBounds(node(K::Function, f.name, {fraction(top, down)}));
+            if (!got) {
+                ++unknown;
+                continue;
+            }
+            const long double value = f.exact(x);
+            // x itself is rounded, and that moves the value too.
+            const long double moved = std::fabs(f.exact(x * (1 + slack)) - f.exact(x * (1 - slack)));
+            const long double error = moved + slack * std::fabs(value);
+            wrong += got->low > value + error || got->high < value - error || got->low > got->high;
+            wide += got->high - got->low >
+                    64 * (DBL_EPSILON / LDBL_EPSILON) * error + 1e-300L;
+            sign += (got->low > 0 && value < -error) || (got->high < 0 && value > error);
+        }
+        const std::string what = std::string("the bounds of ") + f.name + ": " +
+                                 std::to_string(asked) + " asked, " + std::to_string(unknown) +
+                                 " unknown, " + std::to_string(wrong) + " wrong, " +
+                                 std::to_string(wide) + " wide";
+        check(asked > 1000 && !wrong && !sign && !wide && unknown * 100 <= asked, what.c_str());
+    }
+    const auto call = [](const char* name, EngineResultNode inside) {
+        return realBounds(node(K::Function, name, {std::move(inside)}));
+    };
+    const auto whole = [](const char* text) { return integer(text).tree; };
+    check(!call("ln", whole("0")) && !call("ln", whole("-1")) && !call("asin", fraction(3, 2)) &&
+              !call("acos", fraction(-3, 2)) && !call("exp", whole("701")) &&
+              !call("sin", whole("10000000000")) && !call("tan", whole("1")) &&
+              !realBounds(node(K::Inv, "", {whole("0")})) &&
+              !realBounds(node(K::Sqrt, "", {whole("-2")})),
+          "no bounds outside of the domain");
+    // sin(355) and ln(1 +- 10^-12) are close to 0 and still have a sign.
+    const auto above = call("ln", fraction(1000000000001LL, 1000000000000LL));
+    const auto below = call("ln", fraction(999999999999LL, 1000000000000LL));
+    const auto sine = call("sin", whole("355"));
+    check(above && above->low > 0 && below && below->high < 0 && sine && sine->high < 0,
+          "a small value keeps its sign");
+    const auto big = realBounds(whole("-123456789012345678901234567890"));
+    check(big && big->low < -1.2345678901234567e29 && big->high > -1.2345678901234568e29 &&
+              big->high - big->low < 1e17,
+          "a whole number that a double cannot hold");
 }
 
 static void nodeMatrix() {
@@ -1889,6 +1983,7 @@ int main() {
     scalarMatrix();
     familyMatrix();
     nodeMatrix();
+    numberBounds();
     enumMatrix();
     requestMatrix();
     quantityMatrix();

@@ -20,6 +20,7 @@
 
 #include "MathApi.h"
 #include "MathNames.h"
+#include "NumberBounds.h"
 #include "../VariableManager.h"
 #include "../tutor/RetainedBytes.h"
 
@@ -456,101 +457,16 @@ bool closedNumber(const EngineResultNode& node) {
         default: return false;
     }
 }
-// Two doubles with a closed number surely between them. Every step moves both ends out
-// by more than it can be wrong, so a rounding never changes a sign.
-struct Bounds {
-    double low, high;
-};
-std::optional<Bounds> widened(double low, double high) {
-    // The functions of the C library are right to a few units in the last place.
-    const double wide = 16 * DBL_EPSILON;
-    low -= std::fabs(low) * wide + DBL_MIN;
-    high += std::fabs(high) * wide + DBL_MIN;
-    if (!std::isfinite(low) || !std::isfinite(high) || low > high) return std::nullopt;
-    return Bounds{low, high};
-}
-std::optional<Bounds> product(const Bounds& a, const Bounds& b) {
-    const double ends[] = {a.low * b.low, a.low * b.high, a.high * b.low, a.high * b.high};
-    return widened(*std::min_element(ends, ends + 4), *std::max_element(ends, ends + 4));
-}
-std::optional<Bounds> inverse(const Bounds& a) {
-    if (a.low <= 0 && a.high >= 0) return std::nullopt;
-    return widened(1 / a.high, 1 / a.low);
-}
-// Of a positive number.
-std::optional<Bounds> power(const Bounds& base, const Bounds& exponent) {
-    if (base.low <= 0) return std::nullopt;
-    const auto logarithm = widened(std::log(base.low), std::log(base.high));
-    const auto both = logarithm ? product(*logarithm, exponent) : std::nullopt;
-    return both ? widened(std::exp(both->low), std::exp(both->high)) : std::nullopt;
-}
-// Functions of a period are in radians, see PeriodicMath.h.
-std::optional<Bounds> function(const std::string& name, const Bounds& a) {
-    const bool unit = a.low >= -1 && a.high <= 1;
-    if (name == "ln" && a.low > 0) return widened(std::log(a.low), std::log(a.high));
-    if (name == "log10" && a.low > 0) return widened(std::log10(a.low), std::log10(a.high));
-    if (name == "exp") return widened(std::exp(a.low), std::exp(a.high));
-    if (name == "atan") return widened(std::atan(a.low), std::atan(a.high));
-    if (name == "asin" && unit) return widened(std::asin(a.low), std::asin(a.high));
-    if (name == "acos" && unit) return widened(std::acos(a.high), std::acos(a.low));
-    if (name == "abs") {
-        const double least = a.low > 0 ? a.low : a.high < 0 ? -a.high : 0;
-        return widened(least, std::max(-a.low, a.high));
-    }
-    if (name == "sin" || name == "cos") {   // neither grows faster than its argument
-        const double middle = a.low + (a.high - a.low) / 2, reach = a.high - a.low;
-        const double value = name == "sin" ? std::sin(middle) : std::cos(middle);
-        return widened(value - reach, value + reach);
-    }
-    return std::nullopt;
-}
-// nullopt: not known here, because of the size, of an unknown function or of a value
-// that is not real.
-std::optional<Bounds> boundsOf(const EngineResultNode& node) {
-    using K = EngineNodeKind;
-    if (node.kind == K::Integer) {
-        const double value = std::strtod(node.text.c_str(), nullptr);
-        return widened(value, value);
-    }
-    if (node.kind == K::Pi) return widened(M_PI, M_PI);
-    if (node.kind == K::EulerE) return widened(M_E, M_E);
-    if (node.children.empty()) return std::nullopt;
-    const auto first = boundsOf(node.children[0]);
-    if (!first) return std::nullopt;
-    if (node.kind == K::Neg) return Bounds{-first->high, -first->low};
-    if (node.kind == K::Inv) return inverse(*first);
-    if (node.kind == K::Sqrt) return power(*first, {0.5, 0.5});
-    if (node.kind == K::Function)
-        return node.children.size() == 1 ? function(node.text, *first) : std::nullopt;
-    auto out = first;
-    for (size_t i = 1; out && i < node.children.size(); ++i) {
-        const auto next = boundsOf(node.children[i]);
-        if (!next) return std::nullopt;
-        if (node.kind == K::Add) {
-            out = widened(out->low + next->low, out->high + next->high);
-        } else if (node.kind == K::Mul) {
-            out = product(*out, *next);
-        } else if (node.kind == K::Pow) {
-            out = power(*out, *next);
-        } else if (node.kind == K::Rational || node.kind == K::Root) {
-            const auto under = inverse(*next);
-            if (!under) return std::nullopt;
-            out = node.kind == K::Root ? power(*out, *under) : product(*out, *under);
-        } else {
-            return std::nullopt;
-        }
-    }
-    return out;
-}
 std::optional<int> signBySize(const EngineResultNode& node) {
-    const auto bounds = boundsOf(node);
+    const auto bounds = realBounds(node);
     if (bounds && bounds->low > 0) return 1;
     if (bounds && bounds->high < 0) return -1;
     return std::nullopt;
 }
 
 // -1, 0 or 1 of a closed number: by the signs of its parts, and for a sum with both
-// signs or a function by its size. nullopt: not proved.
+// signs or a function by its size. A sign is also a proof that the number is real.
+// nullopt: not proved.
 std::optional<int> signOf(const EngineResultNode& node) {
     using K = EngineNodeKind;
     switch (node.kind) {
@@ -558,14 +474,14 @@ std::optional<int> signOf(const EngineResultNode& node) {
         case K::Pi: case K::EulerE: return 1;
         case K::Neg: case K::Inv: case K::Rational: case K::Mul: {
             int sign = node.kind == K::Neg ? -1 : 1;
-            bool known = true;
             for (const auto& child : node.children) {
                 const auto part = signOf(child);
-                if (part == 0) return 0;
-                known = known && part;
-                sign *= part.value_or(1);
+                if (!part) return std::nullopt;   // 0 times what is not a real number is not 0
+                sign *= *part;
             }
-            return known ? std::optional<int>(sign) : std::nullopt;
+            const bool divides = node.kind == K::Inv || node.kind == K::Rational;
+            if (divides && signOf(node.children.back()) == 0) return std::nullopt;
+            return sign;
         }
         case K::Add: {
             int sign = 0;
@@ -579,7 +495,8 @@ std::optional<int> signOf(const EngineResultNode& node) {
         case K::Pow: {
             const auto base = signOf(node.children[0]);
             const auto& power = node.children[1];
-            if (base == 1) return 1;
+            // Only a real power is positive: 2^ln(-1) is not a real number.
+            if (base == 1 && (signOf(power) || realBounds(power))) return 1;
             if (base != -1 || power.kind != K::Integer) return std::nullopt;
             return (power.text.back() - '0') % 2 ? -1 : 1;
         }
@@ -587,6 +504,7 @@ std::optional<int> signOf(const EngineResultNode& node) {
         case K::Sqrt:
         case K::Root: {
             const auto inside = signOf(node.children[0]);
+            if (node.kind == K::Root && signOf(node.children[1]) != 1) return std::nullopt;
             return inside == -1 ? std::nullopt : inside;
         }
         case K::Function: return signBySize(node);
