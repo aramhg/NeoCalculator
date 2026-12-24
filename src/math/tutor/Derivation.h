@@ -290,6 +290,5 @@ bool validateMessage(Message key, const Vector<Parameter> &parameters);
 bool validateCatalogs();
 uint64_t fingerprint(const State &state);
 uint64_t fingerprint(const Snapshot &snapshot);
-size_t retainedBytes(const Derivation &trace);
 std::string replayJson(const Derivation &trace, Locale locale = Locale::English);
 } // namespace numos::tutor

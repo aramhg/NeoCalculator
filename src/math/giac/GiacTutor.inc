@@ -1929,6 +1929,11 @@ tutor::Derivation GiacEngine::explainEquations(const tutor::Snapshot &request,
         d.steps.shrink_to_fit();
         d.status = Status::Partial;
         d.validity = d.completeness = d.candidates = Verdict::Unknown;
+        // A value of a variable is copied into the input before it is measured.
+        if (retainedBytes(d) > Limits::retainedBytes) {
+            try { d.input = request; }
+            catch (const std::bad_alloc &) { d.input = Snapshot{}; }
+        }
     }
     d.metrics.vectorHeapBytes = uint32_t(traceAllocations.live - priorLive);
     d.metrics.peakVectorHeapBytes = uint32_t(traceAllocations.peak - priorLive);

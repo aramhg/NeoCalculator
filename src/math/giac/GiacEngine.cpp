@@ -54,6 +54,7 @@
 #include "math/giac/GiacEngine.h"
 #include "math/giac/GiacEngineInternal.h"
 #include "math/giac/EngineContracts.h"
+#include "math/tutor/RetainedBytes.h"
 #include "Config.h"
 
 #if NUMOS_PRODUCTION_DEMO_PROFILE

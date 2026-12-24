@@ -17,7 +17,7 @@
 #include <thread>
 
 #include "math/engines/MathEngines.h"
-#include "math/tutor/TraceAllocator.h"
+#include "math/tutor/RetainedBytes.h"
 #include "service_contract.h"
 
 using namespace numos;
@@ -35,9 +35,13 @@ static void check(bool ok, const char* what) {
 // ── Memory that ends after a chosen number of allocations ───────────────
 
 static thread_local long allocationsLeft = -1;   // -1: no end
+static thread_local bool strangeError = false;    // something else than bad_alloc
 
 static void* allocate(std::size_t size) {
-    if (allocationsLeft == 0) throw std::bad_alloc();
+    if (allocationsLeft == 0) {
+        if (strangeError) throw 1;
+        throw std::bad_alloc();
+    }
     if (allocationsLeft > 0) --allocationsLeft;
     if (void* p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
@@ -109,6 +113,15 @@ static std::vector<vpam::NodePtr> everyType() {
     return out;
 }
 
+// Every node of a tree, and whether each child points back to its own parent.
+static bool collect(const vpam::MathNode& node, std::set<const void*>& nodes) {
+    bool linked = nodes.insert(&node).second;
+    for (int i = 0; i < node.childCount(); ++i)
+        if (const auto* child = node.child(i))
+            linked = linked && child->parent() == &node && collect(*child, nodes);
+    return linked;
+}
+
 static vpam::NodePtr nested(int depth) {
     auto out = number("1");
     for (int i = 0; i < depth; ++i) out = row(vpam::makeParen(std::move(out)));
@@ -128,7 +141,7 @@ static vpam::NodePtr sum(int terms) {
 static void freezeTests() {
     auto types = everyType();
     unsigned seen = 0;
-    bool present = true, equal = true, atomic = true;
+    bool present = true, equal = true, atomic = true, apart = true;
     for (const auto& node : types) {
         if (!node) { present = false; continue; }
         seen |= 1u << unsigned(node->type());
@@ -142,6 +155,16 @@ static void freezeTests() {
             equal = false;
             std::printf("  differs: %s\n", dump.c_str());
         }
+        std::set<const void*> source, copy;
+        apart = apart && collect(*node, source) && !frozen.expression->parent() &&
+                collect(*frozen.expression, copy) && copy.size() == source.size();
+        for (const void* each : copy) apart = apart && !source.count(each);
+        strangeError = true;
+        allocationsLeft = 0;
+        const auto strange = freeze(*node);
+        allocationsLeft = -1;
+        strangeError = false;
+        apart = apart && !strange.expression && strange.error == MathErrorCode::InternalFailure;
         // Memory may end at every single allocation of the copy.
         for (long limit = 0;; ++limit) {
             allocationsLeft = limit;
@@ -156,6 +179,7 @@ static void freezeTests() {
     constexpr unsigned count = unsigned(vpam::NodeType::Measurement) + 1;
     check(present && seen == (1u << count) - 1, "the test has every node type");
     check(equal, "a frozen copy of every node type is the same and draws the same");
+    check(apart, "a copy shares no node, links to its own parents, and lets no exception out");
     check(atomic, "a copy without enough memory is OutOfMemory and leaves nothing");
 
     const auto error = [](const vpam::NodePtr& node, EvaluationLimits limits = {}) {
@@ -297,6 +321,26 @@ static void answerTests() {
           "Exact makes no approximation");
     check(ok(rounded) && ok(rounded, AnswerMode::Approximate) && !ok(rounded, AnswerMode::Exact),
           "a number without an exact form answers Auto and Approximate, not Exact");
+    auto decimal = exactAnswer("0.5");
+    decimal.exact->tree.kind = EngineNodeKind::Decimal;
+    auto inside = exactAnswer("-0.5");
+    inside.exact->tree.kind = EngineNodeKind::Neg;
+    inside.exact->tree.children = {decimal.exact->tree};
+    rounded.approximate = decimal.exact;
+    check(!ok(decimal) && !ok(decimal, AnswerMode::Exact) && !ok(inside) && ok(rounded),
+          "a double is never an exact form");
+    const auto transformed = [&](Answer answer, AnswerMode mode) {
+        return consistent(ask(TransformOp{AlgebraTransform::Factor, frozenThird()}, mode),
+                          success(Values{{std::move(answer)}}));
+    };
+    MathResult impossible;
+    impossible.status = MathStatus::EvaluationFailed;
+    impossible.diagnostics.code = MathErrorCode::EngineFailure;
+    check(transformed(exactAnswer("x+1"), AnswerMode::Exact) &&
+              !transformed(both, AnswerMode::Exact) && !transformed(rounded, AnswerMode::Exact) &&
+              consistent(ask(TransformOp{AlgebraTransform::Factor, frozenThird()},
+                             AnswerMode::Exact), impossible),
+          "an exact transform is an exact expression or an error");
     check(ok(exactAnswer("x+1"), AnswerMode::Approximate),
           "an answer that is not a number has no approximation");
 
@@ -379,8 +423,11 @@ static void rootTests() {
           "a set with roots has a kind");
     auto numeric = roots;
     numeric.groups[0].values[0].hasApproximateReal = true;
+    auto quiet = roots;
+    quiet.groups[0].values[0].approximateText = "2.5";
     check(ok(numeric) && !ok(numeric, Completeness::Complete, EngineFallbackReason::None,
-                             AnswerMode::Exact),
+                             AnswerMode::Exact) &&
+              !ok(quiet, Completeness::Complete, EngineFallbackReason::None, AnswerMode::Exact),
           "Exact makes no approximate roots");
     auto number = numeric;
     number.groups[0].values[0].exactText.clear();
@@ -411,6 +458,37 @@ static void rootTests() {
     check(ok(families), "a family is a whole answer");
     RootSet unknown;
     unknown.exactText = "solve(...)";
+    // Every kind with every completeness, with and without members and conditions.
+    using K = SolutionSetKind;
+    using C = Completeness;
+    bool table = true;
+    int allowed = 0;
+    for (int kind = 0; kind <= int(K::Periodic); ++kind)
+        for (int whole = 0; whole <= int(C::TextOnly); ++whole)
+            for (int has = 0; has < 8; ++has) {
+                const bool groups = has & 1, periodic = has & 2, conditions = has & 4;
+                const auto k = K(kind);
+                const auto c = C(whole);
+                RootSet set;
+                set.kind = k;
+                set.exactText = "x = 2";
+                if (groups) set.groups = {{{root}}};
+                if (periodic) set.families = families.families;
+                if (conditions) set.restrictions = roots.restrictions;
+                bool expected = false;
+                if (k == K::Unsupported) expected = c == C::TextOnly && !has;
+                else if (c == C::Complete || c == C::Conditional || c == C::Partial) {
+                    const bool members =
+                        k == K::Solutions ? !periodic && (groups || c == C::Partial)
+                        : k == K::Periodic ? periodic && !groups
+                                           : !groups && !periodic && c != C::Partial;
+                    expected = members && (c == C::Partial || conditions == (c == C::Conditional));
+                }
+                allowed += expected;
+                table = table && expected == ok(set, c, c == C::TextOnly ? reason
+                                                                       : EngineFallbackReason::None);
+            }
+    check(table && allowed == 15, "a kind goes only with its own completeness and members");
     check(!ok(unknown) && ok(unknown, Completeness::TextOnly, reason) &&
               !ok(unknown, Completeness::Partial, reason),
           "a set that is only a text is TextOnly and not Partial");
@@ -427,17 +505,31 @@ static void sampleTests() {
                            std::vector<uint32_t> breaks = {}) {
         return consistent(request, success(Samples{std::move(x), std::move(y), std::move(breaks)}));
     };
-    check(curve({0, 1, 2}, {5, nan, 7}, {1, 2}), "NaN and breaks are allowed in a curve");
-    check(curve({0, 1, 2}, {5, nan, 7}), "NaN needs no break beside it");
-    check(!curve({0, 1, 2}, {5, 6}) && !curve({}, {}), "x and y have the same size");
-    check(!curve({0, 1, 1}, {5, 6, 7}) && !curve({0, nan, 1}, {5, 6, 7}) &&
-              !curve({0, 1}, {5, inf}),
+    check(curve({0, .5, 1}, {5, nan, 7}, {1, 2}), "NaN and breaks are allowed in a curve");
+    check(curve({0, .5, 1}, {5, nan, 7}), "NaN needs no break beside it");
+    check(!curve({0, .5, 1}, {5, 6}) && !curve({}, {}), "x and y have the same size");
+    check(!curve({0, .5, .5, 1}, {5, 6, 7, 8}) && !curve({0, nan, 1}, {5, 6, 7}) &&
+              !curve({0, .5, 1}, {5, inf, 6}),
           "x grows and y is a number or NaN");
-    check(!curve({0, 1, 2}, {5, 6, 7}, {0}) && !curve({0, 1, 2}, {5, 6, 7}, {3}) &&
-              !curve({0, 1, 2}, {5, 6, 7}, {2, 1}) && !curve({0, 1, 2}, {5, 6, 7}, {1, 1}),
+    check(!curve({0, .5, 1}, {5, 6, 7}, {0}) && !curve({0, .5, 1}, {5, 6, 7}, {3}) &&
+              !curve({0, .5, 1}, {5, 6, 7}, {2, 1}) && !curve({0, .5, 1}, {5, 6, 7}, {1, 1}),
           "a break is between two points and listed once");
+    const auto partial = [&](std::vector<double> x) {
+        std::vector<double> y(x.size());
+        return consistent(request, success(Samples{std::move(x), std::move(y), {}},
+                                           Completeness::Partial));
+    };
+    check(!curve({0, 1}, {5, 6}) && !curve({0, .4, 1}, {5, 6, 7}) && !curve({0, .5}, {5, 6}) &&
+              !curve({0, .5, 2}, {5, 6, 7}),
+          "a Complete curve has exactly the points that were asked for");
+    check(partial({0, 1}) && partial({.5}) && partial({}) && !partial({.4}) && !partial({1.5}),
+          "a Partial curve has some of them and no others");
+    std::get<SampleOp>(request.operation).tolerance = .1;
+    check(curve({0, .25, .5, 1}, {5, 6, 7, 8}) && !curve({0, .25, 1}, {5, 6, 7}) &&
+              !curve({0, .5, 1, 2}, {5, 6, 7, 8}) && partial({0, .25}),
+          "a tolerance adds points between them");
     request.context.limits.samplePoints = 3;
-    check(curve({0, 1, 2}, {5, 6, 7}) && !curve({0, 1, 2, 3}, {5, 6, 7, 8}),
+    check(curve({0, .5, 1}, {5, 6, 7}) && !curve({0, .25, .5, 1}, {5, 6, 7, 8}),
           "extra points of a tolerance stay under the limit");
 
     SampleGrid grid{2, 3, 0, 1, 0, 1, {1, 2, 3, 4, 5, nan}};
@@ -519,8 +611,9 @@ static void requestTests() {
     const double huge = std::numeric_limits<double>::max();
     check(range(1e15, 1e15 + 320, 320) == MathErrorCode::None &&
               range(1e16, 1e16 + 320, 320) == MathErrorCode::InvalidRequest &&
-              range(1, std::nextafter(1, 2), 2) == MathErrorCode::InvalidRequest &&
-              range(0, 5e-324, 2) == MathErrorCode::InvalidRequest &&
+              range(1, std::nextafter(1, 2), 2) == MathErrorCode::None &&
+              range(1, std::nextafter(1, 2), 3) == MathErrorCode::InvalidRequest &&
+              range(0, 5e-324, 2) == MathErrorCode::None &&
               range(0, 1e-300, 320) == MathErrorCode::None &&
               range(-huge, huge, 320) == MathErrorCode::InvalidRequest,
           "a range has room for different points");
@@ -529,22 +622,24 @@ static void requestTests() {
     check(validate(ask(sample)) == MathErrorCode::InvalidRequest, "also the second range");
     // At the smallest accepted step the usual formulas give different points.
     bool growing = true;
-    unsigned tried = 0;
+    unsigned tried = 0, refused = 0;
     std::mt19937_64 random(1);
     for (int i = 0; i < 20000; ++i) {
         const double from = std::ldexp(double(int64_t(random())), int(random() % 80) - 70);
         const uint16_t points = uint16_t(2 + random() % 600);
         const double unit = std::nextafter(std::fabs(from), huge) - std::fabs(from);
-        const double to = from + unit * (points - 1) * (4 + double(random() % 1000) / 80);
-        if (range(from, to, points) != MathErrorCode::None) continue;
-        ++tried;
-        const double step = (to - from) / (points - 1);
+        // From steps that rounding joins to steps that it cannot.
+        const double to = from + unit * (points - 1) * (double(random() % 1000) / 250);
+        if (!(from < to)) continue;
+        const SampleRange asked{from, to, points};
+        bool different = sampleAt(asked, 0) == from && sampleAt(asked, points - 1) == to;
         for (int k = 1; k < points; ++k)
-            growing = growing && from + step * k > from + step * (k - 1) &&
-                      from + (to - from) * k / (points - 1) >
-                          from + (to - from) * (k - 1) / (points - 1);
+            different = different && sampleAt(asked, uint16_t(k)) > sampleAt(asked, uint16_t(k - 1));
+        growing = growing && different == (range(from, to, points) == MathErrorCode::None);
+        ++(different ? tried : refused);
     }
-    check(growing && tried > 1000, "accepted ranges give growing coordinates");
+    check(growing && tried > 1000 && refused > 1000,
+          "a range is accepted exactly when all its coordinates are different");
 
     EvaluationRequest request;
     request.operation = EvaluateOp{e};
@@ -608,7 +703,74 @@ static uint32_t sizeOf(const MathResult& result) {
     return low;
 }
 
+static EngineResultNode wrapped(EngineResultNode inner) {
+    EngineResultNode node;
+    node.kind = EngineNodeKind::Neg;
+    node.children.push_back(std::move(inner));
+    return node;
+}
+
+// One place in a result where a text can be, added to an otherwise full result.
+static void everyTextCounts() {
+    const std::string text(1000, 'a');
+    auto value = std::make_shared<quantity::Value>();
+    const auto roots = [](auto change) {
+        RootSet set;
+        set.groups.push_back({{StructuredSolution{}}});
+        set.families.resize(1);
+        set.restrictions.resize(1);
+        set.bindings.resize(1);
+        set.groups[0].values[0].exactValue = wrapped(wrapped({}));
+        set.families[0].offsetValue = set.families[0].periodValue = wrapped(wrapped({}));
+        set.restrictions[0].expression = wrapped(wrapped({}));
+        change(set);
+        return sizeOf(success(set));
+    };
+    const auto values = [](auto change) {
+        Answer answer;
+        answer.exact = answer.approximate = MathValue{wrapped(wrapped({})), nullptr};
+        change(answer);
+        return sizeOf(success(Values{{Answer{}, answer}}));
+    };
+    const auto deep = [](EngineResultNode& node) -> std::string& {
+        return node.children[0].children[0].text;
+    };
+    const uint32_t set = roots([](RootSet&) {}), answer = values([](Answer&) {});
+    const uint32_t sizes[] = {
+        roots([&](RootSet& s) { s.exactText = text; }),
+        roots([&](RootSet& s) { s.groups[0].values[0].variable = text; }),
+        roots([&](RootSet& s) { s.groups[0].values[0].exactText = text; }),
+        roots([&](RootSet& s) { s.groups[0].values[0].approximateText = text; }),
+        roots([&](RootSet& s) { deep(s.groups[0].values[0].exactValue) = text; }),
+        roots([&](RootSet& s) { s.families[0].variable = text; }),
+        roots([&](RootSet& s) { s.families[0].lhs = text; }),
+        roots([&](RootSet& s) { s.families[0].offset = text; }),
+        roots([&](RootSet& s) { s.families[0].period = text; }),
+        roots([&](RootSet& s) { deep(s.families[0].offsetValue) = text; }),
+        roots([&](RootSet& s) { deep(s.families[0].periodValue) = text; }),
+        roots([&](RootSet& s) { s.restrictions[0].exactText = text; }),
+        roots([&](RootSet& s) { deep(s.restrictions[0].expression) = text; }),
+        roots([&](RootSet& s) { s.bindings[0].name = text; }),
+        roots([&](RootSet& s) { s.bindings[0].value = text; }),
+    };
+    bool all = true;
+    for (const uint32_t size : sizes) all = all && size == set + 1000;
+    const uint32_t answers[] = {
+        values([&](Answer& a) { a.exactText = text; }),
+        values([&](Answer& a) { a.approximateText = text; }),
+        values([&](Answer& a) { deep(a.exact->tree) = text; }),
+        values([&](Answer& a) { deep(a.approximate->tree) = text; }),
+    };
+    for (const uint32_t size : answers) all = all && size == answer + 1000;
+    value->coefficient = text;
+    for (auto form : {&Answer::exact, &Answer::approximate})
+        all = all && values([&](Answer& a) { (a.*form)->quantity = value; }) ==
+                         answer + 1000 + kElementBytes;
+    check(all, "every text in every part of a result counts");
+}
+
 static void budgetTests() {
+    everyTextCounts();
     constexpr uint32_t e = kElementBytes;
     check(sizeOf(MathResult{}) == 0 && withinResultBudget(MathResult{}, 0), "nothing takes nothing");
     auto answer = exactAnswer("12345");
@@ -669,6 +831,25 @@ static void budgetTests() {
         out.exact = MathValue{std::move(node), nullptr};
         return success(Values{{out}});
     };
+    // Steps have their own limit, which holds whatever the budget is.
+    auto steps = std::make_shared<tutor::Derivation>();
+    set.steps = steps;
+    check(sizeOf(success(set)) == expected, "steps are not part of the budget");
+    steps->diagnostic.assign(tutor::Limits::retainedBytes, 'a');
+    check(!withinResultBudget(success(set), UINT32_MAX), "steps over their own limit are refused");
+    // Each tree is small enough, all of them together are not.
+    RootSet forest;
+    forest.kind = SolutionSetKind::Solutions;
+    StructuredSolution tall;
+    tall.exactText = "2";
+    tall.exactValue.kind = EngineNodeKind::Add;
+    tall.exactValue.children.assign(limits::kMaxResultNodes - 1, integer("2").tree);
+    forest.groups.assign(100, StructuredSolutionGroup{{tall}});
+    const auto solve = ask(SolveOp{{{frozenThird(), frozenThird()}}, {"x"}});
+    const bool few = consistent(solve, success(forest));
+    forest.groups.assign(200, StructuredSolutionGroup{{tall}});
+    check(few && !consistent(solve, success(forest)), "many trees share one budget");
+
     check(withinResultBudget(chain(kDeepestTree), UINT32_MAX) &&
               !withinResultBudget(chain(kDeepestTree + 1), UINT32_MAX),
           "a tree too deep for the stack is refused");

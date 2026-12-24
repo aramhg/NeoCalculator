@@ -175,6 +175,12 @@ enum class AnswerMode : uint8_t {
 ///   EngineFailure          an engine does, but not for this expression; a more
 ///                          exact code when the reason is known
 ///   the DomainError codes  the value does not exist in the domain
+/// An exact tree has no Decimal node in any mode, because that is a double.
+///
+/// The modes are the same for a TransformOp, whose answer is an expression. Exact
+/// gives an exact symbolic expression, no approximate form, and the codes above
+/// when that is not possible. An expression that already has the form, such as a
+/// polynomial without factors, is the answer: Success and Complete.
 
 struct VariableValue {
     char name = 0;              // A-F, M, vpam::VAR_ANS, vpam::VAR_PREANS
@@ -232,13 +238,18 @@ struct IntegralOp {
     std::string variable = "x";
     MathExpression lower, upper;   // both empty: an antiderivative; one: invalid
 };
-/// Finite, from < to, and to - from is finite too. Both ends are points. The
-/// step is at least 8 units in the last place of the larger end, so that rounding
-/// never makes two coordinates equal; a smaller one is InvalidRequest.
+/// Finite, from < to, and to - from is finite too. Both ends are points. When
+/// rounding makes two neighbours equal, the request is InvalidRequest: validate()
+/// calculates every coordinate and compares it with the one before.
 struct SampleRange {
     double from = 0.0, to = 0.0;
     uint16_t points = 0;           // at least 2
 };
+/// Coordinate number index, the only formula for it, in double and never by adding
+/// steps: from + index * ((to - from) / (points - 1)), and exactly to at the end.
+/// Engines and applications call this one.
+double sampleAt(const SampleRange& range, uint16_t index) noexcept;
+
 struct SampleOp {
     MathExpression expression;
     std::string variable = "x";
@@ -339,6 +350,15 @@ using MathSteps = tutor::Derivation;
 ///   exactText is empty   found only as a number: hasApproximateReal and
 ///                        approximateText are set. A usual root, no fallback;
 ///                        not in AnswerMode::Exact
+///
+/// The pairs that exist; "conditions" is a filled list of restrictions:
+///   Solutions     Complete, Conditional: groups. Partial: groups or none
+///   Periodic      Complete, Conditional, Partial: families
+///   NoSolution    Complete, Conditional: no groups, no families
+///   AllValues     Complete, Conditional: no groups, no families
+///   Unsupported   TextOnly: exactText, no groups, families or conditions
+/// Conditional needs conditions, Complete has none, Partial may have them.
+/// Unevaluated is never a set.
 struct RootSet {
     SolutionSetKind kind = SolutionSetKind::Unsupported;   // what kind of set
     std::vector<StructuredSolutionGroup> groups;       // Solutions: the roots
@@ -354,6 +374,8 @@ struct RootSet {
 /// tolerance the engine adds points, but never goes over samplePoints: it stops
 /// there even if the tolerance is not reached, and the result is Partial. A new
 /// point that rounds to the x of its neighbour is not added.
+/// Every x is in the range. Without a tolerance each is one of sampleAt(), and with
+/// one there may be others between them. Complete has all of sampleAt().
 /// NaN and breaks are independent: a NaN already interrupts the line, so it needs
 /// no break beside it.
 struct Samples {
@@ -392,9 +414,10 @@ struct MathResult {
 ///   every answer, node, root, family,  kElementBytes for each: they hold numbers
 ///   restriction, binding, quantity     and flags, and their count has no other limit
 ///   and source of an uncertainty
-/// Not counted: MathSteps, which the tutor keeps under its own limit of 64 KB, and
-/// the fixed fields of MathResult and of the payload. A tree deeper than
-/// kDeepestTree is not within any budget.
+/// So every node of every tree counts, and many small trees cannot pass together.
+/// Not counted: the fixed fields of MathResult and of the payload, and MathSteps.
+/// Those have a limit of their own, tutor::Limits::retainedBytes, and steps over
+/// it are not within any budget, nor is a tree deeper than kDeepestTree.
 ///
 /// The worker asks this first and answers ResultTooLarge when it is false.
 inline constexpr uint32_t kElementBytes = 64;

@@ -3,7 +3,8 @@
 """Who may include what around the math API.
 
 1. src/math/api reaches no engine, no tutor, no display and no board header,
-   directly or through another header.
+   directly or through another header. Only MathApi.cpp reads the tutor's steps,
+   to measure them.
 2. math/tutor/Derivation.h, which the API names, reaches no display either.
 3. Only the files in api_exceptions.txt include an engine from the application
    side. A new one is an error, and so is a line that is no longer needed, so
@@ -74,7 +75,9 @@ def main():
     api = [f.relative_to(src).as_posix() for f in sorted((src / "math/api").iterdir())
            if f.suffix in SOURCES]
     errors = [] if api else ["src/math/api is empty"]
-    errors += chain_errors(src, api)
+    measures = "math/api/MathApi.cpp"
+    errors += chain_errors(src, [file for file in api if file != measures])
+    errors += chain_errors(src, [measures], ("math/tutor/", "esp_heap_caps.h"))
     # MathSteps is this type. It stays a container of steps, without a screen.
     errors += chain_errors(src, ["math/tutor/Derivation.h"],
                            ("math/tutor/", "esp_heap_caps.h"))

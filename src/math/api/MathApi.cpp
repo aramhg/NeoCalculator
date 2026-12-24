@@ -19,6 +19,7 @@
  */
 
 #include "MathApi.h"
+#include "../tutor/RetainedBytes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -82,12 +83,16 @@ bool filled(const EvaluationLimits& l) {
            l.resultDepth && l.samplePoints && l.timeMs && l.resultBytes && l.engineBytes;
 }
 
-// Every way to calculate a point is wrong by a few units in the last place.
+// Calculated, not assumed: at most 65535 points, usually 320.
 bool distinct(const SampleRange& range) {
-    const double length = range.to - range.from;
-    const double end = std::max(std::fabs(range.from), std::fabs(range.to));
-    const double unit = end - std::nextafter(end, 0.0);
-    return std::isfinite(length) && length / (range.points - 1) >= 8.0 * unit;
+    if (!std::isfinite(range.to - range.from)) return false;
+    double previous = range.from;
+    for (uint32_t i = 1; i < range.points; ++i) {
+        const double x = sampleAt(range, uint16_t(i));
+        if (!(x > previous)) return false;
+        previous = x;
+    }
+    return true;
 }
 
 bool filled(const SampleRange& range) {
@@ -220,7 +225,7 @@ struct Budget {
             if (!element(condition.exactText) || !tree(condition.expression)) return false;
         for (const auto& binding : set.bindings)
             if (!element(binding.name, binding.value)) return false;
-        return true;
+        return !set.steps || tutor::retainedBytes(*set.steps) <= tutor::Limits::retainedBytes;
     }
     bool operator()(const Samples& samples) {
         return take(samples.x.size(), 8) && take(samples.y.size(), 8) &&
@@ -236,35 +241,36 @@ struct Agrees {
     bool textInstead = false;   // some value has a text and no tree
 
     // Counts depth from 0 at the root, as the conversion from an engine does.
-    bool whole(const EngineResultNode& node, uint32_t& nodes, unsigned depth = 0) const {
+    bool whole(const EngineResultNode& node, bool exact, uint32_t& nodes, unsigned depth) const {
         const auto& limits = request.context.limits;
-        if (node.kind == EngineNodeKind::Unsupported || ++nodes > limits.resultNodes ||
+        if (node.kind == EngineNodeKind::Unsupported ||
+            (exact && node.kind == EngineNodeKind::Decimal) || ++nodes > limits.resultNodes ||
             depth > limits.resultDepth)
             return false;
         return std::all_of(node.children.begin(), node.children.end(),
                            [&](const EngineResultNode& child) {
-                               return whole(child, nodes, depth + 1);
+                               return whole(child, exact, nodes, depth + 1);
                            });
     }
-    bool whole(const EngineResultNode& node) const {
+    bool whole(const EngineResultNode& node, bool exact) const {
         uint32_t nodes = 0;
-        return whole(node, nodes);
+        return whole(node, exact, nodes, 0);
     }
     // One form of an answer: found with a tree, found as a text, or not found.
-    bool form(const std::optional<MathValue>& value, const std::string& text) {
-        if (value) return !text.empty() && whole(value->tree);
+    bool form(const std::optional<MathValue>& value, const std::string& text, bool exact) {
+        if (value) return !text.empty() && whole(value->tree, exact);
         if (!text.empty()) textInstead = true;
         return true;
     }
     // A member of a set: a whole tree, or an Unsupported node and a text.
     bool member(const EngineResultNode& tree, const std::string& text) {
         if (text.empty()) return false;
-        if (tree.kind != EngineNodeKind::Unsupported) return whole(tree);
+        if (tree.kind != EngineNodeKind::Unsupported) return whole(tree, true);
         return textInstead = true;
     }
     bool root(const StructuredSolution& root) {
         const bool number = root.hasApproximateReal && !root.approximateText.empty();
-        if (exactOnly() && root.hasApproximateReal) return false;
+        if (exactOnly() && (root.hasApproximateReal || !root.approximateText.empty())) return false;
         if (root.exactText.empty())   // found only as a number
             return number && root.exactValue.kind == EngineNodeKind::Unsupported;
         return member(root.exactValue, root.exactText);
@@ -282,8 +288,8 @@ struct Agrees {
             is(Completeness::Conditional) || is(Completeness::Partial))
             return false;
         for (const auto& item : values.items) {
-            if (!form(item.exact, item.exactText) ||
-                !form(item.approximate, item.approximateText))
+            if (!form(item.exact, item.exactText, true) ||
+                !form(item.approximate, item.approximateText, false))
                 return false;
             if (item.exactText.empty() && (exactOnly() || item.approximateText.empty()))
                 return false;
@@ -330,8 +336,19 @@ struct Agrees {
             x.size() != samples.y.size() || x.size() > request.context.limits.samplePoints ||
             !points(samples.y) || (x.empty() && is(Completeness::Complete)))
             return false;
-        for (size_t i = 0; i < x.size(); ++i)
-            if (!std::isfinite(x[i]) || (i && x[i] <= x[i - 1])) return false;
+        const auto& range = op->range;
+        uint32_t next = 0;   // of the evenly spaced points
+        bool all = true;
+        for (size_t i = 0; i < x.size(); ++i) {
+            if (!(x[i] >= range.from && x[i] <= range.to) || (i && x[i] <= x[i - 1])) return false;
+            while (next < range.points && sampleAt(range, uint16_t(next)) < x[i]) {
+                all = false;
+                ++next;
+            }
+            if (next < range.points && sampleAt(range, uint16_t(next)) == x[i]) ++next;
+            else if (op->tolerance == 0.0) return false;
+        }
+        if (is(Completeness::Complete) && !(all && next == range.points)) return false;
         uint32_t previous = 0;
         for (const uint32_t index : samples.breaks) {
             if (index <= previous || index >= x.size()) return false;
@@ -370,6 +387,12 @@ MathStatus statusOf(MathErrorCode code) noexcept {
         case MathErrorCode::InternalFailure: break;
     }
     return MathStatus::InternalError;
+}
+
+double sampleAt(const SampleRange& range, uint16_t index) noexcept {
+    if (index == 0) return range.from;
+    if (index + 1 >= range.points) return range.to;
+    return range.from + index * ((range.to - range.from) / (range.points - 1));
 }
 
 Frozen freeze(const vpam::MathNode& authored, const EvaluationLimits& limits) noexcept {

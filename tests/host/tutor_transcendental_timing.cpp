@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host diagnostics only. Logging and extra independent replay are outside timers.
 #include "math/giac/GiacEngine.h"
+#include "math/tutor/RetainedBytes.h"
 #include <chrono>
 #include <cstdio>
 bool setting_complex_enabled=false;
