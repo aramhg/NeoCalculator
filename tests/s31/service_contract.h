@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The rules of IMathService as checks. Every implementation runs them: the small
-// one in api_test.cpp now, the math worker when it exists.
+// The rules of IMathService as checks, for every implementation.
 #pragma once
 
 #include <chrono>

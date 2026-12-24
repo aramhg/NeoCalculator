@@ -37,6 +37,7 @@ g++ -std=gnu++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize
     "$root/src/math/api/MathApi.cpp" \
     "$root/src/math/api/NodeShape.cpp" \
     "$root/src/math/api/NumberBounds.cpp" \
+    "$root/src/math/service/MathService.cpp" \
     "$root/src/math/MathAST.cpp" \
     "$root"/src/math/font/*.cpp \
     -pthread -o "$out/api_test"

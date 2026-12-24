@@ -20,7 +20,7 @@ INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 FORBIDDEN_DIRS = ("math/giac/", "math/engines/", "math/tutor/", "math/cas/",
                   "apps/", "ui/", "display/", "drivers/", "hal/", "board/")
 FORBIDDEN_SYSTEM = re.compile(r"(lvgl|lv_|Arduino|esp_|freertos|giac)")
-ENGINES = re.compile(r"math/(giac/|engines/|cas/(?!PSRAMAllocator)|(CalculationEngine|MathEvaluator|Evaluator|"
+ENGINES = re.compile(r"math/(giac/|engines/|service/|cas/(?!PSRAMAllocator)|(CalculationEngine|MathEvaluator|Evaluator|"
                      r"EquationSolver|MathAnalysis|GiacBridge)\.h$)"
                      r"|apps/(Matrix|Stats|Regression|Prob)Engine\.h$")
 APPLICATIONS = ("apps", "ui", "input", "main.cpp", "SystemApp.cpp", "SystemApp.h")

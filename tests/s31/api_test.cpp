@@ -6,11 +6,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <condition_variable>
-#include <deque>
+#include <functional>
 #include <limits>
-#include <map>
-#include <mutex>
 #include <new>
 #include <random>
 #include <set>
@@ -19,6 +16,7 @@
 
 #include "math/api/NumberBounds.h"
 #include "math/engines/MathEngines.h"
+#include "math/service/MathService.h"
 #include "math/tutor/RetainedBytes.h"
 #include "service_contract.h"
 
@@ -1915,123 +1913,203 @@ static void ownershipTests() {
           "an engine has only the abilities it names");
 }
 
-// The smallest service that keeps the contract: one worker thread, one lock.
-class QueueService : public IMathService {
-public:
-    QueueService() : worker_([this] { work(); }) {}
-    ~QueueService() override {
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
-        }
-        changed_.notify_all();
-        worker_.join();
-    }
-    ClientId open() override {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        clients_[++lastClient_];
-        return lastClient_;
-    }
-    void close(ClientId client) override {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        clients_.erase(client);
-        for (auto it = queue_.begin(); it != queue_.end();)
-            it = it->second.client == client ? queue_.erase(it) : it + 1;
-        changed_.notify_all();
-    }
-    RequestId submit(EvaluationRequest request) override {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        if (!clients_.count(request.client)) return 0;
-        queue_.emplace_back(++lastRequest_, std::move(request));
-        changed_.notify_all();
-        return lastRequest_;
-    }
-    void cancel(RequestId id) override {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        for (auto it = queue_.begin(); it != queue_.end(); ++it) {
-            if (it->first != id) continue;
-            publish(id, it->second.client, cancelled());
-            queue_.erase(it);
-            return;
-        }
-        if (running_ == id) {
-            running_ = 0;   // its result is dropped
-            publish(id, runningClient_, cancelled());
-            return;
-        }
-        for (auto& client : clients_)
-            for (auto& result : client.second)
-                if (result.id == id) {
-                    result = cancelled();
-                    result.id = id;
-                    result.client = client.first;
-                }
-    }
-    bool poll(ClientId client, MathResult& out) override {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        const auto found = clients_.find(client);
-        if (found == clients_.end() || found->second.empty()) return false;
-        out = std::move(found->second.front());
-        found->second.pop_front();
-        return true;
-    }
-    void settle() {
-        std::unique_lock<std::mutex> lock(mutex_);
-        changed_.wait(lock, [this] { return queue_.empty() && !busy_; });
-    }
+// ── MathService ─────────────────────────────────────────────────────────
 
-private:
-    static MathResult cancelled() {
-        MathResult result;
-        result.status = MathStatus::Cancelled;
-        result.diagnostics.code = MathErrorCode::None;
-        return result;
-    }
-    // Under the lock. A closed client gets nothing.
-    void publish(RequestId id, ClientId client, MathResult result) {
-        const auto found = clients_.find(client);
-        if (found == clients_.end()) return;
-        result.id = id;
-        result.client = client;
-        found->second.push_back(std::move(result));
-    }
-    MathResult calculate(const EvaluationRequest& request) {
-        MathResult result;
-        result.diagnostics.code = validate(request);
-        result.status = statusOf(result.diagnostics.code);
-        if (result.status == MathStatus::Success)
-            result = engine_.evaluate(std::get<EvaluateOp>(request.operation), request.context);
-        return consistent(request, result) ? result : MathResult{};
-    }
-    void work() {
-        std::unique_lock<std::mutex> lock(mutex_);
-        for (;;) {
-            changed_.wait(lock, [this] { return stop_ || !queue_.empty(); });
-            if (stop_) return;
-            const auto [id, request] = std::move(queue_.front());
-            queue_.pop_front();
-            running_ = id;
-            runningClient_ = request.client;
-            busy_ = true;
-            lock.unlock();
-            auto result = calculate(request);
-            lock.lock();
-            if (running_ == id) publish(id, request.client, std::move(result));
-            running_ = 0;
-            busy_ = false;
-            changed_.notify_all();
-        }
-    }
-    EchoEngine engine_;
-    std::mutex mutex_;
-    std::condition_variable changed_;
-    std::deque<std::pair<RequestId, EvaluationRequest>> queue_;
-    std::map<ClientId, std::deque<MathResult>> clients_;
-    ClientId lastClient_ = 0, runningClient_ = 0;
-    RequestId lastRequest_ = 0, running_ = 0;
-    bool busy_ = false, stop_ = false;
-    std::thread worker_;   // last: it uses the others
+// Does what the test tells it, and counts the calls of each ability.
+struct ScriptedEngine : IMathEngine, ISolver, IDifferentiator, IIntegrator, IFunctionSampler {
+    std::function<MathResult()> answer = [] { return success(Values{{exactAnswer("7")}}); };
+    bool abilities = false;
+    int evaluated = 0, transformed = 0, solved = 0, differentiated = 0, integrated = 0, sampled = 0;
+
+    const char* name() const override { return "scripted"; }
+    MathResult count(int& calls) { ++calls; return answer(); }
+    MathResult evaluate(const EvaluateOp&, const EvaluationContext&) override { return count(evaluated); }
+    MathResult transform(const TransformOp&, const EvaluationContext&) override { return count(transformed); }
+    MathResult solve(const SolveOp&, const EvaluationContext&) override { return count(solved); }
+    MathResult differentiate(const DerivativeOp&, const EvaluationContext&) override { return count(differentiated); }
+    MathResult integrate(const IntegralOp&, const EvaluationContext&) override { return count(integrated); }
+    MathResult sample(const SampleOp&, const EvaluationContext&) override { return count(sampled); }
+    ISolver* solver() override { return abilities ? this : nullptr; }
+    IDifferentiator* differentiator() override { return abilities ? this : nullptr; }
+    IIntegrator* integrator() override { return abilities ? this : nullptr; }
+    IFunctionSampler* sampler() override { return abilities ? this : nullptr; }
 };
+
+static MathResult refusal(MathErrorCode code) {
+    MathResult result;
+    result.status = statusOf(code);
+    result.diagnostics.code = code;
+    return result;
+}
+
+static void serviceQueue() {
+    ScriptedEngine engine;
+    MathService service({&engine});
+    MathResult result;
+    std::vector<ClientId> clients;
+    for (size_t i = 0; i < MathService::kMaxClients; ++i) clients.push_back(service.open());
+    check(clients.back() && !service.open(), "no room for one more client");
+    service.close(clients.back());
+    const ClientId again = service.open();
+    check(again && again != clients.back(), "a closed client makes room, its number does not come back");
+
+    const auto submit = [&](ClientId client) {
+        auto request = thirdRequest();
+        request.client = client;
+        return service.submit(std::move(request));
+    };
+    check(!submit(0) && !submit(clients.back()) && !submit(12345), "only an open client can ask");
+    std::vector<RequestId> ids;
+    for (size_t i = 0; i < MathService::kMaxRequests; ++i) ids.push_back(submit(clients[i % 2]));
+    check(ids.back() && !submit(clients[0]) && service.busy(), "the queue is full");
+    service.cancel(ids[2]);
+    check(!submit(clients[0]), "an unread result keeps its place");
+    check(service.poll(clients[0], result) && result.id == ids[2] && result.status == MathStatus::Cancelled &&
+              !engine.evaluated, "a cancelled request is answered without a calculation");
+    const RequestId late = submit(clients[2]);
+    check(late > ids.back(), "a read result makes room");
+    while (service.runOne()) {}
+    check(!service.busy() && engine.evaluated == int(MathService::kMaxRequests), "every request ran once");
+    std::vector<RequestId> read;
+    while (service.poll(clients[0], result)) read.push_back(result.id);
+    check(read == std::vector<RequestId>{ids[0], ids[4], ids[6]}, "results come in the order of the requests");
+    service.close(clients[1]);
+    check(!service.poll(clients[1], result) && service.poll(clients[2], result) && result.id == late,
+          "close drops the results of its client only");
+    for (size_t i = 0; i < MathService::kMaxRequests; ++i) check(submit(clients[0]) != 0, "every place is free again");
+
+    // Nothing after submit() needs memory.
+    auto request = thirdRequest();
+    request.client = clients[0];
+    service.close(clients[0]);
+    request.client = clients[3];
+    bool enough = true;
+    allocationsLeft = 0;
+    try {
+        const RequestId one = service.submit(std::move(request));
+        service.cancel(one);
+        enough = service.poll(clients[3], result) && result.id == one && result.status == MathStatus::Cancelled;
+        service.close(clients[3]);
+    } catch (...) {
+        enough = false;
+    }
+    allocationsLeft = -1;
+    check(enough, "submit, cancel, poll and close need no memory");
+
+    // The answer comes at the moment the application gives up.
+    const ClientId last = clients[2];
+    RequestId running = 0;
+    engine.answer = [&] {
+        service.cancel(running);
+        return success(Values{{exactAnswer("7")}});
+    };
+    running = submit(last);
+    service.runOne();
+    check(service.poll(last, result) && result.id == running && result.status == MathStatus::Cancelled &&
+              result.payload.index() == 0 && !service.poll(last, result),
+          "a request cancelled while it runs gives only Cancelled");
+    engine.answer = [&] {
+        service.close(last);
+        return success(Values{{exactAnswer("7")}});
+    };
+    submit(last);
+    service.runOne();
+    check(!service.poll(last, result) && !service.busy(), "a client closed while its request runs gets nothing");
+}
+
+static void serviceEngines() {
+    ScriptedEngine first, second;
+    MathService service({&first, &second});
+    const ClientId client = service.open();
+    const auto run = [&](EvaluationRequest request) {
+        request.client = client;
+        MathResult result;
+        const RequestId id = service.submit(std::move(request));
+        service.runOne();
+        check(id && service.poll(client, result) && result.id == id && result.client == client,
+              "one result for one request");
+        return result;
+    };
+    const auto calls = [&](MathResult (*reply)(), bool* other = nullptr) {
+        first.answer = reply;
+        second.evaluated = 0;
+        const auto result = run(thirdRequest());
+        if (other) *other = second.evaluated > 0;
+        return result;
+    };
+    bool other = false;
+    auto result = calls([] { return success(Values{{exactAnswer("5")}}); }, &other);
+    check(result.status == MathStatus::Success && !other && !result.diagnostics.alternativeMethod,
+          "the first engine is enough");
+    result = calls([] { return refusal(MathErrorCode::UnsupportedOperation); }, &other);
+    check(result.status == MathStatus::Success && other && !result.diagnostics.alternativeMethod,
+          "an engine without the operation is passed over");
+    for (const auto reply : {+[] { return refusal(MathErrorCode::EngineFailure); },
+                             +[] { return refusal(MathErrorCode::ConvergenceFailure); }}) {
+        result = calls(reply, &other);
+        check(result.status == MathStatus::Success && other && result.diagnostics.alternativeMethod,
+              "another engine answers after a failure, and the result says so");
+    }
+    for (const auto reply : {+[] { return refusal(MathErrorCode::DivisionByZero); },
+                             +[] { return refusal(MathErrorCode::Timeout); },
+                             +[] { return refusal(MathErrorCode::ParseError); }}) {
+        result = calls(reply, &other);
+        check(result.status == statusOf(result.diagnostics.code) && result.status != MathStatus::Success && !other,
+              "a failure that another engine cannot change is the answer");
+    }
+    result = calls([]() -> MathResult { throw std::bad_alloc(); }, &other);
+    check(result.diagnostics.code == MathErrorCode::OutOfMemory && !other, "no memory in an engine");
+    result = calls([]() -> MathResult { throw 1; }, &other);
+    check(result.diagnostics.code == MathErrorCode::InternalFailure && !other, "an exception does not get out");
+    for (const auto reply : {+[] { return MathResult{}; }, +[] { return success(Values{}); },
+                             +[] { return success(RootSet{}); },
+                             +[] { MathResult r; r.status = MathStatus::Cancelled;
+                                   r.diagnostics.code = MathErrorCode::None; return r; }}) {
+        result = calls(reply, &other);
+        check(result.status == MathStatus::InternalError && result.payload.index() == 0 && !other,
+              "a result that breaks a rule is not published");
+    }
+    result = calls([] { return success(Values{{exactAnswer(std::string(3u << 20, '7').c_str())}}); });
+    check(result.diagnostics.code == MathErrorCode::ResultTooLarge, "a result over the budget is not published");
+    result = calls([] { auto r = refusal(MathErrorCode::InvalidDomain);
+                        r.diagnostics.text.assign(3u << 20, 'x'); return r; });
+    check(result.diagnostics.code == MathErrorCode::InvalidDomain && result.diagnostics.text.empty(),
+          "a reason that is too long leaves its code");
+
+    second.answer = [] { return refusal(MathErrorCode::UnsupportedOperation); };
+    result = calls([] { return refusal(MathErrorCode::EngineFailure); }, &other);
+    check(result.diagnostics.code == MathErrorCode::EngineFailure && other, "the engine that tried gives the reason");
+    second.answer = [] { return refusal(MathErrorCode::ConvergenceFailure); };
+    result = calls([] { return refusal(MathErrorCode::UnsupportedOperation); });
+    check(result.diagnostics.code == MathErrorCode::ConvergenceFailure, "also when it was not the first");
+
+    // Every operation goes to its own ability, of the first engine that has it.
+    second.abilities = true;
+    first.answer = second.answer = [] { return refusal(MathErrorCode::InvalidDomain); };
+    first.transformed = 0;
+    const auto e = frozenThird();
+    SampleOp sample;
+    sample.expression = e;
+    sample.range = {0, 1, 5};
+    run(ask(TransformOp{AlgebraTransform::Simplify, e}));
+    run(ask(SolveOp{{{e, e}}, {"x"}}));
+    run(ask(DerivativeOp{e, "x", {}}));
+    run(ask(IntegralOp{e, "x", {}, {}}));
+    run(ask(sample));
+    check(first.transformed == 1 && !second.transformed && second.solved == 1 && second.differentiated == 1 &&
+              second.integrated == 1 && second.sampled == 1 && !first.solved && !first.sampled,
+          "each operation reaches its ability");
+    first.evaluated = 0;
+    check(run(ask(EvaluateOp{})).diagnostics.code == MathErrorCode::InvalidRequest && !first.evaluated,
+          "an invalid request does not reach an engine");
+    MathService none({});
+    auto request = thirdRequest();
+    request.client = none.open();
+    none.submit(std::move(request));
+    none.runOne();
+    check(none.poll(1, result) && result.diagnostics.code == MathErrorCode::UnsupportedOperation,
+          "without an engine nothing is supported");
+}
 
 int main() {
     freezeTests();
@@ -2051,11 +2129,17 @@ int main() {
     quantityMatrix();
     budgetTests();
     stepsTests();
+    serviceQueue();
+    serviceEngines();
     {
-        QueueService service;
-        const auto settle = [&] { service.settle(); };
+        EchoEngine engine;
+        MathService service({&engine});
+        std::thread worker([&] { service.work(); });
+        const auto settle = [&] { while (service.busy()) std::this_thread::yield(); };
         servicecontract::run(service, settle, thirdRequest, check);
         servicecontract::race(service, settle, thirdRequest, check);
+        service.stop();
+        worker.join();
     }
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;

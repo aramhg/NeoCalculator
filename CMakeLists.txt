@@ -61,6 +61,7 @@ numos_s31_test(api_test
     src/math/api/MathApi.cpp
     src/math/api/NodeShape.cpp
     src/math/api/NumberBounds.cpp
+    src/math/service/MathService.cpp
     src/math/MathAST.cpp
     ${FONT_SOURCES})
 find_package(Threads REQUIRED)
