@@ -469,6 +469,15 @@ void nestedRootsEnd() {
            std::cbrt(1 + std::cbrt(2.0)) + std::cbrt(2 + std::cbrt(2.0)));
     number("sqrt(1+sqrt(2))+sqrt(1+sqrt(3))+sqrt(1+sqrt(5))", p + q + std::sqrt(1 + std::sqrt(5.0)));
     values(run(EvaluateOp{ex("sqrt(2+sqrt(3))+sqrt(2-sqrt(3))")}), "sqrt(6)", nullptr, "two nested roots are one");
+    // GIAC-10: these became rootof(...), which has no tree.
+    for (const char* f : {"2*sqrt(1+sqrt(x))", "x*sqrt(1+sqrt(x))", "frac(4,3)*sqrt(1+sqrt(2+x))",
+                          "frac(1,sqrt(1+x))+frac(1,sqrt(1+sqrt(4+x)))"}) {
+        const auto r = run(TransformOp{AlgebraTransform::Simplify, ex(f)});
+        const auto* v = std::get_if<Values>(&r.payload);
+        check(v && r.completeness == Completeness::Complete && v->items[0].exact &&
+                  v->items[0].exactText.find("rootof") == std::string::npos,
+              std::string("simplified without rootof: ") + f + ": " + (v ? v->items[0].exactText : std::string()));
+    }
     for (const char* f : {"sqrt(1+sqrt(x))+sqrt(2+sqrt(x))", "sqrt(1+sqrt(x))+sqrt(1+sqrt(x+1))",
                           "sqrt(1+sqrt(x))*sqrt(1+sqrt(x+1))", "sqrt(1+sqrt(x))+sqrt(2+sqrt(y))",
                           "sqrt(1+x)*sqrt(1+sqrt(4+x))", "sqrt(1+x)+sqrt(1+sqrt(4+x))",

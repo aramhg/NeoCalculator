@@ -1393,6 +1393,9 @@ giac::gen simplifiedSafely(const giac::gen& g, giac::context* ctx) {
     if (rootsTooDeep(g) || rootsTooMany(g, ctx)) return g;
     const giac::gen simple = giac::_simplify(g, ctx);
     if (simple == g) return simple;
+    // The root of a polynomial by its number is not simpler than nested roots, and no
+    // application can show it.
+    if (!giac::lop(simple, giac::at_rootof).empty() && giac::lop(g, giac::at_rootof).empty()) return g;
     const Measured before = measure(g, ctx);
     if (!before.number) return simple;
     const Measured after = measure(simple, ctx);
