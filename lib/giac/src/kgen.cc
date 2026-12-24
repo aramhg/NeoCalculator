@@ -11572,7 +11572,7 @@ namespace giac {
     sprintfdouble(s,"%.14g",d);
     return s;
 #else
-    string form("%."+print_INT_(giacmin(decimal_digits(contextptr),14)));
+    string form("%."+print_INT_(giacmin(decimal_digits(contextptr),15)));
     int sf=scientific_format(contextptr); 
     switch (sf){
     case 0: case 2:

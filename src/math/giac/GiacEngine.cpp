@@ -143,12 +143,36 @@ void configureContext(giac::context* ctx) {
     giac::cas_setup(giac::makevecteur(0, 0, 0, 1, 0), ctx);
 }
 
-// RAII reentrancy gate: engine calls made while another call is on the
-// stack observe entered()==false and are rejected.
+// The one lock over the context, the values of Giac that a CompiledExpression keeps
+// (they count their owners without a lock) and everything in this file. It is never
+// destroyed, because a handle in a static object may be destroyed after it.
+std::recursive_mutex& contextMutex() {
+    static auto* mutex = new std::recursive_mutex;
+    return *mutex;
+}
+using ContextLock = std::lock_guard<std::recursive_mutex>;
+
+int g_printDigits = 12;   // see GiacEngine::Session
+
+// Around printing only: with more than 14 digits evalf() would leave the doubles.
+struct PrintDigits {
+    giac::context* ctx;
+    int before;
+    explicit PrintDigits(giac::context* c) : ctx(c), before(giac::decimal_digits(c)) {
+        giac::decimal_digits(g_printDigits, ctx);
+    }
+    ~PrintDigits() { giac::decimal_digits(before, ctx); }
+    PrintDigits(const PrintDigits&) = delete;
+    PrintDigits& operator=(const PrintDigits&) = delete;
+};
+
+// Takes the lock, then the RAII reentrancy gate: engine calls made while another call
+// of this task is on the stack observe entered()==false and are rejected.
 struct CallGuard {
+    ContextLock lock;
     bool& flag;
     bool ok;
-    explicit CallGuard(bool& f) : flag(f), ok(!f) {
+    explicit CallGuard(bool& f) : lock(contextMutex()), flag(f), ok(!f) {
         if (ok) {
             flag = true;
 #if NUMOS_PRODUCTION_DEMO_PROFILE
@@ -704,7 +728,7 @@ bool findDisallowedIdent(const giac::gen& g, const giac::gen* allowed,
 // CompiledExpression::valid() detect handles orphaned by reset() without
 // widening the class API. Both are written only by begin()/reset().
 giac::context* s_sharedCtx = nullptr;
-uint32_t s_generationForHandles = 0;
+std::atomic<uint32_t> s_generationForHandles{0};
 
 } // namespace
 
@@ -728,6 +752,8 @@ struct CompiledExpression::Impl {
 
 CompiledExpression::CompiledExpression() : _impl(nullptr) {}
 CompiledExpression::~CompiledExpression() {
+    if (!_impl) return;
+    const ContextLock lock(contextMutex());
 #ifdef NATIVE_SIM
     if (_impl && _impl->parsedOk && g_runtimeDiagnostics.liveRetainedHandles > 0)
         --g_runtimeDiagnostics.liveRetainedHandles;
@@ -743,6 +769,7 @@ CompiledExpression::CompiledExpression(CompiledExpression&& other) noexcept
 CompiledExpression& CompiledExpression::operator=(
     CompiledExpression&& other) noexcept {
     if (this != &other) {
+        const ContextLock lock(contextMutex());
 #ifdef NATIVE_SIM
         if (_impl && _impl->parsedOk && g_runtimeDiagnostics.liveRetainedHandles > 0)
             --g_runtimeDiagnostics.liveRetainedHandles;
@@ -775,7 +802,13 @@ GiacEngine& GiacEngine::instance() {
     return engine;
 }
 
+GiacEngine::Session::Session(uint8_t digits) : _lock(contextMutex()), _digitsBefore(g_printDigits) {
+    g_printDigits = digits;
+}
+GiacEngine::Session::~Session() { g_printDigits = _digitsBefore; }
+
 bool GiacEngine::begin() {
+    const ContextLock lock(contextMutex());
     if (_state && _state->ctx) return true;
     try {
         if (!_state) _state = new State();
@@ -787,7 +820,7 @@ bool GiacEngine::begin() {
 #endif
         configureContext(_state->ctx);
         s_sharedCtx = _state->ctx;
-        s_generationForHandles = _generation;
+        s_generationForHandles = _generation.load();
         return true;
     } catch (const std::exception& e) {
         if (_state) _state->lastInitError = e.what();
@@ -798,6 +831,7 @@ bool GiacEngine::begin() {
 }
 
 void GiacEngine::reset() {
+    const ContextLock lock(contextMutex());
     if (_inCall) return;  // contract: never yank the context mid-call
     if (_state) {
 #ifdef NATIVE_SIM
@@ -815,12 +849,13 @@ void GiacEngine::reset() {
 #ifdef NATIVE_SIM
     g_runtimeDiagnostics.generation = _generation;
 #endif
-    s_generationForHandles = _generation;
+    s_generationForHandles = _generation.load();
     begin();
 }
 
 #ifdef NATIVE_SIM
 void GiacEngine::shutdown() {
+    const ContextLock lock(contextMutex());
     if (_inCall) return;  // never yank the context mid-call
     bool destroyedContext = false;
     if (_state) {
@@ -837,7 +872,7 @@ void GiacEngine::shutdown() {
     if (destroyedContext) {
         ++_generation;
         g_runtimeDiagnostics.generation = _generation;
-        s_generationForHandles = _generation;
+        s_generationForHandles = _generation.load();
     }
 }
 #endif
@@ -1108,8 +1143,6 @@ static giac::gen withDoubles(const giac::gen& g, giac::context* ctx, int depth =
     }
 }
 
-constexpr char kNumberTooLarge[] = "number too large for an exact result";
-
 // Giac simplifies a range as one expression and then takes -infinity at its end for an
 // infinity without a sign. So the ends are simplified one by one, in a list too.
 giac::gen simplifiedParts(const giac::gen& g, giac::context* ctx, int depth = 0) {
@@ -1129,6 +1162,26 @@ giac::gen simplifiedParts(const giac::gen& g, giac::context* ctx, int depth = 0)
     for (const auto& child : *parts._VECTptr) values.push_back(simplifiedParts(child, ctx, depth + 1));
     const giac::gen out(values, parts.subtype);
     return range ? giac::symbolic(giac::at_interval, out) : out;
+}
+
+// Companion numeric form, only when it adds information.
+static void approximateForm(const giac::gen& exact, giac::context* ctx, const std::string& exactText,
+                            std::string& text, EngineResultNode* tree, bool* hasTree) {
+    try {
+        const giac::gen approx = giac::evalf(exact, 1, ctx);
+        if (giac::is_undef(approx) || !finiteDoubles(approx)) return;
+        const PrintDigits digits(ctx);
+        std::string printed = approx.print(ctx);
+        if (printed == exactText) return;
+        text = std::move(printed);
+        if (!tree || !hasTree) return;
+        int budget = kTreeNodeBudget;
+        genToNode(approx, ctx, *tree, 0, budget);
+        enforceStructuredTreeNodeLimit(*tree);
+        *hasTree = firstFallbackReason(*tree) == EngineFallbackReason::None;
+    } catch (...) {
+        // exact result stands on its own
+    }
 }
 
 static MathEngineResult runTextual(giac::context* ctx, const char* expression,
@@ -1222,38 +1275,23 @@ static MathEngineResult runTextual(giac::context* ctx, const char* expression,
             return r;
         }
         r.status = MathEngineStatus::Ok;
-        r.exactText = out.print(ctx);
         r.hasDouble = giac::has_num_coeff(out);
         r.diagnostic = capture.text();
+        {
+            const PrintDigits digits(ctx);
+            r.exactText = out.print(ctx);
+        }
 
         if (outTree && outHasTree) {
+            const PrintDigits digits(ctx);
             int budget = kTreeNodeBudget;
             genToNode(out, ctx, *outTree, 0, budget);
             recordStructuredTree(*outTree);
             *outHasTree = true;
         }
 
-        // Companion numeric form, only when it adds information.
-        try {
-            giac::gen approx = giac::evalf(out, 1, ctx);
-            if (!giac::is_undef(approx) && finiteDoubles(approx)) {
-                std::string printed = approx.print(ctx);
-                if (printed != r.exactText) {
-                    r.approximateText = printed;
-                    if (outApproximateTree && outHasApproximateTree) {
-                        int approximateBudget = kTreeNodeBudget;
-                        genToNode(approx, ctx, *outApproximateTree, 0,
-                                  approximateBudget);
-                        enforceStructuredTreeNodeLimit(*outApproximateTree);
-                        *outHasApproximateTree =
-                            firstFallbackReason(*outApproximateTree) ==
-                            EngineFallbackReason::None;
-                    }
-                }
-            }
-        } catch (...) {
-            // exact result stands on its own
-        }
+        approximateForm(out, ctx, r.exactText, r.approximateText, outApproximateTree,
+                        outHasApproximateTree);
         return r;
     } catch (const std::bad_alloc&) {
         r.status = MathEngineStatus::OutOfMemory;
@@ -1340,33 +1378,36 @@ bool containsCalculusOperation(const giac::gen& g,
 }
 
 // The same value for another angle mode: sin(30) in degrees is sin(30*pi/180) in
-// radians, and asin(1/3) is 180/pi*asin(1/3).
-giac::gen trigInOtherMode(const giac::gen& value, bool toRadians, int depth, int& budget) {
+// radians, and asin(1/3) is 180/pi*asin(1/3). With ctx an argument is tidied up too:
+// sin(pi*x/180) from radians is sin(x).
+giac::gen trigInOtherMode(const giac::gen& value, bool toRadians, int depth, int& budget,
+                          giac::context* ctx = nullptr) {
     if (depth > 64 || --budget < 0) return value;
     if (value.type == giac::_VECT) {
         giac::vecteur children;
         children.reserve(value._VECTptr->size());
         for (const auto& child : *value._VECTptr) {
             children.push_back(
-                trigInOtherMode(child, toRadians, depth + 1, budget));
+                trigInOtherMode(child, toRadians, depth + 1, budget, ctx));
         }
         return giac::gen(children, value.subtype);
     }
     if (value.type == giac::_FRAC) {
-        return trigInOtherMode(value._FRACptr->num, toRadians, depth + 1, budget) /
-               trigInOtherMode(value._FRACptr->den, toRadians, depth + 1, budget);
+        return trigInOtherMode(value._FRACptr->num, toRadians, depth + 1, budget, ctx) /
+               trigInOtherMode(value._FRACptr->den, toRadians, depth + 1, budget, ctx);
     }
     if (value.type != giac::_SYMB) return value;
 
     const auto function = value._SYMBptr->sommet;
     giac::gen leaf =
-        trigInOtherMode(value._SYMBptr->feuille, toRadians, depth + 1, budget);
+        trigInOtherMode(value._SYMBptr->feuille, toRadians, depth + 1, budget, ctx);
     const giac::gen half(180);
     const giac::gen& to = toRadians ? giac::cst_pi : half;
     const giac::gen& from = toRadians ? half : giac::cst_pi;
     if (function == giac::at_sin || function == giac::at_cos ||
         function == giac::at_tan) {
         leaf = leaf * to / from;
+        if (ctx) leaf = giac::ratnormal(leaf, ctx);
         return giac::symbolic(function, leaf);
     }
     if (function == giac::at_asin || function == giac::at_acos ||
@@ -1404,11 +1445,80 @@ private:
     bool _wasRadians;
 };
 
+// Has the function a derivative wherever its value and the formula for it are finite?
+// Not so for abs, floor or piecewise: the formula sign(x) gives 0 for abs(x) at 0.
+bool smooth(const giac::gen& g, int depth, int& budget) {
+    if (depth > kCalculusMaxDepth * 2 || --budget < 0) return false;
+    if (g.type == giac::_VECT)
+        return std::all_of(g._VECTptr->begin(), g._VECTptr->end(),
+                           [&](const giac::gen& child) { return smooth(child, depth + 1, budget); });
+    if (g.type != giac::_SYMB) return true;
+    const auto& function = g._SYMBptr->sommet;
+    for (const auto& known : {giac::at_plus, giac::at_neg, giac::at_prod, giac::at_inv, giac::at_pow,
+                              giac::at_division, giac::at_binary_minus, giac::at_exp, giac::at_ln,
+                              giac::at_sqrt, giac::at_sin, giac::at_cos, giac::at_tan, giac::at_atan,
+                              giac::at_asin, giac::at_acos, giac::at_sinh, giac::at_cosh, giac::at_tanh})
+        if (function == known) return smooth(g._SYMBptr->feuille, depth + 1, budget);
+    return false;
+}
+
+bool isNumber(const giac::gen& g, giac::context* ctx) {
+    const giac::gen value = giac::evalf_double(g, 1, ctx);
+    return value.type == giac::_DOUBLE_ || value.type == giac::_CPLX;
+}
+
+// The shorter of the value and its simplified form. For a number only: with a free name
+// a simplification could cancel a denominator that is 0 somewhere.
+giac::gen compactNumber(const giac::gen& value, giac::context* ctx) {
+    try {
+        if (giac::is_undef(value) || !isNumber(value, ctx)) return value;
+        const giac::gen simplified = giac::_simplify(value, ctx);
+        if (!giac::is_undef(simplified) && simplified.print(ctx).size() <= value.print(ctx).size())
+            return simplified;
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (...) {
+    }
+    return value;
+}
+
+// undef where the function has no derivative.
+giac::gen derivativeAt(const giac::gen& function, const giac::gen& variable, const giac::gen& derivative,
+                       const giac::gen& point, bool realOnly, giac::context* ctx) {
+    const auto at = [&](const giac::gen& g, const giac::gen& x) {
+        return giac::eval(giac::subst(g, variable, x, false, ctx), giac::eval_level(ctx), ctx);
+    };
+    const auto finite = [&](const giac::gen& g) { return !giac::is_undef(g) && !giac::is_inf(g); };
+    const auto complexNumber = [&](const giac::gen& g) {
+        return isNumber(g, ctx) && giac::evalf_double(g, 1, ctx).type == giac::_CPLX;
+    };
+    const giac::gen here = at(function, point);
+    if (!finite(here) || (realOnly && (complexNumber(point) || complexNumber(here)))) return giac::undef;
+    const giac::gen value = at(derivative, point);
+    int budget = kCalculusInputNodeBudget * 4;
+    const bool sure = smooth(function, 0, budget) && smooth(derivative, 0, budget);
+    if ((sure && finite(value)) || !isNumber(point, ctx)) return compactNumber(value, ctx);
+
+    const giac::gen step(giac::identificateur("numos_step"));
+    const giac::gen slope = (giac::subst(function, variable, point + step, false, ctx) - here) / step;
+    giac::gen sides[2];
+    for (int side = 0; side < 2; ++side) {
+        sides[side] = giac::_limit(giac::makesequence(slope, step, 0, side ? 1 : -1), ctx);
+        if (!finite(sides[side]) || sides[side].is_symb_of_sommet(giac::at_limit) ||
+            (realOnly && complexNumber(sides[side])))
+            return giac::undef;
+    }
+    if (sides[0] != sides[1] && !giac::is_zero(giac::ratnormal(sides[0] - sides[1], ctx), ctx))
+        return giac::undef;
+    return compactNumber(sides[1], ctx);
+}
+
 MathEngineStatus computeCalculusGen(giac::context* ctx,
                                     const CalculusRequest& request,
                                     giac::gen& out,
                                     bool& unevaluated,
-                                    std::string& diagnostic) {
+                                    std::string& diagnostic,
+                                    const CalculusDetails* details = nullptr) {
     unevaluated = false;
     diagnostic.clear();
     if (request.expression.empty()) {
@@ -1443,6 +1553,25 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
         }
 
         const bool authoredInDegrees = !giac::angle_radian(ctx);
+        giac::gen places[3];   // at, lower, upper
+        if (details) {
+            const std::string* const texts[] = {&details->at, &details->lower, &details->upper};
+            for (int i = 0; i < 3; ++i) {
+                if (texts[i]->empty()) continue;
+                places[i] = giac::gen(*texts[i], ctx);
+                if (giac::is_undef(places[i])) {
+                    diagnostic = capture.text();
+                    return MathEngineStatus::ParseError;
+                }
+                if (exactNumberTooLarge(places[i], ctx)) {
+                    diagnostic = kNumberTooLarge;
+                    return MathEngineStatus::Unsupported;
+                }
+                int angleBudget = kCalculusInputNodeBudget;
+                if (authoredInDegrees) places[i] = explicitDegreeTrig(places[i], 0, angleBudget);
+                if (angleBudget < 0) return MathEngineStatus::Unsupported;
+            }
+        }
         if (authoredInDegrees) {
             int angleBudget = kCalculusInputNodeBudget;
             authored = explicitDegreeTrig(authored, 0, angleBudget);
@@ -1462,6 +1591,10 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
             // quotient/function syntax before calling the derivative kernel.
             // Like integration, parsed ASTs must enter at command level.
             out = giac::_derive(giac::makesequence(authored, variable), ctx);
+            if (details && !details->at.empty())
+                out = derivativeAt(authored, variable, out,
+                                   giac::eval(places[0], giac::eval_level(ctx), ctx),
+                                   details->realOnly, ctx);
         } else {
             // F7: integrate_gen expects an already evaluated integrand and
             // bypasses the registered command's quoted-variable evaluation,
@@ -1488,7 +1621,15 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                     return MathEngineStatus::Undefined;
                 }
             } // Restore before the command applies its own binding semantics.
-            out = giac::_integrate(giac::makesequence(authored, variable), ctx);
+            out = details && !details->lower.empty()
+                      ? compactNumber(giac::_integrate(giac::makesequence(authored, variable, places[1],
+                                                                          places[2]), ctx), ctx)
+                      : giac::_integrate(giac::makesequence(authored, variable), ctx);
+        }
+        if (details && authoredInDegrees && !giac::is_undef(out)) {
+            int angleBudget = kTreeNodeBudget * 4;
+            out = trigInOtherMode(out, false, 0, angleBudget, ctx);
+            if (angleBudget < 0) return MathEngineStatus::Unsupported;
         }
 
         diagnostic = capture.text();
@@ -1546,11 +1687,11 @@ MathEngineResult GiacEngine::simplify(const char* expression, vpam::AngleMode an
 
 StructuredEngineResult GiacEngine::evaluateStructured(const char* expression, bool calculationPolicy,
                                                        vpam::AngleMode angle) {
+    StructuredEngineResult sr;
+    CallGuard guard(_inCall);
 #ifdef NATIVE_SIM
     ++g_runtimeDiagnostics.structuredEvaluations;
 #endif
-    StructuredEngineResult sr;
-    CallGuard guard(_inCall);
     if (!guard.entered()) {
         sr.base = rejectedReentrant();
         return sr;
@@ -1595,6 +1736,9 @@ StructuredEngineResult GiacEngine::transformStructured(
             sr.base.diagnostic = capture.text();
             return sr;
         }
+        // The stored variables get their values, and _factor() needs it: it leaves the
+        // (x)^2-1 of the parser as it is.
+        authored = giac::eval(authored, giac::eval_level(_state->ctx), _state->ctx);
         giac::gen exact;
         switch (operation) {
             case AlgebraTransform::Simplify:
@@ -1612,21 +1756,25 @@ StructuredEngineResult GiacEngine::transformStructured(
             sr.base.diagnostic = capture.text();
             return sr;
         }
+        if (!finiteDoubles(exact)) {
+            sr.base.status = MathEngineStatus::Unsupported;
+            sr.base.diagnostic = kNumberTooLarge;
+            return sr;
+        }
         sr.base.status = MathEngineStatus::Ok;
-        sr.base.exactText = exact.print(_state->ctx);
         sr.base.hasDouble = giac::has_num_coeff(exact);
         sr.base.diagnostic = capture.text();
-        int budget = kTreeNodeBudget;
-        genToNode(exact, _state->ctx, sr.tree, 0, budget);
+        {
+            const PrintDigits digits(_state->ctx);
+            sr.base.exactText = exact.print(_state->ctx);
+            int budget = kTreeNodeBudget;
+            genToNode(exact, _state->ctx, sr.tree, 0, budget);
+        }
         recordStructuredTree(sr.tree);
         sr.hasTree = true;
         sr.fallbackReason = firstFallbackReason(sr.tree);
-        giac::gen approximate = giac::evalf(exact, 1, _state->ctx);
-        if (!giac::is_undef(approximate)) {
-            const std::string printed = approximate.print(_state->ctx);
-            if (printed != sr.base.exactText)
-                sr.base.approximateText = printed;
-        }
+        approximateForm(exact, _state->ctx, sr.base.exactText, sr.base.approximateText,
+                        &sr.approximateTree, &sr.hasApproximateTree);
     } catch (const std::bad_alloc&) {
         sr.base.status = MathEngineStatus::OutOfMemory;
         sr.base.diagnostic = "allocation failure inside Giac transform";
@@ -1760,6 +1908,51 @@ StructuredCalculusResult GiacEngine::evaluateCalculusStructured(
         }
     } catch (...) {
         // Exact Giac output remains authoritative.
+    }
+    return result;
+}
+
+StructuredCalculusResult GiacEngine::calculus(const CalculusRequest& request,
+                                              const CalculusDetails& details, vpam::AngleMode angle) {
+    StructuredCalculusResult result;
+    CallGuard guard(_inCall);
+    if (!guard.entered()) {
+        result.diagnostic = rejectedReentrant().diagnostic;
+        return result;
+    }
+    if (!begin()) {
+        result.status = MathEngineStatus::OutOfMemory;
+        return result;
+    }
+    giac::context* ctx = _state->ctx;
+    setContextAngle(ctx, angle);
+    giac::gen exact;
+    result.status = computeCalculusGen(ctx, request, exact, result.unevaluated, result.diagnostic, &details);
+    if (!result.ok()) return result;
+    try {
+        if (!finiteDoubles(exact)) {
+            result.status = MathEngineStatus::Unsupported;
+            result.diagnostic = kNumberTooLarge;
+            return result;
+        }
+        result.hasDouble = giac::has_num_coeff(exact);
+        {
+            const PrintDigits digits(ctx);
+            result.exactText = exact.print(ctx);
+            int budget = kTreeNodeBudget;
+            genToNode(exact, ctx, result.tree, 0, budget);
+        }
+        recordStructuredTree(result.tree);
+        result.hasTree = true;
+        result.fallbackReason = firstFallbackReason(result.tree);
+        approximateForm(exact, ctx, result.exactText, result.approximateText, &result.approximateTree,
+                        &result.hasApproximateTree);
+    } catch (const std::bad_alloc&) {
+        result = {};
+        result.status = MathEngineStatus::OutOfMemory;
+    } catch (...) {
+        result = {};
+        result.status = MathEngineStatus::EvaluationError;
     }
     return result;
 }
@@ -1932,7 +2125,10 @@ bool realApproximation(const giac::gen& exact, giac::context* ctx,
                        double& value, std::string& printed) {
     try {
         giac::gen approx = giac::evalf_double(exact, 1, ctx);
-        printed = approx.print(ctx);
+        {
+            const PrintDigits digits(ctx);
+            printed = approx.print(ctx);
+        }
         if (approx.type == giac::_DOUBLE_) {
             value = approx._DOUBLE_val;
             return std::isfinite(value);
@@ -2331,7 +2527,12 @@ StructuredSolveResult runStructuredSolve(
         giac::complex_mode(oldComplex, ctx);
         giac::angle_radian(oldAngleRadians, ctx);
 
-        result.rawExactText = giac::gen(raw, giac::_LIST__VECT).print(ctx);
+        // Solved in radians: sin(pi/180) for asin(x) = 1 is sin(1) in degrees.
+        const auto inOwnMode = [&](const giac::gen& value) {
+            int budget = kSolveWalkBudget;
+            return authoredInDegrees ? trigInOtherMode(value, false, 0, budget, ctx) : value;
+        };
+        result.rawExactText = inOwnMode(giac::gen(raw, giac::_LIST__VECT)).print(ctx);
         result.diagnostic = capture.text();
         // ksolve.cc prints this when it could not isolate the variable.
         searched = searched || result.diagnostic.find("switching to approx") != std::string::npos;
@@ -2424,6 +2625,7 @@ StructuredSolveResult runStructuredSolve(
                 }
             }
             if(excludedCandidate)continue;
+            for (auto& value : group.values) value = inOwnMode(value);
             // The search can also find a complex root: x^x = 0.1.
             if (policy == SolveDomainPolicy::RealOnly &&
                 std::any_of(group.values.begin(), group.values.end(),
@@ -2500,10 +2702,13 @@ StructuredSolveResult runStructuredSolve(
             for (size_t i = 0; i < rawGroup.values.size(); ++i) {
                 StructuredSolution solution;
                 solution.variable = variableNames[i];
-                solution.exactText = rawGroup.values[i].print(ctx);
-                int treeBudget = kTreeNodeBudget;
-                genToNode(rawGroup.values[i], ctx, solution.exactValue, 0,
-                          treeBudget);
+                {
+                    const PrintDigits digits(ctx);
+                    solution.exactText = rawGroup.values[i].print(ctx);
+                    int treeBudget = kTreeNodeBudget;
+                    genToNode(rawGroup.values[i], ctx, solution.exactValue, 0,
+                              treeBudget);
+                }
                 recordStructuredTree(solution.exactValue);
                 solution.hasApproximateReal = realApproximation(
                     rawGroup.values[i], ctx, solution.approximateReal,
@@ -2530,10 +2735,10 @@ StructuredSolveResult runStructuredSolve(
 StructuredSolveResult GiacEngine::solveStructured(
     const SolveEquation& equation, const std::string& variable,
     SolveDomainPolicy policy, vpam::AngleMode angle) {
+    CallGuard guard(_inCall);
 #ifdef NATIVE_SIM
     ++g_runtimeDiagnostics.structuredSolves;
 #endif
-    CallGuard guard(_inCall);
     if (!guard.entered()) return rejectedSolveReentrant();
     if (!begin()) {
         StructuredSolveResult result;
@@ -2577,10 +2782,10 @@ StructuredSolveResult GiacEngine::solveSystemStructured(
     const std::vector<SolveEquation>& equations,
     const std::vector<std::string>& solveVariables,
     SolveDomainPolicy policy, vpam::AngleMode angle) {
+    CallGuard guard(_inCall);
 #ifdef NATIVE_SIM
     ++g_runtimeDiagnostics.structuredSolves;
 #endif
-    CallGuard guard(_inCall);
     if (!guard.entered()) return rejectedSolveReentrant();
     if (!begin()) {
         StructuredSolveResult result;
@@ -2646,6 +2851,11 @@ void GiacEngine::debugRecordStructuredResultLayout(uint16_t width,
         g_structuredDiagnostics.maximumRenderedHeight, height);
 }
 #endif
+
+void GiacEngine::release(const char* name) {
+    CallGuard guard(_inCall);
+    if (guard.entered() && begin() && _state->ctx->tabptr) _state->ctx->tabptr->erase(name);
+}
 
 std::string GiacEngine::inAngleMode(const std::string& exactText, vpam::AngleMode from,
                                     vpam::AngleMode to) {
@@ -2874,13 +3084,13 @@ static bool classifyNumericResult(const giac::gen& num, double& out) {
 
 bool GiacEngine::evaluateNumeric(const CompiledExpression& expr, double x,
                                  double& out, vpam::AngleMode angle) {
-#ifdef NATIVE_SIM
-    ++g_runtimeDiagnostics.numericSamples;
-#endif
     out = NAN;
     if (!expr.valid() || expr._impl->twoVars) return false;
 
     CallGuard guard(_inCall);
+#ifdef NATIVE_SIM
+    ++g_runtimeDiagnostics.numericSamples;
+#endif
     if (!guard.entered()) return false;
     if (!begin()) return false;
     setContextAngle(_state->ctx, angle);
@@ -2906,13 +3116,13 @@ bool GiacEngine::evaluateNumeric(const CompiledExpression& expr, double x,
 
 bool GiacEngine::evaluateNumeric2D(const CompiledExpression& expr, double a,
                                    double b, double& out, vpam::AngleMode angle) {
-#ifdef NATIVE_SIM
-    ++g_runtimeDiagnostics.numericSamples;
-#endif
     out = NAN;
     if (!expr.valid() || !expr._impl->twoVars) return false;
 
     CallGuard guard(_inCall);
+#ifdef NATIVE_SIM
+    ++g_runtimeDiagnostics.numericSamples;
+#endif
     if (!guard.entered()) return false;
     if (!begin()) return false;
     setContextAngle(_state->ctx, angle);
@@ -2949,6 +3159,7 @@ bool GiacEngine::evaluateNumeric2D(const CompiledExpression& expr, double a,
 
 #ifdef NATIVE_SIM
 GiacRuntimeDiagnostics GiacEngine::runtimeDiagnostics() const {
+    const ContextLock lock(contextMutex());
     GiacRuntimeDiagnostics diagnostics = g_runtimeDiagnostics;
     diagnostics.generation = _generation;
     return diagnostics;

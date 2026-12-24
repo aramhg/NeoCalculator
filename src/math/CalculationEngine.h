@@ -159,6 +159,24 @@ public:
     static bool serializeForGiac(const vpam::MathNode* root, std::string& out,
                                  std::string& error,
                                  bool exactDecimals = false);
+    /// Gives Giac exactly these values and takes away every other one. Diagnostics of
+    /// values that Giac did not take are added. Call inside a GiacEngine::Session.
+    static void assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode angle,
+                                std::string& diagnostic);
+    /// The variable with a unit, for quantity::evaluate(); snapshot is a VariableSnapshot.
+    static bool quantityOf(const void* snapshot, char name, quantity::Value& out);
+    /// r and theta of Pol(x, y), x and y of Rec(r, theta), as ordinary expressions.
+    /// Empty when the entry is anything else.
+    struct Coordinates {
+        vpam::NodePtr values[2];
+        vpam::NodePtr given[2];   // the arguments
+        bool polar = false;       // Pol
+        explicit operator bool() const { return bool(values[0]); }
+    };
+    static Coordinates coordinates(const vpam::MathNode* root);
+    /// Giac rounds arg() in degrees to a double. "45" for 45.0, empty when the angle is
+    /// not a multiple of 15 degrees.
+    static std::string wholeAngle(const std::string& degrees);
     /// Exact Giac text for an ExactVal ((num/den)*outer*sqrt(inner)*pi^k*e^m).
     static std::string exactValToGiacText(const vpam::ExactVal& v) { return VariableStore::textOf(v); }
     /// Engine result tree -> exact ExactVal mirror (strict: false unless the

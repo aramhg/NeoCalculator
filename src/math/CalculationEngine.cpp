@@ -1229,9 +1229,16 @@ class GiacReader final : public ExactTextReader {
     }
 };
 
+StoredValue storedValue(const CalculationEvaluation& result) {
+    return {result.quantity ? result.quantity->coefficient : result.exactText, result.angle,
+            result.presentation, result.quantity};
+}
+
+} // namespace
+
 // Every stored name gets a value, so that nothing is left from the request before.
-void assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode angle,
-                     std::string& diagnostic) {
+void CalculationEngine::assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode angle,
+                                        std::string& diagnostic) {
     static constexpr struct {
         char name;
         const char* symbol;
@@ -1249,22 +1256,14 @@ void assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode ang
     }
 }
 
-// For quantity::evaluate(); owner is the snapshot.
-bool quantityOf(const void* owner, char name, quantity::Value& out) {
-    for (const auto& value : static_cast<const api::VariableSnapshot*>(owner)->values)
+bool CalculationEngine::quantityOf(const void* snapshot, char name, quantity::Value& out) {
+    for (const auto& value : static_cast<const api::VariableSnapshot*>(snapshot)->values)
         if (value.name == name && value.quantity) {
             out = *value.quantity;
             return true;
         }
     return false;
 }
-
-StoredValue storedValue(const CalculationEvaluation& result) {
-    return {result.quantity ? result.quantity->coefficient : result.exactText, result.angle,
-            result.presentation, result.quantity};
-}
-
-} // namespace
 
 api::VariableSnapshot CalculationEngine::snapshot(vpam::AngleMode angle) {
     GiacReader reader;
@@ -1273,6 +1272,7 @@ api::VariableSnapshot CalculationEngine::snapshot(vpam::AngleMode angle) {
 
 void CalculationEngine::syncVariables(vpam::AngleMode angle) {
     std::string ignored;
+    const GiacEngine::Session session;
     assignVariables(snapshot(angle), angle, ignored);
 }
 
@@ -1376,21 +1376,21 @@ CalculationEvaluation evaluateCoordinates(CalculationEngine& engine, const vpam:
         const auto coordinate = engine.evaluate(call.child(i), angle, variables);
         if (coordinate.ok() && !isRealNumber(coordinate)) return failed;
     }
-    const auto firstValue = coordinateValue(call, 0);
-    auto first = engine.evaluate(firstValue.get(), angle, variables);
+    auto first = engine.evaluate(coordinateValue(call, 0).get(), angle, variables);
     if (!first.ok()) return first;
-    const auto secondValue = coordinateValue(call, 1);
-    auto second = std::make_unique<CalculationEvaluation>(engine.evaluate(secondValue.get(), angle, variables));
+    auto second = std::make_unique<CalculationEvaluation>(
+        engine.evaluate(coordinateValue(call, 1).get(), angle, variables));
     if (!second->ok()) return std::move(*second);
     if (polar && angle == vpam::AngleMode::DEG && second->exactText.find('.') != std::string::npos) {
-        // Giac rounds arg() in degrees to a double: give 45 back for 45.0.
-        const double degrees = std::strtod(second->exactText.c_str(), nullptr);
-        const long steps = std::lround(degrees / 15.0);
-        if (steps ? std::fabs(degrees - 15.0 * steps) < 1e-11 : degrees == 0.0) {
+        auto degrees = CalculationEngine::wholeAngle(second->exactText);
+        if (!degrees.empty()) {
             auto whole = vpam::makeRow();
             auto* row = static_cast<vpam::NodeRow*>(whole.get());
-            if (steps < 0) row->appendChild(vpam::makeOperator(vpam::OpKind::Sub));
-            row->appendChild(vpam::makeNumber(std::to_string(std::labs(steps) * 15)));
+            if (degrees[0] == '-') {
+                row->appendChild(vpam::makeOperator(vpam::OpKind::Sub));
+                degrees.erase(0, 1);
+            }
+            row->appendChild(vpam::makeNumber(degrees));
             *second = engine.evaluate(whole.get(), angle, variables);
         }
     }
@@ -1414,7 +1414,29 @@ bool CalculationEngine::isCoordinateConversion(const vpam::MathNode* root) {
     return coordinateConversion(root) != nullptr;
 }
 
+CalculationEngine::Coordinates CalculationEngine::coordinates(const vpam::MathNode* root) {
+    Coordinates out;
+    if (const auto* call = coordinateConversion(root)) {
+        out.polar = call->name() == "Pol";
+        for (int i = 0; i < 2; ++i) {
+            out.given[i] = vpam::cloneNode(call->child(i));
+            out.values[i] = coordinateValue(*call, i);
+        }
+    }
+    return out;
+}
+
+std::string CalculationEngine::wholeAngle(const std::string& text) {
+    if (text.find('.') == std::string::npos) return {};
+    char* end = nullptr;
+    const double degrees = std::strtod(text.c_str(), &end);
+    const long steps = std::lround(degrees / 15.0);
+    const bool whole = !*end && (steps ? std::fabs(degrees - 15.0 * steps) < 1e-11 : degrees == 0.0);
+    return whole ? std::to_string(steps * 15) : std::string();
+}
+
 CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root, vpam::AngleMode angle) {
+    const GiacEngine::Session session;
 #if defined(__cpp_exceptions)
     try {
 #endif
@@ -1431,6 +1453,7 @@ CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root, vp
 CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root, vpam::AngleMode angle,
                                                   const api::VariableSnapshot& variables,
                                                   ResultPresentation presentation) {
+    const GiacEngine::Session session;   // nothing between the variables and the answer
     if (const auto* call = coordinateConversion(root)) {
 #if defined(__cpp_exceptions)
         try {

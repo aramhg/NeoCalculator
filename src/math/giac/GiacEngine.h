@@ -23,8 +23,10 @@
  * transition, so there is exactly one symbolic state in the system.
  *
  * Contract:
- *  - Single-threaded, NON-reentrant. Calls made while another engine call is
- *    on the stack are rejected with Status::Unsupported (never queued).
+ *  - One task at a time: every call holds one lock for as long as it runs, and a call
+ *    of another task waits for it. Several calls that belong together need a Session.
+ *  - NON-reentrant. Calls made while another engine call is on the stack of the same
+ *    task are rejected with Status::Unsupported (never queued).
  *  - begin() is idempotent; every public entry point self-initializes.
  *  - reset() destroys and rebuilds the context: all Giac-side variable
  *    assignments (a:=5) are forgotten, and every CompiledExpression from
@@ -44,7 +46,9 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -64,6 +68,10 @@ enum class MathEngineStatus : uint8_t {
     UnitsUnavailable, // A catalogued capability remains explicitly deferred.
     QuantityError    // Dimensional/domain failure, never a syntax error.
 };
+
+/// The diagnostic, beside Unsupported, of a number that is too large to write out and
+/// that no double holds.
+inline constexpr char kNumberTooLarge[] = "number too large for an exact result";
 
 struct MathEngineResult {
     MathEngineStatus status = MathEngineStatus::Unsupported;
@@ -115,6 +123,13 @@ enum class CalculusOperation : uint8_t {
     IntegrateIndefinite
 };
 
+/// What the math API asks for beyond CalculusApp. An empty text means "not given".
+struct CalculusDetails {
+    std::string at;             // the derivative at this point
+    std::string lower, upper;   // the bounds of an integral, both or none
+    bool realOnly = true;       // a point where the function is complex has no derivative
+};
+
 struct CalculusRequest {
     CalculusOperation operation = CalculusOperation::Differentiate;
     std::string expression;
@@ -130,6 +145,9 @@ struct StructuredCalculusResult {
     std::string diagnostic;
     bool unevaluated = false;  // valid Giac diff/integrate form, not a failure
     EngineFallbackReason fallbackReason = EngineFallbackReason::None;
+    bool hasDouble = false;    // as in MathEngineResult; only from calculus()
+    bool hasApproximateTree = false;
+    EngineResultNode approximateTree;
 
     bool ok() const { return status == MathEngineStatus::Ok; }
 };
@@ -249,6 +267,23 @@ public:
     /// The single engine (and single giac::context) in the system.
     static GiacEngine& instance();
 
+    /// Holds the context for several calls that belong together, such as assign() and
+    /// then evaluate(): no other task comes between them. The task that has it may open
+    /// another one inside.
+    class Session {
+    public:
+        /// digits: how many digits a rounded number of a result is printed with, 1-15,
+        /// until the session ends. Nothing is calculated less exactly.
+        explicit Session(uint8_t digits = 12);
+        ~Session();
+        Session(const Session&) = delete;
+        Session& operator=(const Session&) = delete;
+
+    private:
+        std::unique_lock<std::recursive_mutex> _lock;
+        int _digitsBefore;
+    };
+
     // TUTOR-ENGINE-01: bounded, deterministic plans; ordinary solving remains
     // independent. The replay checker ignores all caller-supplied verdicts.
     tutor::Derivation explainEquations(const tutor::Snapshot& input,
@@ -320,6 +355,18 @@ public:
         vpam::AngleMode angle = vpam::g_angleMode);
 
     /**
+     * The same operations for the math API. The result is written for the angle mode of
+     * the request: the derivative of sin(x) in degrees is pi*cos(x)/180. (The function
+     * above gives cos(pi*x/180) there, which is right only in radians.)
+     *
+     * A derivative at a point is a number only where the derivative exists: the value
+     * of the formula is compared with the limits from both sides when the formula alone
+     * does not show it, as for abs(x) at 0.
+     */
+    StructuredCalculusResult calculus(const CalculusRequest& request,
+                                      const CalculusDetails& details, vpam::AngleMode angle);
+
+    /**
      * Independently verify a native tutor's final expression against Giac.
      * Differentiation compares normalized exact expressions. Indefinite
      * integration differentiates (native - Giac), accepting additive
@@ -370,6 +417,9 @@ public:
      */
     MathEngineResult assign(const char* name, const char* valueExpression,
                             vpam::AngleMode angle = vpam::g_angleMode);
+
+    /// Forgets a value that a name has in the context, so the name is free again.
+    void release(const char* name);
 
     /// The same value written for another angle mode: asin(1/3) from degrees to radians
     /// is 180/pi*asin(1/3). A text without trigonometry comes back as it is, and
@@ -448,7 +498,7 @@ private:
     struct State;
     State* _state = nullptr;   // created by begin()
     bool _inCall = false;      // reentrancy rejection
-    uint32_t _generation = 0;  // bumped by reset(); stamps compiled handles
+    std::atomic<uint32_t> _generation{0};  // bumped by reset(); stamps compiled handles
 };
 
 } // namespace numos

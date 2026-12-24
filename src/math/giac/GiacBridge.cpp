@@ -32,6 +32,7 @@
 #include "series.h"
 
 #include "math/giac/GiacBridge.h"
+#include "math/giac/GiacEngine.h"
 #include "math/giac/GiacEngineInternal.h"
 #include "ui/MathSymbols.h"
 #include "utils/MemProbe.h"
@@ -382,6 +383,7 @@ String solveWithGiac(String expr) {
   // and runs on the shared 64 KB loopTask stack. Probe the pre/post deltas
   // (PSRAM footprint per query, stack high-water) at the single entry point.
   NUMOS_MEM_PROBE("giac-pre");
+  const numos::GiacEngine::Session session;
   try {
     initGiac();
     if (!bridgeContext()) {
