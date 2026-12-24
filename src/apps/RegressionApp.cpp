@@ -64,10 +64,9 @@ RegressionApp::RegressionApp()
     , _tableCol(0)
     , _numRows(1)
     , _editing(false)
-    , _editLen(0)
     , _model(RegressionEngine::Model::LINEAR)
 {
-    memset(_editBuf, 0, sizeof(_editBuf));
+    memset(_filled, 0, sizeof(_filled));
     memset(_tabBtns, 0, sizeof(_tabBtns));
     memset(_tabLabels, 0, sizeof(_tabLabels));
     memset(_eqLabels, 0, sizeof(_eqLabels));
@@ -225,7 +224,7 @@ void RegressionApp::createDataTab() {
     // are absent from BOTH stix_math_18 and montserrat_14, so they already render
     // as tofu today; dropped here (the word "Nav" conveys the same meaning).
     _dataHint = lv_label_create(_dataPanel);
-    lv_label_set_text(_dataHint, "Nav  EXE Edit  AC New row");
+    lv_label_set_text(_dataHint, "EXE Edit  DEL Clear  AC New  RIGHT Result");
     lv_obj_set_style_text_font(_dataHint, &lv_font_montserrat_14, LV_PART_MAIN);
     lv_obj_set_style_text_color(_dataHint, lv_color_hex(COL_HINT), LV_PART_MAIN);
     lv_obj_set_pos(_dataHint, 6, panelH - 18);
@@ -248,14 +247,14 @@ void RegressionApp::createEquationTab() {
     lv_obj_set_style_radius(_eqPanel, 0, LV_PART_MAIN);
     lv_obj_remove_flag(_eqPanel, LV_OBJ_FLAG_SCROLLABLE);
 
-    // Model label (toggle with SHIFT)
+    // Model label (toggle with EXE)
     // NOTE: Equation-tab body labels use lv_font_montserrat_14 (the LVGL default
     // body font), NOT stix_math_18. The STIX math font's cmap starts at U+0021,
     // so it has no glyph for U+0020 (space); with LV_USE_FONT_PLACEHOLDER it paints
     // a tofu box at every space. Montserrat has a real space glyph. STIX is kept for
     // the tab bar / data table where it renders fine. (Phase 7E)
     _eqModelLabel = lv_label_create(_eqPanel);
-    lv_label_set_text(_eqModelLabel, "Model: Linear  (SHIFT to toggle)");
+    lv_label_set_text(_eqModelLabel, "Model: Linear  (EXE to toggle)");
     lv_obj_set_style_text_font(_eqModelLabel, &lv_font_montserrat_14, LV_PART_MAIN);
     lv_obj_set_style_text_color(_eqModelLabel, lv_color_hex(COL_HINT), LV_PART_MAIN);
     lv_obj_set_pos(_eqModelLabel, 8, 6);
@@ -378,17 +377,12 @@ void RegressionApp::refreshTable() {
     lv_table_set_cell_value(_table, 0, 0, "X");
     lv_table_set_cell_value(_table, 0, 1, "Y");
 
-    char buf[16];
+    char buf[24];
     for (int r = 0; r < _numRows; ++r) {
-        // X column
-        if (_xData[r] == 0.0 && _yData[r] == 0.0 && r >= _numRows - 1) {
-            lv_table_set_cell_value(_table, r + 1, 0, "");
-            lv_table_set_cell_value(_table, r + 1, 1, "");
-        } else {
-            snprintf(buf, sizeof(buf), "%.4g", _xData[r]);
-            lv_table_set_cell_value(_table, r + 1, 0, buf);
-            snprintf(buf, sizeof(buf), "%.4g", _yData[r]);
-            lv_table_set_cell_value(_table, r + 1, 1, buf);
+        for (int c = 0; c < 2; ++c) {
+            buf[0] = '\0';
+            if (_filled[r][c]) snprintf(buf, sizeof(buf), "%.10g", c ? _yData[r] : _xData[r]);
+            lv_table_set_cell_value(_table, r + 1, c, buf);
         }
     }
 
@@ -408,22 +402,17 @@ void RegressionApp::highlightCell() {
 // Edit mode
 // ════════════════════════════════════════════════════════════════════════════
 
-void RegressionApp::startEdit() {
+void RegressionApp::startEdit(bool keepValue) {
     _editing = true;
-    _editLen = 0;
-    _editBuf[0] = '\0';
+    _edit.clear();
+    if (keepValue && _filled[_tableRow][_tableCol])
+        _edit.set(_tableCol == 0 ? _xData[_tableRow] : _yData[_tableRow]);
+    showEdit();
+}
 
-    // Show current value in edit buffer
-    double val = (_tableCol == 0) ? _xData[_tableRow] : _yData[_tableRow];
-    bool hasData = (_xData[_tableRow] != 0.0 || _yData[_tableRow] != 0.0 || _tableRow < _numRows - 1);
-    if (val != 0.0 || hasData) {
-        snprintf(_editBuf, sizeof(_editBuf), "%.4g", val);
-        _editLen = strlen(_editBuf);
-    }
-
-    // Update the cell to show edit state
-    char display[20];
-    snprintf(display, sizeof(display), ">%s_", _editBuf);
+void RegressionApp::showEdit() {
+    char display[32];
+    snprintf(display, sizeof(display), ">%s_", _edit.text());
     lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
 }
 
@@ -431,16 +420,8 @@ void RegressionApp::finishEdit() {
     if (!_editing) return;
     _editing = false;
 
-    double val = 0.0;
-    if (_editLen > 0) {
-        val = atof(_editBuf);
-    }
-
-    if (_tableCol == 0) {
-        _xData[_tableRow] = val;
-    } else {
-        _yData[_tableRow] = val;
-    }
+    _filled[_tableRow][_tableCol] = !_edit.empty();
+    (_tableCol == 0 ? _xData : _yData)[_tableRow] = _edit.value();
 
     refreshTable();
 }
@@ -459,8 +440,7 @@ void RegressionApp::recompute() {
     RegressionEngine::Point pts[MAX_ROWS];
     int n = 0;
     for (int i = 0; i < _numRows; ++i) {
-        // Include points that have at least one non-zero value, or are not the last empty row
-        if (_xData[i] != 0.0 || _yData[i] != 0.0 || i < _numRows - 1) {
+        if (isPoint(i)) {
             pts[n].x = _xData[i];
             pts[n].y = _yData[i];
             ++n;
@@ -481,9 +461,9 @@ void RegressionApp::recompute() {
 void RegressionApp::updateEquationDisplay() {
     if (_eqModelLabel) {
         if (_model == RegressionEngine::Model::LINEAR) {
-            lv_label_set_text(_eqModelLabel, "Model: Linear  (SHIFT to toggle)");
+            lv_label_set_text(_eqModelLabel, "Model: Linear  (EXE to toggle)");
         } else {
-            lv_label_set_text(_eqModelLabel, "Model: Quadratic  (SHIFT to toggle)");
+            lv_label_set_text(_eqModelLabel, "Model: Quadratic  (EXE to toggle)");
         }
     }
 
@@ -532,7 +512,7 @@ void RegressionApp::updateEquationDisplay() {
     // Point count
     int nPts = 0;
     for (int i = 0; i < _numRows; ++i) {
-        if (_xData[i] != 0.0 || _yData[i] != 0.0 || i < _numRows - 1)
+        if (isPoint(i))
             ++nPts;
     }
     snprintf(buf, sizeof(buf), "%d", nPts);
@@ -558,7 +538,7 @@ void RegressionApp::updateGraph() {
     double xMin = 1e30, xMax = -1e30, yMin = 1e30, yMax = -1e30;
 
     for (int i = 0; i < _numRows; ++i) {
-        if (_xData[i] != 0.0 || _yData[i] != 0.0 || i < _numRows - 1) {
+        if (isPoint(i)) {
             ++nPts;
             if (_xData[i] < xMin) xMin = _xData[i];
             if (_xData[i] > xMax) xMax = _xData[i];
@@ -647,7 +627,7 @@ void RegressionApp::drawScatter(lv_obj_t* parent, int w, int h,
 
     // We draw each point as a small filled circle (4px radius)
     for (int i = 0; i < _numRows; ++i) {
-        if (_xData[i] == 0.0 && _yData[i] == 0.0 && i >= _numRows - 1) continue;
+        if (!isPoint(i)) continue;
 
         int px = (int)((_xData[i] - xMin) / xRange * (w - 1));
         int py = (int)((1.0 - (_yData[i] - yMin) / yRange) * (h - 1));
@@ -717,12 +697,12 @@ void RegressionApp::handleKey(const KeyEvent& ev) {
 
     // Tab switching with F1/F2 when not editing
     if (!_editing) {
-        if (ev.code == KeyCode::F1) {
+        if (ev.code == KeyCode::F1 || (ev.code == KeyCode::LEFT && _activeTab != Tab::DATA)) {
             int t = static_cast<int>(_activeTab);
             if (t > 0) switchTab(static_cast<Tab>(t - 1));
             return;
         }
-        if (ev.code == KeyCode::F2) {
+        if (ev.code == KeyCode::F2 || (ev.code == KeyCode::RIGHT && _activeTab != Tab::DATA)) {
             int t = static_cast<int>(_activeTab);
             if (t < NUM_TABS - 1) switchTab(static_cast<Tab>(t + 1));
             return;
@@ -748,47 +728,9 @@ void RegressionApp::handleKey(const KeyEvent& ev) {
 
 void RegressionApp::handleKeyData(const KeyEvent& ev) {
     if (_editing) {
-        // Numeric input (explicit digit map — the KeyCode enum is not ordered 0-9)
-        int digit = keyCodeDigitValue(ev.code);
-        if (digit >= 0 && _editLen < 14) {
-            _editBuf[_editLen++] = static_cast<char>('0' + digit);
-            _editBuf[_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
-            return;
-        }
-        if (ev.code == KeyCode::DOT && _editLen < 14) {
-            _editBuf[_editLen++] = '.';
-            _editBuf[_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
-            return;
-        }
-        if (ev.code == KeyCode::SUB && _editLen == 0) {
-            _editBuf[_editLen++] = '-';
-            _editBuf[_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
-            return;
-        }
-        if (ev.code == KeyCode::DEL && _editLen > 0) {
-            _editBuf[--_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
-            return;
-        }
-        if (ev.code == KeyCode::ENTER) {
-            finishEdit();
-            return;
-        }
-        if (ev.code == KeyCode::AC) {
-            cancelEdit();
-            return;
-        }
+        if (_edit.type(ev.code)) showEdit();
+        else if (ev.code == KeyCode::ENTER) finishEdit();
+        else if (ev.code == KeyCode::AC) cancelEdit();
         return;
     }
 
@@ -816,6 +758,9 @@ void RegressionApp::handleKeyData(const KeyEvent& ev) {
             if (_tableCol < 1) {
                 ++_tableCol;
                 highlightCell();
+            } else {
+                // The board has no F2 and no GRAPH key
+                switchTab(static_cast<Tab>(1));
             }
             break;
         case KeyCode::ENTER:
@@ -823,8 +768,7 @@ void RegressionApp::handleKeyData(const KeyEvent& ev) {
             break;
         case KeyCode::DEL:
             // Clear current cell
-            if (_tableCol == 0) _xData[_tableRow] = 0.0;
-            else _yData[_tableRow] = 0.0;
+            _filled[_tableRow][_tableCol] = false;
             refreshTable();
             break;
         case KeyCode::AC:
@@ -832,33 +776,38 @@ void RegressionApp::handleKeyData(const KeyEvent& ev) {
             if (_numRows < MAX_ROWS) {
                 _xData[_numRows] = 0.0;
                 _yData[_numRows] = 0.0;
+                _filled[_numRows][0] = _filled[_numRows][1] = false;
                 ++_numRows;
                 refreshTable();
             }
             break;
         default:
-            // Direct digit input starts editing
-            if (keyCodeDigitValue(ev.code) >= 0) {
-                startEdit();
-                handleKeyData(ev);  // Re-process the digit
+            // Direct input replaces the old number
+            if (NumberCell::starts(ev.code)) {
+                startEdit(false);
+                _edit.type(ev.code);
+                showEdit();
             }
             break;
     }
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// handleKeyEquation — Equation tab (toggle model with SHIFT)
+// handleKeyEquation — Equation tab (toggle model with EXE)
 // ════════════════════════════════════════════════════════════════════════════
 
+// SHIFT and ALPHA are modifiers: the system keeps them, apps do not get them.
+void RegressionApp::toggleModel() {
+    _model = (_model == RegressionEngine::Model::LINEAR)
+             ? RegressionEngine::Model::QUADRATIC
+             : RegressionEngine::Model::LINEAR;
+    recompute();
+}
+
 void RegressionApp::handleKeyEquation(const KeyEvent& ev) {
-    if (ev.code == KeyCode::SHIFT) {
-        // Toggle model
-        _model = (_model == RegressionEngine::Model::LINEAR)
-                 ? RegressionEngine::Model::QUADRATIC
-                 : RegressionEngine::Model::LINEAR;
-        recompute();
-        updateEquationDisplay();
-    }
+    if (ev.code != KeyCode::ENTER) return;
+    toggleModel();
+    updateEquationDisplay();
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -866,12 +815,7 @@ void RegressionApp::handleKeyEquation(const KeyEvent& ev) {
 // ════════════════════════════════════════════════════════════════════════════
 
 void RegressionApp::handleKeyGraph(const KeyEvent& ev) {
-    if (ev.code == KeyCode::SHIFT) {
-        _model = (_model == RegressionEngine::Model::LINEAR)
-                 ? RegressionEngine::Model::QUADRATIC
-                 : RegressionEngine::Model::LINEAR;
-        recompute();
-        updateGraph();
-    }
+    if (ev.code != KeyCode::ENTER) return;
+    toggleModel();
+    updateGraph();
 }
-

@@ -1019,6 +1019,7 @@ void CalculationApp::showTextResult(const std::string& text) {
     if (!_screen || !_rootRow) return;
 
     // No structured result AST in this tier.
+    if (_resultCanvas.obj()) _resultCanvas.setExpression(nullptr, nullptr);
     _resultNode.reset();
     _resultRow = nullptr;
     if (_resultCanvas.obj())
@@ -1146,6 +1147,9 @@ void CalculationApp::clearResult() {
     ++_resultGeneration;
     _quantity.reset();_quantityView.reset();_quantityError=numos::quantity::Error::None;
     _hasResult = false;
+    // The canvas keeps a pointer to the row and marks it when it is replaced:
+    // detach it before the row is freed.
+    if (_resultCanvas.obj()) _resultCanvas.setExpression(nullptr, nullptr);
     _resultNode.reset();
     _resultRow = nullptr;
     _structuredResult.reset();

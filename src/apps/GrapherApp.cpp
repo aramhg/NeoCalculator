@@ -1184,9 +1184,38 @@ static void serializeNode(const vpam::MathNode* node, char* buf, int& pos, int m
 
 static void serializeRow(const vpam::NodeRow* row, char* buf, int& pos, int maxLen) {
     if (!row) return;
+    const auto put = [&](char c) { if (pos < maxLen - 1) buf[pos++] = c; };
+    int signs = 0;   // open "(-" groups
     for (int i = 0; i < row->childCount(); ++i) {
-        serializeNode(row->child(i), buf, pos, maxLen);
+        const auto* node = row->child(i);
+        const auto* before = i ? row->child(i - 1) : nullptr;
+        const auto isOperator = [](const vpam::MathNode* n) {
+            return n && n->type() == NodeType::Operator;
+        };
+        if (isOperator(node)) {
+            const auto op = static_cast<const NodeOperator*>(node)->op();
+            const bool afterOperator = isOperator(before) &&
+                static_cast<const NodeOperator*>(before)->op() != OpKind::Eq;
+            if (afterOperator && (op == OpKind::Sub || op == OpKind::Add)) {
+                // The parser has no sign after an operator: 3*-x is 3*(-x).
+                if (op == OpKind::Sub) {
+                    put('(');
+                    put('-');
+                    ++signs;
+                }
+                continue;
+            }
+            if (!afterOperator) for (; signs; --signs) put(')');
+        } else if (node && before && !isOperator(before) &&
+                   (node->type() == NodeType::Function || node->type() == NodeType::Root) &&
+                   !(before->type() == NodeType::Variable &&
+                     std::strchr("=<>", static_cast<const NodeVariable*>(before)->name()))) {
+            // Names run together in the text: x sin(x) must not become xsin(x).
+            put('*');
+        }
+        serializeNode(node, buf, pos, maxLen);
     }
+    for (; signs; --signs) put(')');
 }
 
 static void serializeNode(const vpam::MathNode* node, char* buf, int& pos, int maxLen) {
@@ -1276,7 +1305,7 @@ static void serializeNode(const vpam::MathNode* node, char* buf, int& pos, int m
         }
         case NodeType::Root: {
             auto* r = static_cast<const NodeRoot*>(node);
-            const char* s = "sqrt(";
+            const char* s = r->hasDegree() ? "(" : "sqrt(";
             for (int j = 0; s[j] && pos < maxLen - 1; ++j) buf[pos++] = s[j];
             if (r->radicand()) {
                 if (r->radicand()->type() == NodeType::Row)
@@ -1284,10 +1313,17 @@ static void serializeNode(const vpam::MathNode* node, char* buf, int& pos, int m
                 else serializeNode(r->radicand(), buf, pos, maxLen);
             }
             if (pos < maxLen - 1) buf[pos++] = ')';
+            if (r->hasDegree()) {
+                for (const char* t = "^(1/("; *t && pos < maxLen - 1; ++t) buf[pos++] = *t;
+                serializeNode(r->degree(), buf, pos, maxLen);
+                for (const char* t = "))"; *t && pos < maxLen - 1; ++t) buf[pos++] = *t;
+            }
             break;
         }
         case NodeType::Paren: {
             auto* p = static_cast<const NodeParen*>(node);
+            if (p->delimKind() == DelimKind::Bar)
+                for (const char* t = "abs"; *t && pos < maxLen - 1; ++t) buf[pos++] = *t;
             if (pos < maxLen - 1) buf[pos++] = '(';
             if (p->content()) {
                 if (p->content()->type() == NodeType::Row)
@@ -4018,6 +4054,11 @@ void GrapherApp::executeCalcOption(int option) {
     }
     case 4: { // Calculate Integral — ∫f(x)dx for y=f(x); ∫f(y)dy for x=f(y).
         res = math::numericalIntegral(evalFunc, tMin, tMax);
+        if (!res.found) {
+            if (_tracePillLabel) lv_label_set_text(_tracePillLabel, "Integral diverges");
+            if (_tracePill) lv_obj_remove_flag(_tracePill, LV_OBJ_FLAG_HIDDEN);
+            return;
+        }
         if (res.found) {
             if (alongY) {
                 snprintf(pillBuf, sizeof(pillBuf), "Area = %.4f (dy)", res.y);

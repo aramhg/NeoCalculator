@@ -20,3 +20,11 @@ g++ -std=gnu++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined \
     "$root/src/input/ProductionKeypadScanner.cpp" \
     -o "$out/board_test"
 "$out/board_test" "$here/keys-9x6.csv"
+
+g++ -std=gnu++17 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$here/fakes" -I "$root/src" \
+    "$here/math_test.cpp" \
+    "$root/src/apps/StatsEngine.cpp" \
+    "$root/src/math/MathAnalysis.cpp" \
+    -o "$out/math_test"
+"$out/math_test"

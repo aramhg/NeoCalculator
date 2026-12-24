@@ -6725,6 +6725,9 @@ double my_tan(double arg){
     }
     if (args.type==_CPLX)
       return gen(_round(*args._CPLXptr,contextptr),_round(*(args._CPLXptr+1),contextptr));
+    // NumOS: a tie goes away from zero, round(-2.5) = -3
+    if ((args.type==_FRAC || args.type==_DOUBLE_ || args.type==_REAL) && is_strictly_positive(-args,contextptr))
+      return -_round(-args,contextptr);
     gen r,i,tmp; 
     reim(args,r,i,contextptr);
     tmp=args+plus_one_half; // *(r.type<_POLY?sign(r,contextptr):1); 

@@ -331,12 +331,8 @@ void NodeNumber::calculateLayout(const FontMetrics& fm) {
 }
 
 void NodeNumber::appendChar(char c) {
-    // Solo aceptar dígitos y punto decimal (máximo un punto)
-    if (c >= '0' && c <= '9') {
-        _value += c;
-    } else if (c == '.' && !hasDecimalPoint()) {
-        _value += c;
-    }
+    // A second point stays visible: 1.2.3 is a syntax error, not 1.23.
+    if ((c >= '0' && c <= '9') || c == '.') _value += c;
 }
 
 void NodeNumber::deleteLastChar() {

@@ -59,14 +59,13 @@ StatisticsApp::StatisticsApp()
     , _tableCol(0)
     , _numRows(1)
     , _editing(false)
-    , _editLen(0)
 {
-    memset(_editBuf, 0, sizeof(_editBuf));
     memset(_tabBtns, 0, sizeof(_tabBtns));
     memset(_tabLabels, 0, sizeof(_tabLabels));
     memset(_statLabels, 0, sizeof(_statLabels));
 
     for (int i = 0; i < MAX_ROWS; ++i) {
+        _filled[i] = false;
         _values[i] = 0.0;
         _freqs[i]  = 1.0;
     }
@@ -217,7 +216,7 @@ void StatisticsApp::createDataTab() {
     // Phase 7G: plain UI text → montserrat_14 (STIX tofus spaces). LV_SYMBOL_UP/DOWN
     // (U+F077/F078) are in neither font (already tofu) → dropped; "Nav" conveys it.
     _dataHint = lv_label_create(_dataPanel);
-    lv_label_set_text(_dataHint, "Nav  EXE Edit  DEL Clear  AC New row");
+    lv_label_set_text(_dataHint, "EXE Edit  DEL Clear  AC New  RIGHT Stats");
     lv_obj_set_style_text_font(_dataHint, &lv_font_montserrat_14, LV_PART_MAIN);
     lv_obj_set_style_text_color(_dataHint, lv_color_hex(COL_HINT), LV_PART_MAIN);
     lv_obj_set_pos(_dataHint, 6, panelH - 18);
@@ -364,17 +363,17 @@ void StatisticsApp::refreshTable() {
     lv_table_set_cell_value(_table, 0, 0, "V1 (Value)");
     lv_table_set_cell_value(_table, 0, 1, "N1 (Freq)");
 
-    char buf[16];
+    char buf[24];
     for (int r = 0; r < _numRows; ++r) {
         // Value column
-        if (_values[r] == 0.0 && r >= _numRows - 1) {
+        if (!_filled[r]) {
             lv_table_set_cell_value(_table, r + 1, 0, "");
         } else {
-            snprintf(buf, sizeof(buf), "%.4g", _values[r]);
+            snprintf(buf, sizeof(buf), "%.10g", _values[r]);
             lv_table_set_cell_value(_table, r + 1, 0, buf);
         }
         // Frequency column
-        snprintf(buf, sizeof(buf), "%.4g", _freqs[r]);
+        snprintf(buf, sizeof(buf), "%.10g", _freqs[r]);
         lv_table_set_cell_value(_table, r + 1, 1, buf);
     }
 
@@ -394,21 +393,17 @@ void StatisticsApp::highlightCell() {
 // Edit mode
 // ════════════════════════════════════════════════════════════════════════════
 
-void StatisticsApp::startEdit() {
+void StatisticsApp::startEdit(bool keepValue) {
     _editing = true;
-    _editLen = 0;
-    _editBuf[0] = '\0';
+    _edit.clear();
+    if (keepValue && _tableCol == 1) _edit.set(_freqs[_tableRow]);
+    else if (keepValue && _filled[_tableRow]) _edit.set(_values[_tableRow]);
+    showEdit();
+}
 
-    // Show current value in edit buffer
-    double val = (_tableCol == 0) ? _values[_tableRow] : _freqs[_tableRow];
-    if (val != 0.0 || _tableRow < _numRows - 1) {
-        snprintf(_editBuf, sizeof(_editBuf), "%.4g", val);
-        _editLen = strlen(_editBuf);
-    }
-
-    // Update the cell to show edit state
-    char display[20];
-    snprintf(display, sizeof(display), ">%s_", _editBuf);
+void StatisticsApp::showEdit() {
+    char display[32];
+    snprintf(display, sizeof(display), ">%s_", _edit.text());
     lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
 }
 
@@ -416,15 +411,12 @@ void StatisticsApp::finishEdit() {
     if (!_editing) return;
     _editing = false;
 
-    double val = 0.0;
-    if (_editLen > 0) {
-        val = atof(_editBuf);
-    }
-
+    const double val = _edit.value();
     if (_tableCol == 0) {
+        _filled[_tableRow] = !_edit.empty();
         _values[_tableRow] = val;
     } else {
-        _freqs[_tableRow] = (val < 1.0) ? 1.0 : val;
+        _freqs[_tableRow] = (_edit.empty() || val < 0.0) ? 1.0 : val;
     }
 
     refreshTable();
@@ -442,7 +434,7 @@ void StatisticsApp::cancelEdit() {
 void StatisticsApp::recompute() {
     std::vector<StatsEngine::DataPoint> data;
     for (int i = 0; i < _numRows; ++i) {
-        if (_values[i] != 0.0 || i < _numRows - 1 || _freqs[i] > 1.0) {
+        if (_filled[i] && _freqs[i] > 0.0) {
             data.push_back({_values[i], _freqs[i]});
         }
     }
@@ -474,7 +466,7 @@ void StatisticsApp::updateStatsDisplay() {
     if (_statLabels[4]) lv_label_set_text(_statLabels[4], fmt(_engine.getMax()));
     if (_statLabels[5]) lv_label_set_text(_statLabels[5], fmt(_engine.getSum()));
 
-    snprintf(buf, sizeof(buf), "%zu", _engine.count());
+    snprintf(buf, sizeof(buf), "%.10g", _engine.count());
     if (_statLabels[6]) lv_label_set_text(_statLabels[6], buf);
 }
 
@@ -498,18 +490,15 @@ void StatisticsApp::updateHistogram() {
 
     lv_chart_set_point_count(_chart, n);
 
-    // Find max frequency for Y axis range
-    double maxFreq = 1;
+    // Bars relative to the largest frequency: it may be fractional or huge
+    double maxFreq = 0;
     for (auto& dp : data) {
         if (dp.frequency > maxFreq) maxFreq = dp.frequency;
     }
-    lv_chart_set_axis_range(_chart, LV_CHART_AXIS_PRIMARY_Y, 0,
-                            (int32_t)(maxFreq * 1.1) + 1);
-
-    // Set values
+    lv_chart_set_axis_range(_chart, LV_CHART_AXIS_PRIMARY_Y, 0, 1100);
     for (int i = 0; i < n; ++i) {
         lv_chart_set_value_by_id(_chart, _chartSeries, i,
-                                  (int32_t)data[i].frequency);
+                                  (int32_t)(data[i].frequency / maxFreq * 1000));
     }
 
     lv_chart_refresh(_chart);
@@ -555,47 +544,9 @@ void StatisticsApp::handleKey(const KeyEvent& ev) {
 
 void StatisticsApp::handleKeyData(const KeyEvent& ev) {
     if (_editing) {
-        // Numeric input (explicit digit map — the KeyCode enum is not ordered 0-9)
-        int digit = keyCodeDigitValue(ev.code);
-        if (digit >= 0 && _editLen < 14) {
-            _editBuf[_editLen++] = static_cast<char>('0' + digit);
-            _editBuf[_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
-            return;
-        }
-        if (ev.code == KeyCode::DOT && _editLen < 14) {
-            _editBuf[_editLen++] = '.';
-            _editBuf[_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
-            return;
-        }
-        if (ev.code == KeyCode::SUB && _editLen == 0) {
-            _editBuf[_editLen++] = '-';
-            _editBuf[_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
-            return;
-        }
-        if (ev.code == KeyCode::DEL && _editLen > 0) {
-            _editBuf[--_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            lv_table_set_cell_value(_table, _tableRow + 1, _tableCol, display);
-            return;
-        }
-        if (ev.code == KeyCode::ENTER) {
-            finishEdit();
-            return;
-        }
-        if (ev.code == KeyCode::AC) {
-            cancelEdit();
-            return;
-        }
+        if (_edit.type(ev.code)) showEdit();
+        else if (ev.code == KeyCode::ENTER) finishEdit();
+        else if (ev.code == KeyCode::AC) cancelEdit();
         return;
     }
 
@@ -623,6 +574,9 @@ void StatisticsApp::handleKeyData(const KeyEvent& ev) {
             if (_tableCol < 1) {
                 ++_tableCol;
                 highlightCell();
+            } else {
+                // The board has no F2 and no GRAPH key
+                switchTab(static_cast<Tab>(1));
             }
             break;
         case KeyCode::ENTER:
@@ -630,13 +584,17 @@ void StatisticsApp::handleKeyData(const KeyEvent& ev) {
             break;
         case KeyCode::DEL:
             // Clear current cell
-            if (_tableCol == 0) _values[_tableRow] = 0.0;
+            if (_tableCol == 0) {
+                _filled[_tableRow] = false;
+                _values[_tableRow] = 0.0;
+            }
             else _freqs[_tableRow] = 1.0;
             refreshTable();
             break;
         case KeyCode::AC:
             // Add new row
             if (_numRows < MAX_ROWS) {
+                _filled[_numRows] = false;
                 _values[_numRows] = 0.0;
                 _freqs[_numRows]  = 1.0;
                 ++_numRows;
@@ -644,10 +602,11 @@ void StatisticsApp::handleKeyData(const KeyEvent& ev) {
             }
             break;
         default:
-            // Direct digit input starts editing
-            if (keyCodeDigitValue(ev.code) >= 0) {
-                startEdit();
-                handleKeyData(ev);  // Re-process the digit
+            // Direct input replaces the old number
+            if (NumberCell::starts(ev.code)) {
+                startEdit(false);
+                _edit.type(ev.code);
+                showEdit();
             }
             break;
     }

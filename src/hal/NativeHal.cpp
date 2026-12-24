@@ -4909,7 +4909,8 @@ int main(int argc, char** argv)
 
 bool nativeFS_init() {
     if (LittleFS.begin(true)) {
-        vpam::VariableManager::instance().loadFromFlash();
+        if (vpam::VariableManager::instance().loadFromFlash())
+            numos::CalculationEngine::instance().loadExactValues();
         SettingsApp::loadPersistentState();
         std::printf("[FS] %s OK, variables cargadas\n", LittleFSClass::root());
         return true;

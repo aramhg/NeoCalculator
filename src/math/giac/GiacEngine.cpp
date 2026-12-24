@@ -863,6 +863,165 @@ static bool skipOptionalSimplify(const giac::gen& g) {
     return inspectOptionalSimplify(g, budget).skip;
 }
 
+// ── Size limit for exact numbers ────────────────────────────────────────────
+// A running Giac call cannot be stopped, and 2^1000000 keeps it busy for
+// minutes. Powers and factorials of numbers are therefore measured first.
+// Exact results up to about 6000 digits pass: 2^10000 and 1000! still do.
+
+constexpr double kMaxExactBits = 20000.0;
+constexpr int kMaxExactFactorial = 1000;   // Giac answers infinity above it
+
+struct ExactSizeCheck {
+    giac::context* ctx;
+    bool tooLarge = false;
+
+    // log2 of the largest integer inside a number, negative when g is not an
+    // exact number.
+    double bits(const giac::gen& g) const {
+        switch (g.type) {
+            case giac::_INT_: return g.val ? std::log2(std::fabs(double(g.val))) : 0.0;
+            case giac::_ZINT: return double(mpz_sizeinbase(*g._ZINTptr, 2));
+            case giac::_FRAC: return std::max(bits(g._FRACptr->num), bits(g._FRACptr->den));
+            case giac::_CPLX: {
+                const double re = bits(*g._CPLXptr), im = bits(*(g._CPLXptr + 1));
+                const bool diagonal = !giac::is_zero(*g._CPLXptr) && !giac::is_zero(*(g._CPLXptr + 1));
+                return std::max(re, im) + (diagonal ? 0.5 : 0.0);   // |1+i| > 1
+            }
+            case giac::_SYMB: {
+                // sqrt(2)^1000000 grows too
+                double largest = -1.0;
+                const giac::gen& inner = g._SYMBptr->feuille;
+                if (inner.type == giac::_VECT)
+                    for (const auto& child : *inner._VECTptr)
+                        largest = std::max(largest, bits(child));
+                else largest = bits(inner);
+                return largest;
+            }
+            default: return -1.0;
+        }
+    }
+
+    // Value of a purely arithmetic subexpression. False: not a number that
+    // can be computed here cheaply (a function, a free letter, a matrix).
+    bool number(const giac::gen& g, giac::gen& value, int depth = 0) {
+        if (tooLarge || depth > enginecontract::kMaxTreeDepth * 2) return false;
+        switch (g.type) {
+            case giac::_INT_: case giac::_ZINT: case giac::_FRAC:
+            case giac::_CPLX: case giac::_DOUBLE_:
+                value = g;
+                return true;
+            case giac::_IDNT:
+                value = g.eval(1, ctx);
+                return value.type == giac::_INT_ || value.type == giac::_ZINT ||
+                       value.type == giac::_FRAC || value.type == giac::_CPLX ||
+                       value.type == giac::_DOUBLE_ || value.type == giac::_SYMB;
+            case giac::_VECT: {
+                bool all = true;
+                giac::gen ignored;
+                for (const auto& child : *g._VECTptr)
+                    all = number(child, ignored, depth + 1) && all;
+                return false;
+            }
+            case giac::_SYMB: break;
+            default: return false;
+        }
+
+        const auto function = g._SYMBptr->sommet;
+        const giac::gen& inner = g._SYMBptr->feuille;
+        giac::vecteur values;
+        bool all = true;
+        if (inner.type == giac::_VECT) {
+            values.reserve(inner._VECTptr->size());
+            for (const auto& child : *inner._VECTptr) {
+                giac::gen one;
+                if (number(child, one, depth + 1)) values.push_back(one);
+                else all = false;
+            }
+        } else {
+            giac::gen one;
+            if (number(inner, one, depth + 1)) values.push_back(one);
+            else all = false;
+        }
+        if (tooLarge || !all) {
+            // (x+1)^100000 is expanded by the simplifier
+            if (!tooLarge && function == giac::at_pow && inner.type == giac::_VECT &&
+                inner._VECTptr->size() == 2 && values.size() == 1 &&
+                inner._VECTptr->front().type == giac::_SYMB && values[0].type != giac::_DOUBLE_ &&
+                std::fabs(giac::evalf_double(values[0], 1, ctx).type == giac::_DOUBLE_
+                              ? giac::evalf_double(values[0], 1, ctx)._DOUBLE_val : 0.0) > 1000.0)
+                tooLarge = true;
+            return false;
+        }
+
+        if (function == giac::at_factorial && values.size() == 1) {
+            const auto n = giac::evalf_double(values[0], 1, ctx);
+            if (values[0].type == giac::_ZINT ||
+                (n.type == giac::_DOUBLE_ && n._DOUBLE_val > kMaxExactFactorial)) {
+                tooLarge = true;
+                return false;
+            }
+        } else if (function == giac::at_pow && values.size() == 2) {
+            const double base = bits(values[0]);
+            if (base > 0.0 && values[1].type != giac::_DOUBLE_) {
+                const auto exponent = giac::evalf_double(values[1], 1, ctx);
+                if (values[1].type == giac::_ZINT ||
+                    (exponent.type == giac::_DOUBLE_ &&
+                     base * std::fabs(exponent._DOUBLE_val) > kMaxExactBits)) {
+                    tooLarge = true;
+                    return false;
+                }
+            }
+        } else if (function != giac::at_plus && function != giac::at_prod &&
+                   function != giac::at_neg && function != giac::at_inv &&
+                   function != giac::at_division && function != giac::at_binary_minus &&
+                   function != giac::at_sqrt) {
+            return false;
+        }
+        const giac::gen argument = inner.type == giac::_VECT
+            ? giac::gen(values, inner.subtype) : values[0];
+        value = giac::symbolic(function, argument).eval(1, ctx);
+        return !giac::is_undef(value);
+    }
+};
+
+static bool exactNumberTooLarge(const giac::gen& g, giac::context* ctx) {
+    ExactSizeCheck check{ctx};
+    giac::gen ignored;
+    check.number(g, ignored);
+    return check.tooLarge;
+}
+
+// The same expression with doubles, so 1.00001^100000 still has an answer.
+// Integer exponents stay integers: a negative base needs them.
+static giac::gen withDoubles(const giac::gen& g, giac::context* ctx, int depth = 0) {
+    if (depth > enginecontract::kMaxTreeDepth * 2) return giac::undef;
+    switch (g.type) {
+        case giac::_INT_: case giac::_ZINT: case giac::_FRAC: case giac::_IDNT:
+            return giac::evalf(g, 1, ctx);
+        case giac::_VECT: {
+            giac::vecteur values;
+            values.reserve(g._VECTptr->size());
+            for (const auto& child : *g._VECTptr)
+                values.push_back(withDoubles(child, ctx, depth + 1));
+            return giac::gen(values, g.subtype);
+        }
+        case giac::_SYMB: {
+            const auto function = g._SYMBptr->sommet;
+            giac::gen inner = withDoubles(g._SYMBptr->feuille, ctx, depth + 1);
+            if (function == giac::at_pow && inner.type == giac::_VECT &&
+                inner._VECTptr->size() == 2) {
+                const giac::gen exponent = g._SYMBptr->feuille._VECTptr->back().eval(1, ctx);
+                if (exponent.type == giac::_INT_)
+                    inner = giac::makesequence(inner._VECTptr->front(), exponent);
+            }
+            return giac::symbolic(function, inner).eval(1, ctx);
+        }
+        default: return g;
+    }
+}
+
+constexpr char kNumberTooLarge[] = "number too large for an exact result";
+
 static MathEngineResult runTextual(giac::context* ctx, const char* expression,
                                    bool simplifyMode,
                                    EngineResultNode* outTree = nullptr,
@@ -894,7 +1053,18 @@ static MathEngineResult runTextual(giac::context* ctx, const char* expression,
             r.diagnostic = "logarithm base must differ from zero and one";
             return r;
         }
-        giac::gen out = giac::eval(parsed, giac::eval_level(ctx), ctx);
+        giac::gen out;
+        if (exactNumberTooLarge(parsed, ctx)) {
+            out = withDoubles(parsed, ctx);
+            if (out.type != giac::_DOUBLE_ || !std::isfinite(out._DOUBLE_val) ||
+                out._DOUBLE_val == 0.0) {
+                r.status = MathEngineStatus::Unsupported;
+                r.diagnostic = kNumberTooLarge;
+                return r;
+            }
+        } else {
+            out = giac::eval(parsed, giac::eval_level(ctx), ctx);
+        }
         if (simplifyMode && !giac::is_undef(out) &&
             // No implicit cancellation of a variable denominator: Calculation
             // has no conditions surface on which to retain the removed hole.
@@ -1143,6 +1313,10 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
         int inputBudget = kCalculusInputNodeBudget;
         if (!calculusInputWithinBounds(authored, 0, inputBudget)) {
             diagnostic = "calculus expression exceeds structural limits";
+            return MathEngineStatus::Unsupported;
+        }
+        if (exactNumberTooLarge(authored, ctx)) {
+            diagnostic = kNumberTooLarge;
             return MathEngineStatus::Unsupported;
         }
 
@@ -1787,6 +1961,111 @@ StructuredSolveResult solveFailure(MathEngineStatus status,const char* diagnosti
     return failure;
 }
 
+// ── More roots of a transcendental equation ─────────────────────────────────
+// Giac follows a few starting points and stops: 10*cos(x) = x gave 5 of its 7
+// roots. Sign changes on a grid find the others.
+
+bool transcendentalIn(const giac::gen& g, const giac::gen& variable, int depth, int& budget) {
+    if (depth > enginecontract::kMaxTreeDepth || --budget < 0) return false;
+    if (g.type == giac::_VECT) {
+        for (const auto& child : *g._VECTptr)
+            if (transcendentalIn(child, variable, depth + 1, budget)) return true;
+        return false;
+    }
+    if (g.type != giac::_SYMB) return false;
+    const auto function = g._SYMBptr->sommet;
+    const giac::gen& inner = g._SYMBptr->feuille;
+    int variableBudget = kSolveWalkBudget;
+    if (function == giac::at_sin || function == giac::at_cos || function == giac::at_tan ||
+        function == giac::at_asin || function == giac::at_acos || function == giac::at_atan ||
+        function == giac::at_sinh || function == giac::at_cosh || function == giac::at_tanh ||
+        function == giac::at_exp || function == giac::at_ln || function == giac::at_log10) {
+        return containsAnyVariable(inner, {variable}, 0, variableBudget);
+    }
+    if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
+        containsAnyVariable(inner._VECTptr->back(), {variable}, 0, variableBudget)) return true;
+    return transcendentalIn(inner, variable, depth + 1, budget);
+}
+
+// False for sin(x) = 0.5: its roots repeat, a list of them never ends.
+bool variableOutsideTrig(const giac::gen& g, const giac::gen& variable, int depth, int& budget) {
+    if (depth > enginecontract::kMaxTreeDepth || --budget < 0) return false;
+    if (g == variable) return true;
+    if (g.type == giac::_VECT) {
+        for (const auto& child : *g._VECTptr)
+            if (variableOutsideTrig(child, variable, depth + 1, budget)) return true;
+        return false;
+    }
+    if (g.type != giac::_SYMB) return false;
+    const auto function = g._SYMBptr->sommet;
+    if (function == giac::at_sin || function == giac::at_cos || function == giac::at_tan) return false;
+    return variableOutsideTrig(g._SYMBptr->feuille, variable, depth + 1, budget);
+}
+
+void addScannedRoots(const giac::gen& expression, const giac::gen& variable, bool degrees,
+                     giac::vecteur& raw, giac::context* ctx) {
+    constexpr int kSamples = 800;
+    constexpr size_t kMaxRoots = 40;
+    int budget = kSolveWalkBudget;
+    if (!transcendentalIn(expression, variable, 0, budget)) return;
+    budget = kSolveWalkBudget;
+    if (!variableOutsideTrig(expression, variable, 0, budget)) return;
+
+    const auto valueAt = [&](double x) {
+        const auto y = giac::evalf_double(giac::subst(expression, variable, giac::gen(x), false, ctx), 1, ctx);
+        return y.type == giac::_DOUBLE_ ? y._DOUBLE_val : std::nan("");
+    };
+    std::vector<double> known;
+    bool approximate = raw.empty();
+    double limit = degrees ? 1080.0 : 20.0;
+    for (auto& item : raw) {
+        giac::gen value;
+        if (!unwrapSingleValue(item, variable, value)) return;
+        const auto number = giac::evalf_double(value, 1, ctx);
+        if (number.type != giac::_DOUBLE_) continue;   // a complex root
+        if (value.type == giac::_DOUBLE_ || value.type == giac::_REAL) {
+            approximate = true;
+            if (std::fabs(number._DOUBLE_val) < 1e-9 && valueAt(0.0) == 0.0) {
+                item = giac::gen(0);   // 5.6e-16 found for sin(x) = x
+                known.push_back(0.0);
+                continue;
+            }
+        }
+        known.push_back(number._DOUBLE_val);
+        limit = std::max(limit, std::min(1.05 * std::fabs(number._DOUBLE_val), 1e4));
+    }
+    if (!approximate) return;   // exact roots are the whole answer
+
+    const auto add = [&](double root) {
+        if (std::fabs(root) < 1e-12) root = 0.0;
+        for (const double other : known)
+            if (std::fabs(other - root) <= 1e-6 * (1.0 + std::fabs(root))) return;
+        known.push_back(root);
+        raw.push_back(giac::gen(root));
+    };
+    // The step is not a round number: the grid does not hit poles or zeros.
+    const double step = 2.0 * limit / (kSamples - 0.37);
+    double left = -limit, leftValue = valueAt(left);
+    for (int i = 1; i <= kSamples && raw.size() < kMaxRoots; ++i) {
+        const double right = -limit + i * step, rightValue = valueAt(right);
+        if (rightValue == 0.0) add(right);
+        if (std::isfinite(leftValue) && std::isfinite(rightValue) && leftValue * rightValue < 0.0) {
+            double a = left, b = right, fa = leftValue;
+            for (int k = 0; k < 60 && b - a > 1e-15 * (std::fabs(a) + std::fabs(b)); ++k) {
+                const double middle = a + (b - a) / 2.0, fm = valueAt(middle);
+                if (!std::isfinite(fm)) break;
+                if (fm == 0.0) { a = b = middle; break; }
+                if ((fm < 0.0) == (fa < 0.0)) { a = middle; fa = fm; } else b = middle;
+            }
+            const double root = a + (b - a) / 2.0;
+            // At a pole the sign changes too, but the value grows.
+            if (std::fabs(valueAt(root)) <= 1e-6 * (std::fabs(leftValue) + std::fabs(rightValue))) add(root);
+        }
+        left = right;
+        leftValue = rightValue;
+    }
+}
+
 StructuredSolveResult runStructuredSolve(
     giac::context* ctx,
     const std::vector<SolveEquation>& equations,
@@ -1844,6 +2123,12 @@ StructuredSolveResult runStructuredSolve(
                     result.diagnostic = "unable to parse equation side";
                 return result;
             }
+            if (exactNumberTooLarge(lhs, ctx) || exactNumberTooLarge(rhs, ctx)) {
+                result.status = MathEngineStatus::Unsupported;
+                result.setKind = SolutionSetKind::Unsupported;
+                result.diagnostic = kNumberTooLarge;
+                return result;
+            }
             if (authoredInDegrees) {
                 int angleBudget = kSolveWalkBudget;
                 lhs = explicitDegreeTrig(lhs, 0, angleBudget);
@@ -1891,6 +2176,7 @@ StructuredSolveResult runStructuredSolve(
                 raw = giac::solve(solveInput, variables.front(),
                                   policy == SolveDomainPolicy::RealAndComplex ? 1 : 0,
                                   ctx);
+                addScannedRoots(solveInput, variables.front(), authoredInDegrees, raw, ctx);
             } else {
                 // WHY: the public _solve applies equal2diff to every equation
                 // before gsolve; its linearity test and elimination expect

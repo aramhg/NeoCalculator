@@ -27,10 +27,10 @@ void StatsEngine::setData(const std::vector<DataPoint>& data) {
     _data = data;
 }
 
-size_t StatsEngine::count() const {
+double StatsEngine::count() const {
     double n = 0;
     for (auto& dp : _data) n += dp.frequency;
-    return static_cast<size_t>(n);
+    return n;
 }
 
 double StatsEngine::getSum() const {
@@ -40,35 +40,32 @@ double StatsEngine::getSum() const {
 }
 
 double StatsEngine::getMean() const {
-    size_t n = count();
-    if (n == 0) return 0.0;
-    return getSum() / static_cast<double>(n);
+    const double n = count();
+    return n > 0 ? getSum() / n : 0.0;
 }
 
 double StatsEngine::getMedian() const {
-    size_t n = count();
-    if (n == 0) return 0.0;
+    const double n = count();
+    if (!(n > 0)) return 0.0;
 
-    // Expand into sorted list of values (by frequency)
-    std::vector<double> expanded;
-    expanded.reserve(n);
-    for (auto& dp : _data) {
-        int f = static_cast<int>(dp.frequency);
-        for (int i = 0; i < f; ++i) expanded.push_back(dp.value);
+    // Walk through the sorted values. No list with every repeat: a frequency
+    // of 10^10 does not fit in memory.
+    std::vector<DataPoint> sorted(_data);
+    std::sort(sorted.begin(), sorted.end(),
+              [](const DataPoint& a, const DataPoint& b) { return a.value < b.value; });
+    double passed = 0;
+    for (size_t i = 0; i < sorted.size(); ++i) {
+        passed += sorted[i].frequency;
+        if (std::fabs(passed - n / 2) <= 1e-12 * n && i + 1 < sorted.size())
+            return (sorted[i].value + sorted[i + 1].value) / 2.0;
+        if (passed > n / 2) return sorted[i].value;
     }
-    std::sort(expanded.begin(), expanded.end());
-
-    size_t sz = expanded.size();
-    if (sz % 2 == 1) {
-        return expanded[sz / 2];
-    } else {
-        return (expanded[sz / 2 - 1] + expanded[sz / 2]) / 2.0;
-    }
+    return sorted.back().value;
 }
 
 double StatsEngine::getStandardDeviation() const {
-    size_t n = count();
-    if (n <= 1) return 0.0;
+    const double n = count();
+    if (!(n > 0)) return 0.0;
 
     double mean = getMean();
     double sumSqDiff = 0;
@@ -77,7 +74,7 @@ double StatsEngine::getStandardDeviation() const {
         sumSqDiff += diff * diff * dp.frequency;
     }
     // Population standard deviation (σ)
-    return std::sqrt(sumSqDiff / static_cast<double>(n));
+    return std::sqrt(sumSqDiff / n);
 }
 
 double StatsEngine::getMin() const {

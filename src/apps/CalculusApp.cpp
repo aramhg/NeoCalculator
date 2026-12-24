@@ -980,6 +980,8 @@ void CalculusApp::computeGiacResult() {
     _tutorDiagnostic.clear();
     _serializedInput.clear();
 
+    // A-F, M and Ans in the expression have their current values.
+    numos::CalculationEngine::instance().syncVariables();
     std::string serializerError;
     if (!numos::CalculationEngine::serializeForGiac(
             _inputRow, _serializedInput, serializerError)) {

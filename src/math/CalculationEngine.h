@@ -148,6 +148,15 @@ public:
     bool commitResultAns(const CalculationEvaluation&,const vpam::ExactVal* mirror);
     bool ansIsQuantity() const;
 
+    /// Gives Giac the current values of A-F, M, Ans and PreAns. Call before an
+    /// app evaluates or solves text that may name them.
+    void syncVariables() { std::string ignored; syncVariablesToGiac(ignored); }
+    /// Exact texts of the stored variables (complex numbers, integers above
+    /// int64, irrationals) live in /exact.dat beside /vars.dat. Load it after
+    /// VariableManager::loadFromFlash().
+    bool saveExactValues() const;
+    bool loadExactValues();
+
     // ── Pure helpers, exposed for the host harness ───────────────────────
     /// VPAM tree -> Giac input text. False + error on unsupported shapes.
     static bool serializeForGiac(const vpam::MathNode* root, std::string& out,

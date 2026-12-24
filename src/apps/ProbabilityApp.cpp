@@ -60,9 +60,7 @@ ProbabilityApp::ProbabilityApp()
     , _mu(0.0)
     , _sigma(1.0)
     , _xVal(0.0)
-    , _editLen(0)
 {
-    memset(_editBuf, 0, sizeof(_editBuf));
     memset(_paramRows, 0, sizeof(_paramRows));
     memset(_paramLabels, 0, sizeof(_paramLabels));
     memset(_paramValues, 0, sizeof(_paramValues));
@@ -267,13 +265,13 @@ void ProbabilityApp::updateFocusStyle() {
 void ProbabilityApp::updateParamDisplay() {
     char buf[16];
 
-    snprintf(buf, sizeof(buf), "%.4g", _mu);
+    snprintf(buf, sizeof(buf), "%.6g", _mu);
     if (_paramValues[0]) lv_label_set_text(_paramValues[0], buf);
 
-    snprintf(buf, sizeof(buf), "%.4g", _sigma);
+    snprintf(buf, sizeof(buf), "%.6g", _sigma);
     if (_paramValues[1]) lv_label_set_text(_paramValues[1], buf);
 
-    snprintf(buf, sizeof(buf), "%.4g", _xVal);
+    snprintf(buf, sizeof(buf), "%.6g", _xVal);
     if (_paramValues[2]) lv_label_set_text(_paramValues[2], buf);
 }
 
@@ -318,15 +316,15 @@ void ProbabilityApp::updateBellCurve() {
     double yValues[CHART_POINTS];
     ProbEngine::generatePDFCurve(_mu, _sigma, xMin, xMax, yValues, CHART_POINTS);
 
-    // Find max for Y axis scaling (multiply by 1000 for integer precision)
+    // The top of the curve is always 1000 units high: with a large sigma the
+    // density itself is far below 1/1000.
     double maxY = 0;
     for (int i = 0; i < CHART_POINTS; ++i) {
         if (yValues[i] > maxY) maxY = yValues[i];
     }
 
-    int32_t scale = 1000;
-    lv_chart_set_axis_range(_chart, LV_CHART_AXIS_PRIMARY_Y, 0,
-                            (int32_t)(maxY * scale) + 1);
+    const double scale = maxY > 0 ? 1000.0 / maxY : 0.0;
+    lv_chart_set_axis_range(_chart, LV_CHART_AXIS_PRIMARY_Y, 0, 1001);
 
     // Set bell curve points and shade
     for (int i = 0; i < CHART_POINTS; ++i) {
@@ -350,36 +348,41 @@ void ProbabilityApp::updateBellCurve() {
 // Edit mode
 // ════════════════════════════════════════════════════════════════════════════
 
-void ProbabilityApp::startEdit() {
+void ProbabilityApp::startEdit(bool keepValue) {
     _editing = true;
-    _editLen = 0;
-    _editBuf[0] = '\0';
-
-    double val = 0;
-    switch (_focus) {
-        case Focus::MU:    val = _mu;    break;
-        case Focus::SIGMA: val = _sigma; break;
-        case Focus::X_VAL: val = _xVal;  break;
+    _edit.clear();
+    if (keepValue) {
+        switch (_focus) {
+            case Focus::MU:    _edit.set(_mu);    break;
+            case Focus::SIGMA: _edit.set(_sigma); break;
+            case Focus::X_VAL: _edit.set(_xVal);  break;
+        }
     }
-
-    snprintf(_editBuf, sizeof(_editBuf), "%.4g", val);
-    _editLen = strlen(_editBuf);
 
     // Show edit indicator
     int idx = static_cast<int>(_focus);
     if (_paramRows[idx]) {
         lv_obj_set_style_bg_color(_paramRows[idx], lv_color_hex(COL_EDIT_BG), LV_PART_MAIN);
     }
-    char display[20];
-    snprintf(display, sizeof(display), ">%s_", _editBuf);
+    showEdit();
+}
+
+void ProbabilityApp::showEdit() {
+    char display[32];
+    snprintf(display, sizeof(display), ">%s_", _edit.text());
+    int idx = static_cast<int>(_focus);
     if (_paramValues[idx]) lv_label_set_text(_paramValues[idx], display);
 }
 
 void ProbabilityApp::finishEdit() {
     if (!_editing) return;
+    if (_edit.empty()) {
+        cancelEdit();   // nothing typed: the old value stays
+        return;
+    }
     _editing = false;
 
-    double val = atof(_editBuf);
+    double val = _edit.value();
     switch (_focus) {
         case Focus::MU:    _mu    = val; break;
         case Focus::SIGMA: _sigma = (val <= 0.0) ? 0.1 : val; break;
@@ -405,52 +408,9 @@ void ProbabilityApp::handleKey(const KeyEvent& ev) {
     if (ev.action != KeyAction::PRESS && ev.action != KeyAction::REPEAT) return;
 
     if (_editing) {
-        // Explicit digit map — the KeyCode enum is not ordered 0-9, so a range
-        // test (`code >= NUM_0 && code <= NUM_9`) is always false (KeyCodes.h).
-        int digit = keyCodeDigitValue(ev.code);
-        if (digit >= 0 && _editLen < 14) {
-            _editBuf[_editLen++] = static_cast<char>('0' + digit);
-            _editBuf[_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            int idx = static_cast<int>(_focus);
-            if (_paramValues[idx]) lv_label_set_text(_paramValues[idx], display);
-            return;
-        }
-        if (ev.code == KeyCode::DOT && _editLen < 14) {
-            _editBuf[_editLen++] = '.';
-            _editBuf[_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            int idx = static_cast<int>(_focus);
-            if (_paramValues[idx]) lv_label_set_text(_paramValues[idx], display);
-            return;
-        }
-        if (ev.code == KeyCode::SUB && _editLen == 0) {
-            _editBuf[_editLen++] = '-';
-            _editBuf[_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            int idx = static_cast<int>(_focus);
-            if (_paramValues[idx]) lv_label_set_text(_paramValues[idx], display);
-            return;
-        }
-        if (ev.code == KeyCode::DEL && _editLen > 0) {
-            _editBuf[--_editLen] = '\0';
-            char display[20];
-            snprintf(display, sizeof(display), ">%s_", _editBuf);
-            int idx = static_cast<int>(_focus);
-            if (_paramValues[idx]) lv_label_set_text(_paramValues[idx], display);
-            return;
-        }
-        if (ev.code == KeyCode::ENTER) {
-            finishEdit();
-            return;
-        }
-        if (ev.code == KeyCode::AC) {
-            cancelEdit();
-            return;
-        }
+        if (_edit.type(ev.code)) showEdit();
+        else if (ev.code == KeyCode::ENTER) finishEdit();
+        else if (ev.code == KeyCode::AC) cancelEdit();
         return;
     }
 
@@ -496,10 +456,11 @@ void ProbabilityApp::handleKey(const KeyEvent& ev) {
             recompute();
             break;
         default:
-            // Direct digit input starts editing
-            if (keyCodeDigitValue(ev.code) >= 0) {
-                startEdit();
-                handleKey(ev);  // Re-process the digit
+            // Direct input replaces the old number
+            if (NumberCell::starts(ev.code)) {
+                startEdit(false);
+                _edit.type(ev.code);
+                showEdit();
             }
             break;
     }

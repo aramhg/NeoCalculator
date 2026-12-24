@@ -30,6 +30,7 @@
 #include "../ui/StatusBar.h"
 #include "../input/KeyCodes.h"
 #include "../input/KeyboardManager.h"
+#include "NumberCell.h"
 #include "StatsEngine.h"
 
 class StatisticsApp {
@@ -86,10 +87,10 @@ private:
     bool            _editing;         // Currently editing a cell
 
     // Cell edit buffer
-    char            _editBuf[16];
-    int             _editLen;
+    NumberCell      _edit;
 
     // Data storage
+    bool            _filled[MAX_ROWS];   // a value was typed, 0 included
     double          _values[MAX_ROWS];
     double          _freqs[MAX_ROWS];
 
@@ -109,7 +110,8 @@ private:
     // ── Table helpers ────────────────────────────────────────────────────
     void refreshTable();
     void highlightCell();
-    void startEdit();
+    void startEdit(bool keepValue = true);
+    void showEdit();
     void finishEdit();
     void cancelEdit();
 

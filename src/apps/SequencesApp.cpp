@@ -23,6 +23,8 @@
  */
 
 #include "SequencesApp.h"
+#include "SequenceFormula.h"
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -213,7 +215,7 @@ void SequencesApp::createDefineTab() {
 
     // Hint — Phase 7G: plain UI prose with spaces → montserrat_14 (STIX tofus spaces)
     _defineHint = lv_label_create(_definePanel);
-    lv_label_set_text(_defineHint, "EXE to edit, LEFT/RIGHT to switch tab");
+    lv_label_set_text(_defineHint, "EXE edit, key x types n, LEFT/RIGHT tab");
     lv_obj_set_pos(_defineHint, 15, panelH - 25);
     lv_obj_set_style_text_color(_defineHint, lv_color_hex(COL_HINT), LV_PART_MAIN);
     lv_obj_set_style_text_font(_defineHint, &lv_font_montserrat_14, LV_PART_MAIN);
@@ -324,49 +326,9 @@ void SequencesApp::cancelEdit() {
 // ════════════════════════════════════════════════════════════════════════════
 
 void SequencesApp::recompute() {
-    // Simple evaluation: replace 'n' with the value and evaluate
-    // For now, support basic arithmetic sequences
-    for (int s = 0; s < MAX_SEQ; ++s) {
-        for (int n = 0; n < _numTerms; ++n) {
-            // Simple pattern-based evaluation
-            double val = 0.0;
-            const char* expr = _seqExprText[s];
-
-            // Try to parse simple expressions like "2*n+1" or "n^2"
-            // This is a basic evaluator; full math engine can be added later
-            if (strstr(expr, "n^2")) {
-                // Quadratic: a*n^2 + b or just n^2
-                double a = 1.0;
-                double b = 0.0;
-                if (sscanf(expr, "%lf*n^2+%lf", &a, &b) == 2) {
-                    val = a * (double)(n * n) + b;
-                } else if (sscanf(expr, "%lf*n^2", &a) == 1) {
-                    val = a * (double)(n * n);
-                } else {
-                    val = (double)(n * n);
-                }
-            } else if (strstr(expr, "*n")) {
-                // Linear: a*n + b
-                double a = 1.0;
-                double b = 0.0;
-                if (sscanf(expr, "%lf*n+%lf", &a, &b) == 2) {
-                    val = a * n + b;
-                } else if (sscanf(expr, "%lf*n", &a) == 1) {
-                    val = a * n;
-                }
-            } else if (strcmp(expr, "n") == 0) {
-                val = (double)n;
-            } else {
-                // Try as constant
-                double c = 0.0;
-                if (sscanf(expr, "%lf", &c) == 1) {
-                    val = c;
-                }
-            }
-
-            _seqValues[s][n] = val;
-        }
-    }
+    for (int s = 0; s < MAX_SEQ; ++s)
+        for (int n = 0; n < _numTerms; ++n)
+            _seqValues[s][n] = SequenceFormula::evaluate(_seqExprText[s], n);
 }
 
 void SequencesApp::updateTable() {
@@ -375,12 +337,14 @@ void SequencesApp::updateTable() {
     lv_table_set_row_count(_table, _numTerms + 1);  // +1 for header
 
     for (int n = 0; n < _numTerms; ++n) {
-        char buf[16];
+        char buf[24];
         snprintf(buf, sizeof(buf), "%d", n);
         lv_table_set_cell_value(_table, n + 1, 0, buf);
 
         for (int s = 0; s < MAX_SEQ; ++s) {
-            snprintf(buf, sizeof(buf), "%.4g", _seqValues[s][n]);
+            // No value: an incomplete formula or a division by zero
+            if (std::isfinite(_seqValues[s][n])) snprintf(buf, sizeof(buf), "%.10g", _seqValues[s][n]);
+            else snprintf(buf, sizeof(buf), "Error");
             lv_table_set_cell_value(_table, n + 1, s + 1, buf);
         }
     }
@@ -416,6 +380,14 @@ void SequencesApp::handleKeyDefine(const KeyEvent& ev) {
                         lv_label_set_text(_seqExprs[_selectedSeq], _editBuf);
                 }
                 break;
+            case KeyCode::SQUARE:
+                if (_editLen < MAX_EXPR - 2) {
+                    strcpy(_editBuf + _editLen, "^2");
+                    _editLen += 2;
+                    if (_seqExprs[_selectedSeq])
+                        lv_label_set_text(_seqExprs[_selectedSeq], _editBuf);
+                }
+                break;
             default: {
                 // Map number keys to characters (explicit digit map — the KeyCode
                 // enum is not ordered 0-9, so a range test is always false)
@@ -424,9 +396,14 @@ void SequencesApp::handleKeyDefine(const KeyEvent& ev) {
                 if (digit >= 0) {
                     c = static_cast<char>('0' + digit);
                 } else if (ev.code == KeyCode::ADD)  c = '+';
-                else if (ev.code == KeyCode::SUB)    c = '-';
+                else if (ev.code == KeyCode::SUB || ev.code == KeyCode::NEG ||
+                         ev.code == KeyCode::NEGATE) c = '-';
+                else if (ev.code == KeyCode::VAR_X)  c = 'n';
+                else if (ev.code == KeyCode::LPAREN) c = '(';
+                else if (ev.code == KeyCode::RPAREN) c = ')';
                 else if (ev.code == KeyCode::MUL)    c = '*';
-                else if (ev.code == KeyCode::DIV)    c = '/';
+                else if (ev.code == KeyCode::DIV || ev.code == KeyCode::DIVIDE ||
+                         ev.code == KeyCode::FRAC) c = '/';
                 else if (ev.code == KeyCode::DOT)    c = '.';
                 else if (ev.code == KeyCode::POW)    c = '^';
 

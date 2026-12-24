@@ -35,6 +35,13 @@
 
 #include "VariableManager.h"
 
+#ifdef ARDUINO
+#include <FS.h>
+#include <LittleFS.h>
+#else
+#include "../hal/FileSystem.h"
+#endif
+
 namespace numos {
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -1355,11 +1362,14 @@ bool CalculationEngine::storeAns(char varName) {
         target = std::move(prepared);
         target.snapshot = vm.getVariable(varName);
         target.revision = vm.revision(varName);
+        vm.saveToFlash();
+        saveExactValues();
         return true;
     }
     vm.setVariable(varName, vm.getAns());
     noteVariableStored(varName);
     vm.saveToFlash();
+    saveExactValues();
     return true;
 }
 
@@ -1378,7 +1388,114 @@ bool CalculationEngine::storeResult(char varName, const CalculationEvaluation& r
     next.snapshot = vm.getVariable(varName);
     next.revision = vm.revision(varName);
     _session[idx] = std::move(next);
-    if (mirror) vm.saveToFlash();
+    vm.saveToFlash();
+    saveExactValues();
+    return true;
+}
+
+// ── /exact.dat ──────────────────────────────────────────────────────────────
+// "XV01", then one record for each of the 9 mirrored variables:
+//   length(2) + presentation and no-scalar flag(1) + snapshot hash(4) + text, then FNV-1a(4).
+// The hash ties the text to the scalar in /vars.dat: when the two files do not
+// belong together (power lost between the writes), the scalar wins.
+
+namespace {
+
+constexpr char kExactPath[] = "/exact.dat";
+constexpr char kExactTempPath[] = "/exact.tmp";
+constexpr char kExactMagic[] = "XV01";
+constexpr size_t kExactTextLimit = 4096;
+constexpr uint8_t kNoScalarFlag = 0x80;
+constexpr char kMirroredNames[9] = {'A', 'B', 'C', 'D', 'E', 'F',
+                                    vpam::VAR_ANS, vpam::VAR_PREANS, 'M'};
+
+uint32_t fnv1a(const std::string& data) {
+    uint32_t hash = 2166136261U;
+    for (const char c : data) hash = (hash ^ static_cast<uint8_t>(c)) * 16777619U;
+    return hash;
+}
+
+void appendUnsigned(std::string& out, uint32_t value, int bytes) {
+    for (int i = 0; i < bytes; ++i) out += static_cast<char>(value >> (8 * i));
+}
+
+uint32_t readUnsigned(const std::string& in, size_t at, int bytes) {
+    uint32_t value = 0;
+    for (int i = 0; i < bytes; ++i)
+        value |= static_cast<uint32_t>(static_cast<uint8_t>(in[at + i])) << (8 * i);
+    return value;
+}
+
+} // namespace
+
+bool CalculationEngine::saveExactValues() const {
+    const auto& vm = vpam::VariableManager::instance();
+    std::string data(kExactMagic, 4);
+    for (int i = 0; i < 9; ++i) {
+        const char name = kMirroredNames[i];
+        const auto& slot = _session[i];
+        const auto value = vm.getVariable(name);
+        std::string text;
+        // Physical quantities are session-only by design.
+        if (slot.valid && !slot.quantity && value.ok && slot.revision == vm.revision(name) &&
+            exactValEquals(slot.snapshot, value)) {
+            text = slot.text;
+            // Too long to keep: undefined, not the older scalar of that slot.
+            if (text.size() > kExactTextLimit) text = slot.sessionOnly ? "undef" : "";
+        }
+        appendUnsigned(data, static_cast<uint32_t>(text.size()), 2);
+        data += static_cast<char>(static_cast<uint8_t>(slot.presentation) |
+                                  (slot.sessionOnly ? kNoScalarFlag : 0));
+        appendUnsigned(data, fnv1a(exactValToGiacText(value)), 4);
+        data += text;
+    }
+    appendUnsigned(data, fnv1a(data), 4);
+
+    File file = LittleFS.open(kExactTempPath, "w");
+    if (!file) return false;
+    const bool written = file.write(reinterpret_cast<const uint8_t*>(data.data()),
+                                    data.size()) == data.size();
+    file.close();
+    if (!written) {
+        LittleFS.remove(kExactTempPath);
+        return false;
+    }
+    return LittleFS.rename(kExactTempPath, kExactPath);
+}
+
+bool CalculationEngine::loadExactValues() {
+    File file = LittleFS.open(kExactPath, "r");
+    if (!file) return false;
+    std::string data(std::min<size_t>(file.size(), 9 * (kExactTextLimit + 7) + 8), '\0');
+    const bool complete = file.read(reinterpret_cast<uint8_t*>(&data[0]), data.size()) == data.size();
+    file.close();
+    if (!complete || data.size() < 8 || data.compare(0, 4, kExactMagic, 4) != 0) return false;
+    const size_t end = data.size() - 4;
+    if (readUnsigned(data, end, 4) != fnv1a(data.substr(0, end))) return false;
+
+    const auto& vm = vpam::VariableManager::instance();
+    size_t at = 4;
+    for (int i = 0; i < 9; ++i) {
+        if (end - at < 7) return false;
+        const size_t length = readUnsigned(data, at, 2);
+        const uint8_t flags = static_cast<uint8_t>(data[at + 2]);
+        const uint8_t presentation = flags & ~kNoScalarFlag;
+        const uint32_t hash = readUnsigned(data, at + 3, 4);
+        at += 7;
+        if (end - at < length) return false;
+        const char name = kMirroredNames[i];
+        SessionExact slot;
+        slot.snapshot = vm.getVariable(name);
+        slot.text = data.substr(at, length);
+        at += length;
+        if (slot.text.empty() || hash != fnv1a(exactValToGiacText(slot.snapshot)) ||
+            presentation > static_cast<uint8_t>(ResultPresentation::BothInfinities)) continue;
+        slot.valid = true;
+        slot.sessionOnly = flags & kNoScalarFlag;
+        slot.presentation = static_cast<ResultPresentation>(presentation);
+        slot.revision = vm.revision(name);
+        _session[i] = std::move(slot);
+    }
     return true;
 }
 

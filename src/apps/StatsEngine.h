@@ -33,12 +33,12 @@ class StatsEngine {
 public:
     struct DataPoint {
         double value;
-        double frequency;   // ≥ 1
+        double frequency;   // > 0, may be fractional
     };
 
     void clear();
     void setData(const std::vector<DataPoint>& data);
-    size_t count() const;          ///< Total frequency (Σ freq)
+    double count() const;          ///< Total frequency (Σ freq)
 
     double getMean() const;
     double getMedian() const;

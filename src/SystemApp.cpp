@@ -26,6 +26,7 @@
 #include "ui/Theme.h"
 #include "ui/Icons.h"
 #include "Config.h"
+#include "math/CalculationEngine.h"
 #include "math/VariableManager.h"
 #include "math/AngleModeRuntime.h"
 #include "input/KeyboardManager.h"
@@ -201,6 +202,7 @@ void SystemApp::begin() {
             auto& variables = vpam::VariableManager::instance();
             const bool variablesLoaded = variables.loadFromFlash();
             const auto variableStatus = variables.lastLoadStatus();
+            if (variablesLoaded) numos::CalculationEngine::instance().loadExactValues();
             if (variableStatus ==
                     vpam::VariableManager::PersistentLoadStatus::Corrupt ||
                 variableStatus ==
@@ -245,6 +247,7 @@ void SystemApp::begin() {
         }
 #else
         if (vpam::VariableManager::instance().loadFromFlash()) {
+            numos::CalculationEngine::instance().loadExactValues();
             Serial.println("[SYSTEM] LittleFS OK, variables loaded");
         } else {
             Serial.println("[SYSTEM] LittleFS mounted; variables missing, unreadable or invalid");

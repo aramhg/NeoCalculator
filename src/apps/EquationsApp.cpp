@@ -499,6 +499,14 @@ bool EquationsApp::navigateBack() {
     }
     return false;
 }
+namespace {
+bool containsVariable(const MathNode* node, char name) {
+    if(!node) return false;
+    if(node->type()==NodeType::Variable) return static_cast<const NodeVariable*>(node)->name()==name;
+    for(int i=0;i<node->childCount();++i) if(containsVariable(node->child(i),name)) return true;
+    return false;
+}
+}
 void EquationsApp::solveEquations() {
     numos::HwUxProbe probe("equations","solve");
     clearView(); _solveEpoch=_stepsEpoch=0; _page=0; _errorRow=-1;
@@ -508,6 +516,8 @@ void EquationsApp::solveEquations() {
     header(numos::tutor::messageFallback(numos::tutor::Message::ViewSolving,_stepLocale),
            numos::tutor::messageFallback(numos::tutor::Message::ViewWait,_stepLocale));
     lv_refr_now(nullptr);
+    // A-F, M and Ans in an equation have their current values.
+    numos::CalculationEngine::instance().syncVariables();
     std::vector<numos::SolveEquation> equations;
     equations.reserve(_numEquations);
     for(int i=0;i<_numEquations;++i) {
@@ -522,8 +532,12 @@ void EquationsApp::solveEquations() {
         }
         equations.push_back(std::move(eq));
     }
+    // One equation is solved for x. Without x, y + 1 = 2 is solved for y.
+    std::string unknown="x";
+    if(_numEquations==1 && !containsVariable(_eqRowData[0],'x'))
+        for(const char name:{'y','z'}) if(containsVariable(_eqRowData[0],name)) { unknown=name; break; }
     const auto policy=setting_complex_enabled?numos::SolveDomainPolicy::RealAndComplex:numos::SolveDomainPolicy::RealOnly;
-    if(_numEquations==1) _giacResult=numos::GiacEngine::instance().solveStructured(equations[0],"x",policy);
+    if(_numEquations==1) _giacResult=numos::GiacEngine::instance().solveStructured(equations[0],unknown,policy);
     else {
         std::vector<std::string> vars={"x","y"}; if(_numEquations==3) vars.emplace_back("z");
         _giacResult=numos::GiacEngine::instance().solveSystemStructured(equations,vars,policy);
@@ -537,7 +551,7 @@ void EquationsApp::solveEquations() {
     snapshot.complex=setting_complex_enabled;
     snapshot.degrees=numos::angleModeIsDeg();
     for(const auto& eq:equations) snapshot.authored.push_back({eq.lhs,eq.rhs});
-    for(int i=0;i<_numEquations;++i) snapshot.variables.push_back(std::string(1,"xyz"[i]));
+    for(int i=0;i<_numEquations;++i) snapshot.variables.push_back(_numEquations==1?unknown:std::string(1,"xyz"[i]));
     ++_tutorBuilds;
     _derivation=numos::GiacEngine::instance().explainEquations(snapshot,_giacResult);
     _tutorStatus=_derivation.status==numos::tutor::Status::Complete?TutorStatus::Complete:TutorStatus::Unavailable;

@@ -293,7 +293,7 @@ bool DemoDiagnostics::handleLine(const char* line) {
             return true;
         }
         bool ok = true;
-        for (const char* path : {"/vars.dat", "/vars.tmp", "/vars.bad",
+        for (const char* path : {"/vars.dat", "/vars.tmp", "/vars.bad", "/exact.dat", "/exact.tmp",
                                  "/settings.dat", "/settings.tmp",
                                  "/settings.bad"}) {
             if (LittleFS.exists(path) && !LittleFS.remove(path)) ok = false;

@@ -31,6 +31,7 @@
 #include "../ui/StatusBar.h"
 #include "../input/KeyCodes.h"
 #include "../input/KeyboardManager.h"
+#include "NumberCell.h"
 #include "ProbEngine.h"
 
 class ProbabilityApp {
@@ -88,8 +89,7 @@ private:
     double          _xVal;
 
     // Edit buffer
-    char            _editBuf[16];
-    int             _editLen;
+    NumberCell      _edit;
 
     // ── Builders ─────────────────────────────────────────────────────────
     void createUI();
@@ -102,7 +102,8 @@ private:
     void updateBellCurve();
 
     // ── Edit mode ────────────────────────────────────────────────────────
-    void startEdit();
+    void startEdit(bool keepValue = true);
+    void showEdit();
     void finishEdit();
     void cancelEdit();
 };

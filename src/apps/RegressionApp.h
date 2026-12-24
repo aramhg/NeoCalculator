@@ -30,6 +30,7 @@
 #include "../ui/StatusBar.h"
 #include "../input/KeyCodes.h"
 #include "../input/KeyboardManager.h"
+#include "NumberCell.h"
 #include "RegressionEngine.h"
 
 class RegressionApp {
@@ -87,10 +88,10 @@ private:
     bool            _editing;
 
     // Cell edit buffer
-    char            _editBuf[16];
-    int             _editLen;
+    NumberCell      _edit;
 
     // Data storage
+    bool            _filled[MAX_ROWS][2];   // X and Y were typed, 0 included
     double          _xData[MAX_ROWS];
     double          _yData[MAX_ROWS];
 
@@ -111,7 +112,9 @@ private:
     // ── Table helpers ────────────────────────────────────────────────────
     void refreshTable();
     void highlightCell();
-    void startEdit();
+    void startEdit(bool keepValue = true);
+    void showEdit();
+    bool isPoint(int row) const { return _filled[row][0] && _filled[row][1]; }
     void finishEdit();
     void cancelEdit();
 
@@ -130,6 +133,7 @@ private:
 
     // ── Key handlers per tab ─────────────────────────────────────────────
     void handleKeyData(const KeyEvent& ev);
+    void toggleModel();
     void handleKeyEquation(const KeyEvent& ev);
     void handleKeyGraph(const KeyEvent& ev);
 };

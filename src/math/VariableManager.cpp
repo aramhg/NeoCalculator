@@ -22,6 +22,9 @@
  *   Data:   count * 34 bytes (ExactVal serializado)
  *
  * Cada ExactVal = num(8) + den(8) + outer(8) + inner(8) + piMul(1) + eMul(1)
+ *
+ * An approximate value (outside int64) has den == 0, which no exact value has,
+ * and num holds the bits of the double. The record size stays the same.
  */
 
 #include "VariableManager.h"
@@ -34,6 +37,7 @@
 #include "../hal/FileSystem.h"
 #endif
 
+#include <cmath>
 #include <cstring>
 #include <cstddef>
 
@@ -148,6 +152,11 @@ const char* VariableManager::variableLabel(char name) {
 // ════════════════════════════════════════════════════════════════════════════
 
 void VariableManager::serializeExactVal(uint8_t* buf, const ExactVal& val) const {
+    if (val.approximate) {
+        std::memset(buf, 0, EXACTVAL_SIZE);
+        std::memcpy(buf, &val.approxVal, sizeof(val.approxVal));
+        return;
+    }
     // num (8 bytes, little-endian)
     std::memcpy(buf + 0,  &val.num,   sizeof(int64_t));
     std::memcpy(buf + 8,  &val.den,   sizeof(int64_t));
@@ -161,6 +170,12 @@ ExactVal VariableManager::deserializeExactVal(const uint8_t* buf) const {
     ExactVal val;
     std::memcpy(&val.num,   buf + 0,  sizeof(int64_t));
     std::memcpy(&val.den,   buf + 8,  sizeof(int64_t));
+    if (val.den == 0) {
+        val = ExactVal{};
+        val.approximate = true;
+        std::memcpy(&val.approxVal, buf, sizeof(val.approxVal));
+        return val;
+    }
     std::memcpy(&val.outer, buf + 16, sizeof(int64_t));
     std::memcpy(&val.inner, buf + 24, sizeof(int64_t));
     val.piMul = static_cast<int8_t>(buf[32]);
@@ -183,6 +198,7 @@ bool VariableManager::validatePersistentValue(const ExactVal& value) {
     // These are representation invariants, not arbitrary numeric limits.
     // Large int64 numerators remain valid; poisoned denominators/radicands and
     // impossible symbolic exponents fall back only for their own slot.
+    if (value.approximate) return std::isfinite(value.approxVal);
     return value.den > 0 &&
            value.inner > 0 &&
            value.piMul >= -32 && value.piMul <= 32 &&
@@ -341,7 +357,9 @@ bool VariableManager::loadFromFlash() {
     uint8_t buf[EXACTVAL_SIZE];
     for (int i = 0; i < toRead; ++i) {
         if (f.read(buf, EXACTVAL_SIZE) != EXACTVAL_SIZE) break;
-        _vars[i] = deserializeExactVal(buf);
+        const ExactVal value = deserializeExactVal(buf);
+        if (!validatePersistentValue(value)) continue;
+        _vars[i] = value;
         ++_revisions[i];
     }
     f.close();
