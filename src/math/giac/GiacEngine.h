@@ -73,6 +73,10 @@ enum class MathEngineStatus : uint8_t {
 /// that no double holds.
 inline constexpr char kNumberTooLarge[] = "number too large for an exact result";
 
+/// The diagnostic, beside Unsupported, of an input nested too deeply or too long for
+/// the engine, although nothing is wrong with it.
+inline constexpr char kInputTooComplex[] = "expression too complex";
+
 struct MathEngineResult {
     MathEngineStatus status = MathEngineStatus::Unsupported;
     std::string exactText;        // printed result (engine print settings)
@@ -127,7 +131,9 @@ enum class CalculusOperation : uint8_t {
 struct CalculusDetails {
     std::string at;             // the derivative at this point
     std::string lower, upper;   // the bounds of an integral, both or none
-    bool realOnly = true;       // a point where the function is complex has no derivative
+    // Only where the function is real: no derivative at a point with complex values at
+    // it or right beside it, such as x^(3/2) at 0, and no integral over such values.
+    bool realOnly = true;
 };
 
 struct CalculusRequest {
@@ -413,7 +419,8 @@ public:
      * GIAC-B01: assign `name := (valueExpression)` in the engine context.
      * `name` must be a plain identifier ([A-Za-z_][A-Za-z0-9_]*). Used by
      * the Calculation adapter to mirror NumOS variables (A-F, Ans, PreAns)
-     * before each evaluation; assignments live until reset().
+     * before each evaluation; assignments live until reset(). When it fails, the
+     * name has no value, and never the one from before.
      */
     MathEngineResult assign(const char* name, const char* valueExpression,
                             vpam::AngleMode angle = vpam::g_angleMode);
@@ -458,6 +465,14 @@ public:
                                         const char* variableA,
                                         const char* variableB,
                                         vpam::AngleMode angle = vpam::g_angleMode);
+
+    /**
+     * Where a curve can break: functions that are 0 there. The denominator of 1/(x-1),
+     * the argument of ln, sign and a condition, the cosine for tan, a sine for floor.
+     * Of a handle with strictVariables; at most 8. A zero need not be a break: x/x has
+     * only a hole. Breaks of other functions, such as gamma, are not in the list.
+     */
+    std::vector<CompiledExpression> breakGuards(const CompiledExpression& expr, vpam::AngleMode angle);
 
     /**
      * Numeric value at x without any string parsing. Returns true and sets

@@ -1237,23 +1237,30 @@ StoredValue storedValue(const CalculationEvaluation& result) {
 } // namespace
 
 // Every stored name gets a value, so that nothing is left from the request before.
-void CalculationEngine::assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode angle,
-                                        std::string& diagnostic) {
+std::string CalculationEngine::assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode angle,
+                                               std::string& diagnostic) {
+    std::string lost;
     static constexpr struct {
         char name;
         const char* symbol;
     } kSymbols[] = {{'A', "A"}, {'B', "B"}, {'C', "C"}, {'D', "D"}, {'E', "E"}, {'F', "F"},
                     {vpam::VAR_ANS, "numos_Ans"}, {vpam::VAR_PREANS, "numos_PreAns"},
                     {'M', "numos_M"}};
+    // First all of them: a value that names a variable must not find one from before.
+    for (const auto& entry : kSymbols) GiacEngine::instance().release(entry.symbol);
     for (const auto& [name, symbol] : kSymbols) {
-        const char* text = "undef";   // a quantity has no value without its unit
+        static constexpr const char* kUndefined = "undef";   // a quantity too: it needs its unit
+        const char* text = kUndefined;
         for (const auto& value : variables.values)
             if (value.name == name && !value.quantity) text = value.exactText.c_str();
-        if (GiacEngine::instance().assign(symbol, text, angle).ok()) continue;
+        const auto done = GiacEngine::instance().assign(symbol, text, angle);
+        if (done.ok()) continue;
+        if (std::strcmp(text, kUndefined) != 0 && done.status != MathEngineStatus::Undefined) lost += name;
         if (!diagnostic.empty()) diagnostic += "\n";
         diagnostic += "variable mirror failed for ";
         diagnostic += vpam::VariableManager::variableLabel(name);
     }
+    return lost;
 }
 
 bool CalculationEngine::quantityOf(const void* snapshot, char name, quantity::Value& out) {

@@ -94,11 +94,25 @@ std::string plain(const MathExpression& expression, const EvaluationContext& con
     return written(expression.get(), context, exactDecimals);
 }
 
-// The context of Giac for this request. What Giac says about a value that it does not
-// take is no part of the answer: the name is undefined then.
-void prepare(const EvaluationContext& context, const std::vector<std::string>& names = {}) {
+bool mentions(const vpam::MathNode* node, char name) {
+    if (!node) return false;
+    if (node->type() == vpam::NodeType::Variable && static_cast<const vpam::NodeVariable*>(node)->name() == name)
+        return true;
+    for (int i = 0; i < node->childCount(); ++i)
+        if (mentions(node->child(i), name)) return true;
+    return false;
+}
+
+// The context of Giac for this request. A value that Giac does not take ends the requests
+// that name it. Others go on: a bad Ans must not stop 2+2. The name has no value for them.
+void prepare(const EvaluationContext& context, const std::vector<const MathExpression*>& used,
+             const std::vector<std::string>& names = {}) {
     std::string ignored;
-    CalculationEngine::assignVariables(context.variables, context.angle, ignored);
+    for (const char name : CalculationEngine::assignVariables(context.variables, context.angle, ignored))
+        for (const auto* expression : used)
+            if (mentions(expression->get(), name))
+                refuse(MathErrorCode::EngineFailure,
+                       std::string("the engine did not take the value of ") + vpam::VariableManager::variableLabel(name));
     for (const char* name : {"x", "y", "z"}) GiacEngine::instance().release(name);
     for (const auto& name : names) GiacEngine::instance().release(name.c_str());
 }
@@ -113,8 +127,9 @@ void prepare(const EvaluationContext& context, const std::vector<std::string>& n
         case MathEngineStatus::QuantityError: refuse(MathErrorCode::QuantityMismatch, diagnostic);
         case MathEngineStatus::Unsupported:
             // Giac was asked and gave nothing that can be used.
-            refuse(diagnostic == kNumberTooLarge ? MathErrorCode::ResultTooLarge
-                                                 : MathErrorCode::EngineFailure, diagnostic);
+            refuse(diagnostic == kNumberTooLarge    ? MathErrorCode::ResultTooLarge
+                   : diagnostic == kInputTooComplex ? MathErrorCode::InputTooLarge
+                                                    : MathErrorCode::EngineFailure, diagnostic);
         case MathEngineStatus::Ok: break;
     }
     refuse(MathErrorCode::InternalFailure, diagnostic);
@@ -392,6 +407,12 @@ std::string withValues(const std::string& text, const EvaluationContext& context
     return out;
 }
 
+void accept(const CompiledExpression& handle) {
+    if (!handle.valid())
+        refuse(handle.diagnostic() == kInputTooComplex ? MathErrorCode::InputTooLarge
+                                                       : MathErrorCode::UnsupportedOperation, handle.diagnostic());
+}
+
 class Curve {
 public:
     Curve(const SampleOp& op, const EvaluationContext& context)
@@ -399,20 +420,21 @@ public:
           _handle(GiacEngine::instance().compileNumeric(
               withValues(plain(op.expression, context, false), context).c_str(), op.variable.c_str(), true,
               context.angle)) {
-        if (!_handle.valid()) refuse(MathErrorCode::UnsupportedOperation, _handle.diagnostic());
+        accept(_handle);
+        if (op.findBreaks) _guards = GiacEngine::instance().breakGuards(_handle, context.angle);
     }
 
     MathResult samples() {
         for (uint32_t i = 0; i < _op.range.points; ++i) {
             const double x = sampleAt(_op.range, uint16_t(i));
-            _points.push_back({x, value(x), false});
+            _points.push_back({x, value(x)});
         }
         if (_op.findBreaks)
-            for (size_t i = 1; i < _points.size(); ++i) _points[i].broken = breakBetween(_points[i - 1], _points[i]);
+            for (size_t i = 1; i < _points.size(); ++i) _points[i].cut = breakBetween(_points[i - 1], _points[i]);
         const bool reached = _op.tolerance == 0.0 || refine();
         Samples out;
         for (const auto& point : _points) {
-            if (point.broken) out.breaks.push_back(uint32_t(out.x.size()));
+            if (point.broken()) out.breaks.push_back(uint32_t(out.x.size()));
             out.x.push_back(point.x);
             out.y.push_back(point.y);
         }
@@ -425,51 +447,118 @@ public:
 private:
     struct Point {
         double x, y;
-        bool broken;   // no line from the point before it
+        double cut = NAN;   // where the line from the point before it breaks
+        bool broken() const { return !std::isnan(cut); }
     };
 
-    double value(double x) {
+    double number(const CompiledExpression& function, double x) {
         if (std::chrono::steady_clock::now() - _start > std::chrono::milliseconds(_context.limits.timeMs))
             refuse(MathErrorCode::Timeout);
         double y = NAN;
         // An infinity is a pole: the function has no value there.
-        return GiacEngine::instance().evaluateNumeric(_handle, x, y, _context.angle) && std::isfinite(y) ? y : NAN;
+        return GiacEngine::instance().evaluateNumeric(function, x, y, _context.angle) && std::isfinite(y) ? y : NAN;
+    }
+    double value(double x) { return number(_handle, x); }
+
+    // How much the curve changes in the small around c, but not outside the two points:
+    // floor(x) jumps in the line that ends at 1 and not in the one that begins there.
+    double change(double c, double step, const Point& left, const Point& right) {
+        const auto at = [&](double x) { return value(std::clamp(x, left.x, right.x)); };
+        const double y[] = {at(c - 2 * step), at(c - step), at(c + step), at(c + 2 * step)};
+        double most = 0;
+        for (int i = 0; i < 3; ++i)
+            if (const double size = std::fabs(y[i + 1] - y[i]); size > most) most = size;   // false for NaN
+        return most;
+    }
+    // The change over a continuous piece gets smaller with the piece. At a jump it stays
+    // and at a pole it grows, at that of a logarithm it stays too.
+    bool breaksAt(double c, const Point& left, const Point& right) {
+        const double unit = std::min(1 + std::fabs(c), right.x - left.x);
+        const double wide = change(c, 1e-4 * unit, left, right), narrow = change(c, 1e-7 * unit, left, right);
+        const double seen = 1e-6 * std::max({std::fabs(left.y), std::fabs(right.y), std::fabs(right.y - left.y)});
+        return wide > seen && narrow > 0.5 * wide;
     }
 
-    // Does the curve jump between two neighbours? A jump does not get smaller when the
-    // interval does, and the difference over a continuous piece does.
-    bool breakBetween(const Point& left, const Point& right) {
-        double a = left.x, b = right.x, fa = left.y, fb = right.y;
-        if (std::isnan(fa) || std::isnan(fb)) return false;   // interrupted already
-        double jump = 0.0;
-        for (int step = 0; step < 48; ++step) {
+    // Where a guard is 0 between a and b, whose values are fa and fb, or NAN.
+    double zero(const CompiledExpression& guard, double a, double fa, double b, double fb) {
+        if (fa == 0.0) return a;
+        if (fb == 0.0) return b;
+        if (!((fa < 0) != (fb < 0)) || std::isnan(fa) || std::isnan(fb)) return NAN;
+        for (int step = 0; step < 60; ++step) {
             const double middle = a + (b - a) / 2;
             if (!(middle > a && middle < b)) break;
-            const double fm = value(middle);
-            if (std::isnan(fm)) return true;
-            const double size = std::fabs(fb - fa), bend = std::fabs(fm - (fa / 2 + fb / 2));
-            const double noise = 1e-9 * (std::fabs(fa) + std::fabs(fb) + std::fabs(fm));
-            if (step == 0) {
-                // Near a straight line: nothing to look for.
-                if (bend <= 0.25 * size || bend <= noise) return false;
-                jump = std::max(size, bend);
-            }
-            if (std::fabs(fm - fa) >= std::fabs(fb - fm)) {
-                b = middle;
-                fb = fm;
-            } else {
-                a = middle;
-                fa = fm;
-            }
-            if (std::fabs(fb - fa) <= noise) return false;
+            const double fm = number(guard, middle);
+            if (fm == 0.0 || std::isnan(fm)) return middle;
+            ((fm < 0) == (fa < 0) ? a : b) = middle;
         }
-        return std::fabs(fb - fa) > 0.05 * jump;
+        return a + (b - a) / 2;
+    }
+    // A guard such as x^2-0.6*x+0.09 touches 0 and does not cross it.
+    double touch(const CompiledExpression& guard, double a, double fa, double fm, double b, double fb) {
+        const double low = std::min(std::fabs(fa), std::fabs(fb));
+        // The parabola through the three values, from -1 at a to 1 at b.
+        const double bend = (std::fabs(fa) + std::fabs(fb)) / 2 - std::fabs(fm),
+                     tilt = (std::fabs(fb) - std::fabs(fa)) / 2;
+        if (!(bend > 0) || std::fabs(tilt) >= 2 * bend || std::fabs(fm) - tilt * tilt / (4 * bend) > 0.25 * low)
+            return NAN;
+        for (int step = 0; step < 60; ++step) {
+            const double p = a + (b - a) * 0.382, q = a + (b - a) * 0.618;
+            if (!(p > a && q > p && b > q)) break;
+            if (std::fabs(number(guard, p)) <= std::fabs(number(guard, q))) b = q;
+            else a = p;
+        }
+        const double at = a + (b - a) / 2;
+        return std::fabs(number(guard, at)) <= 1e-12 * (std::fabs(fa) + std::fabs(fb)) ? at : NAN;
+    }
+
+    // Where the curve breaks between two neighbours, NAN when it does not.
+    double breakBetween(const Point& left, const Point& right) {
+        if (std::isnan(left.y) || std::isnan(right.y)) return NAN;   // interrupted already
+        const double middle = left.x + (right.x - left.x) / 2;
+        for (const auto& guard : _guards) {
+            const double fa = number(guard, left.x), fm = number(guard, middle), fb = number(guard, right.x);
+            for (const double at : {zero(guard, left.x, fa, middle, fm), zero(guard, middle, fm, right.x, fb),
+                                    touch(guard, left.x, fa, fm, right.x, fb)})
+                if (!std::isnan(at) && breaksAt(at, left, right)) return at;
+        }
+        return search(left, right);
+    }
+    // For what no guard knows, by the values alone: goes to where they change the most.
+    double search(const Point& left, const Point& right) {
+        double x[5] = {left.x, 0, left.x + (right.x - left.x) / 2, 0, right.x};
+        double y[5] = {left.y, 0, value(x[2]), 0, right.y};
+        if (std::isnan(y[2])) return x[2];
+        const double size = std::fabs(y[4] - y[0]), bend = std::fabs(y[2] - (y[0] / 2 + y[4] / 2));
+        // Near a straight line: nothing to look for.
+        if (bend <= 0.25 * size || bend <= 1e-9 * (std::fabs(y[0]) + std::fabs(y[4]))) return NAN;
+        for (int step = 0; step < 40; ++step) {
+            for (const int i : {1, 3}) {
+                x[i] = x[i - 1] + (x[i + 1] - x[i - 1]) / 2;
+                if (!(x[i] > x[i - 1] && x[i] < x[i + 1])) return NAN;
+                y[i] = value(x[i]);
+                if (std::isnan(y[i])) return x[i];
+            }
+            int at = 0;   // the two neighbours with the largest difference
+            for (int i = 1; i < 4; ++i)
+                if (std::fabs(y[i + 1] - y[i]) > std::fabs(y[at + 1] - y[at])) at = i;
+            // A pole is beside the larger one, on either side of it.
+            if (std::fabs(y[at + 1]) > std::fabs(y[at])) ++at;
+            const int from = std::clamp(at - 1, 0, 2);
+            const double nextX[] = {x[from], x[from + 1], x[from + 2]}, nextY[] = {y[from], y[from + 1], y[from + 2]};
+            for (int i = 0; i < 3; ++i) {
+                x[2 * i] = nextX[i];
+                y[2 * i] = nextY[i];
+            }
+            if (step == 8 && std::fabs(y[4] - y[2]) + std::fabs(y[2] - y[0]) < 0.02 * (size + bend)) return NAN;
+        }
+        return breaksAt(x[2], left, right) ? x[2] : NAN;
     }
 
     // Adds points until the line between two neighbours is within the tolerance at three
     // places. All the lines get the same number of halvings, so a pole cannot take the
     // whole room. False: the room ended first.
     bool refine() {
+        const double distance = (_op.range.to - _op.range.from) / (_op.range.points - 1);
         std::vector<char> open(_points.size(), 1);   // the line that ends at this point
         for (bool more = true; more;) {
             more = false;
@@ -477,23 +566,35 @@ private:
             std::vector<char> nextOpen;
             size_t room = _context.limits.samplePoints - _points.size();
             for (size_t i = 0; i < _points.size(); ++i) {
-                const Point right = _points[i];
-                if (i && open[i] && !right.broken) {
+                Point right = _points[i];
+                if (i && open[i]) {
                     const Point& left = _points[i - 1];
-                    const double middle = left.x + (right.x - left.x) / 2;
-                    if (middle > left.x && middle < right.x && !(std::isnan(left.y) && std::isnan(right.y))) {
-                        const double y = value(middle);
-                        if (!close(left, right, middle, y)) {
-                            if (!room) return false;
-                            --room;
-                            next.push_back({middle, y, false});
-                            nextOpen.push_back(1);
-                            more = true;
-                        } else {
-                            open[i] = 0;
-                        }
-                    } else {
+                    double middle = left.x + (right.x - left.x) / 2;
+                    if (right.broken()) {
+                        // The line with a break gets its ends near the break and is then
+                        // done. Not nearer: beside a pole every step needs many points.
+                        const double gap = distance / 64;
+                        if (right.cut - left.x > 2 * gap) middle = right.cut - gap;
+                        else if (right.x - right.cut > 2 * gap) middle = right.cut + gap;
+                        else open[i] = 0;
+                    }
+                    if (!open[i]) {
+                    } else if (!(middle > left.x && middle < right.x)) {
+                        // No number between them, and still a step: the curve jumps here.
+                        if (_op.findBreaks && std::fabs(right.y - left.y) > _op.tolerance) right.cut = right.x;
                         open[i] = 0;
+                    } else if (std::isnan(left.y) && std::isnan(right.y)) {
+                        open[i] = 0;
+                    } else if (const double y = value(middle); close(left, right, middle, y)) {
+                        open[i] = 0;
+                    } else {
+                        if (!room) return false;
+                        --room;
+                        Point added{middle, y};
+                        if (right.broken() && right.cut <= middle) std::swap(added.cut, right.cut);
+                        next.push_back(added);
+                        nextOpen.push_back(1);
+                        more = true;
                     }
                 }
                 next.push_back(right);
@@ -505,10 +606,11 @@ private:
         return true;
     }
     bool close(const Point& left, const Point& right, double x, double y) {
+        const double distance = (_op.range.to - _op.range.from) / (_op.range.points - 1);
         // One end without a value: nothing is drawn, but where the curve ends is looked
         // for until the gap is a thousandth of the distance between two points.
-        if (std::isnan(left.y) || std::isnan(right.y))
-            return right.x - left.x <= (_op.range.to - _op.range.from) / (_op.range.points - 1) / 1000;
+        if (std::isnan(left.y) || std::isnan(right.y)) return right.x - left.x <= distance / 1000;
+        if (right.broken()) return false;
         const auto off = [&](double at, double value) {
             const double part = (at - left.x) / (right.x - left.x);
             return !(std::fabs(value - (left.y * (1 - part) + right.y * part)) <= _op.tolerance);
@@ -526,6 +628,7 @@ private:
     const EvaluationContext& _context;
     const std::chrono::steady_clock::time_point _start = std::chrono::steady_clock::now();
     CompiledExpression _handle;
+    std::vector<CompiledExpression> _guards;
     std::vector<Point> _points;
 };
 
@@ -534,7 +637,7 @@ MathResult grid(const SampleOp& op, const EvaluationContext& context) {
     auto& engine = GiacEngine::instance();
     const auto handle = engine.compileNumeric2D(withValues(plain(op.expression, context, false), context).c_str(),
                                                 op.variable.c_str(), op.secondVariable.c_str(), context.angle);
-    if (!handle.valid()) refuse(MathErrorCode::UnsupportedOperation, handle.diagnostic());
+    accept(handle);
     SampleGrid out;
     out.rows = op.secondRange.points;
     out.columns = op.range.points;
@@ -558,12 +661,15 @@ MathResult grid(const SampleOp& op, const EvaluationContext& context) {
 }
 
 MathResult calculus(CalculusOperation operation, const MathExpression& expression, const std::string& variable,
-                    const CalculusDetails& details, const EvaluationContext& context) {
+                    CalculusDetails details, std::vector<const MathExpression*> bounds,
+                    const EvaluationContext& context) {
+    details.realOnly = context.domain == SolveDomainPolicy::RealOnly;
     CalculusRequest request;
     request.operation = operation;
     request.expression = plain(expression, context);
     request.variable = variable;
-    prepare(context, {variable});
+    bounds.push_back(&expression);
+    prepare(context, bounds, {variable});
     auto r = GiacEngine::instance().calculus(request, details, context.angle);
     if (!r.ok()) refuse(r.status, r.diagnostic);
     Found value;
@@ -586,7 +692,7 @@ MathResult GiacMathEngine::evaluate(const EvaluateOp& op, const EvaluationContex
     return guarded(context, [&] {
         const auto pair = CalculationEngine::coordinates(op.expression.get());
         std::vector<Found> items;
-        prepare(context);
+        prepare(context, {&op.expression});
         if (hasUnit(op.expression, context)) {
             items.push_back(withUnit(op.expression.get(), context));
             return values(std::move(items), context);
@@ -616,7 +722,7 @@ MathResult GiacMathEngine::evaluate(const EvaluateOp& op, const EvaluationContex
 MathResult GiacMathEngine::transform(const TransformOp& op, const EvaluationContext& context) {
     return guarded(context, [&] {
         const auto text = plain(op.expression, context);
-        prepare(context);
+        prepare(context, {&op.expression});
         std::vector<Found> items;
         items.push_back(found(GiacEngine::instance().transformStructured(op.transform, text.c_str(), context.angle)));
         return values(std::move(items), context);
@@ -627,16 +733,18 @@ MathResult GiacMathEngine::solve(const SolveOp& op, const EvaluationContext& con
     return guarded(context, [&] {
         auto& engine = GiacEngine::instance();
         std::vector<SolveEquation> equations;
+        std::vector<const MathExpression*> used;
         size_t bytes = 0;
         bool polynomials = true;
         for (const auto& [left, right] : op.equations) {
             equations.push_back({plain(left, context), plain(right, context)});
+            used.insert(used.end(), {&left, &right});
             bytes += equations.back().lhs.size() + equations.back().rhs.size();
             polynomials = polynomials && polynomial(equations.back().lhs, op.unknowns) &&
                           polynomial(equations.back().rhs, op.unknowns);
         }
         if (bytes > context.limits.inputBytes) refuse(MathErrorCode::InputTooLarge);
-        prepare(context, op.unknowns);
+        prepare(context, used, op.unknowns);
         const bool single = equations.size() == 1;
         auto raw = single ? engine.solveStructured(equations[0], op.unknowns[0], context.domain, context.angle)
                           : engine.solveSystemStructured(equations, op.unknowns, context.domain, context.angle);
@@ -666,8 +774,7 @@ MathResult GiacMathEngine::differentiate(const DerivativeOp& op, const Evaluatio
     return guarded(context, [&] {
         CalculusDetails details;
         if (op.at) details.at = plain(op.at, context);
-        details.realOnly = context.domain == SolveDomainPolicy::RealOnly;
-        return calculus(CalculusOperation::Differentiate, op.expression, op.variable, details, context);
+        return calculus(CalculusOperation::Differentiate, op.expression, op.variable, details, {&op.at}, context);
     });
 }
 
@@ -678,7 +785,8 @@ MathResult GiacMathEngine::integrate(const IntegralOp& op, const EvaluationConte
             details.lower = plain(op.lower, context);
             details.upper = plain(op.upper, context);
         }
-        return calculus(CalculusOperation::IntegrateIndefinite, op.expression, op.variable, details, context);
+        return calculus(CalculusOperation::IntegrateIndefinite, op.expression, op.variable, details,
+                        {&op.lower, &op.upper}, context);
     });
 }
 

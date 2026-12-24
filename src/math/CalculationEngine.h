@@ -161,7 +161,9 @@ public:
                                  bool exactDecimals = false);
     /// Gives Giac exactly these values and takes away every other one. Diagnostics of
     /// values that Giac did not take are added. Call inside a GiacEngine::Session.
-    static void assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode angle,
+    /// Returns the names of the values that could not be given although they are in
+    /// the snapshot and are not undefined. Such a name has no value, never an old one.
+    static std::string assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode angle,
                                 std::string& diagnostic);
     /// The variable with a unit, for quantity::evaluate(); snapshot is a VariableSnapshot.
     static bool quantityOf(const void* snapshot, char name, quantity::Value& out);

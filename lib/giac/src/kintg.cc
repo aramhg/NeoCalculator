@@ -3043,9 +3043,24 @@ namespace giac {
 	 (abs(tmp,contextptr)._DOUBLE_val<1e-8 && abs(tmp2,contextptr)._DOUBLE_val<1e-8) || 
 	 abs(tmp-tmp2,contextptr)._DOUBLE_val<=1e-3*abs(tmp2,contextptr)._DOUBLE_val
 	 )
-      return simplifier(exactvalue,contextptr);
-    *logptr(contextptr) << gettext("Error while checking exact value with approximate value, returning both!") << "\n";
-    return makevecteur(exactvalue,tmp2);
+      {
+	// NumOS: the check is worth nothing if the simpler form has another value.
+	gen simple=simplifier(exactvalue,contextptr),off=evalf_double(simple-exactvalue,1,contextptr);
+	if ((off.type!=_DOUBLE_ && off.type!=_CPLX) || abs(off,contextptr)._DOUBLE_val>1e-9+1e-6*abs(tmp2,contextptr)._DOUBLE_val)
+	  return exactvalue;
+	return simple;
+      }
+    *logptr(contextptr) << gettext("Error while checking exact value with approximate value, returning the approximate one") << "\n";
+    // NumOS: an area is one number, and of the two the exact one is not to be trusted:
+    // a limit of the antiderivative can get lost, which one depends on the order of
+    // addresses in memory.
+    gen precise;
+    if (tegral(f,x,a,b,1e-12,(1<<10),precise,true,contextptr)){
+      precise=evalf_double(precise,1,contextptr);
+      if (precise.type==_DOUBLE_ || precise.type==_CPLX)
+	return precise;
+    }
+    return tmp2;
   }
 
   void comprim(vecteur & v){

@@ -178,7 +178,7 @@ bool tryPeriodicSolve(giac::context* ctx,const giac::gen& authoredLeft,const gia
         if(ctx->tabptr&&ctx->tabptr->find(variable.print(ctx).c_str())!=ctx->tabptr->end())return false;
         const auto kind=node._SYMBptr->sommet;
         giac::gen left=authoredLeft,right=authoredRight;
-        if(degrees){int budget=kSolveWalkBudget;left=explicitDegreeTrig(left,0,budget);budget=kSolveWalkBudget;right=explicitDegreeTrig(right,0,budget);}
+        if(degrees){int budget=kSolveWalkBudget;left=explicitDegreeTrig(left,0,budget);int rest=kSolveWalkBudget;right=explicitDegreeTrig(right,0,rest);if(budget<0||rest<0)throw PeriodicDeclined{};}
         // All exact inverse scalars are RAD, also for DEG-authored equations.
         giac::angle_radian(true,ctx);giac::complex_mode(false,ctx);giac::all_trig_sol(true,ctx);
         giac::vecteur parameters;bool overflow=false;w.tick();

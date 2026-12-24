@@ -95,6 +95,7 @@
 #define YY_EXTRA_TYPE  context const *
 #include "lexer.h"
 #include "input_lexer.h"
+#include "numos_periodic.h"
 #include "usual.h"
 #include "derive.h"
 #include "sym2poly.h"
@@ -118,6 +119,8 @@ namespace giac {
 // Feel free to change if you need but then readjust YYMAXDEPTH
 #define YYINITDEPTH 100
 #define YYMAXDEPTH 101
+
+bool numos_input_too_large = false;
 
 
 gen polynome_or_sparse_poly1(const gen & coeff, const gen & index){
@@ -4928,6 +4931,7 @@ yyabortlab:
 | yyexhaustedlab -- memory exhaustion comes here.  |
 `-------------------------------------------------*/
 yyexhaustedlab:
+  numos_input_too_large = true;   // NumOS: a right input can end here too
   yyerror (scanner, YY_("memory exhausted"));
   yyresult = 2;
   /* Fall through.  */

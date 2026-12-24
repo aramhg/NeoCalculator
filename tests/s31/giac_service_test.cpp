@@ -252,6 +252,110 @@ void variables() {
               std::get<RootSet>(roots.payload).groups[0].values[0].exactText == "2", "A in an equation" + told(roots));
 }
 
+// GIAC-02: a value that Giac cannot take.
+void lostValues() {
+    GiacEngine::instance().assign("A", "100");
+    auto with = context();
+    with.variables.values = {stored('A', "7*(", 7), stored('B', "3", 3), stored('C', "undef", 0)};
+    const auto lost = [&](const MathResult& r, const char* what) {
+        refused(r, MathErrorCode::EngineFailure, std::string("a lost value in ") + what);
+        check(r.diagnostics.text.find("value of A") != std::string::npos, std::string("and it is named: ") + what);
+    };
+    lost(run(EvaluateOp{ex("frac(1,A)+B")}, with), "a calculation");
+    lost(run(TransformOp{AlgebraTransform::Expand, ex("(x+A)^2")}, with), "a transform");
+    lost(run(SolveOp{{{ex("x"), ex("A")}}, {"x"}}, with), "an equation");
+    lost(run(DerivativeOp{ex("x^2"), "x", ex("A")}, with), "the place of a derivative");
+    lost(run(IntegralOp{ex("x"), "x", ex("0"), ex("A")}, with), "the bound of an integral");
+    values(run(EvaluateOp{ex("B+1")}, with), "4", "", "a request without it goes on");
+    values(run(EvaluateOp{ex("C+1")}, with), "undefined", nullptr, "an undefined value is one that Giac takes");
+    GiacEngine::instance().assign("A", "100");
+    with.variables.values = {stored('A', "A", 1)};
+    const auto own = run(EvaluateOp{ex("A+1")}, with);
+    const auto* shown = std::get_if<Values>(&own.payload);
+    check(!shown || shown->items[0].exactText.find("101") == std::string::npos, "a value that names itself");
+    with.variables.values = {stored('A', "7*(", 7)};
+    GiacEngine::instance().assign("A", "100");
+    run(EvaluateOp{ex("A")}, with);
+    const GiacEngine::Session session;
+    const auto seen = GiacEngine::instance().evaluate("A", Angle::RAD);
+    check(seen.exactText.find("100") == std::string::npos && seen.exactText.find('7') == std::string::npos,
+          "the value from before is gone: " + seen.exactText);
+}
+
+// GIAC-01: what a curve may name, however large its text is.
+void sampledNames() {
+    auto& engine = GiacEngine::instance();
+    engine.assign("hidden", "5");
+    const auto nested = [](int times, const std::string& inner) {
+        std::string text;
+        for (int i = 0; i < times; ++i) text += "sin(";
+        return text + inner + std::string(size_t(times), ')');
+    };
+    const auto sum = [](int terms, const std::string& last) {
+        std::string text;
+        for (int i = 0; i < terms; ++i) text += "sin(x+" + std::to_string(i) + ")+";
+        return text + last;
+    };
+    const auto both = [&](const std::string& text, bool valid, const std::string& what) {
+        const auto one = engine.compileNumeric(text.c_str(), "x", true, Angle::RAD);
+        const auto two = engine.compileNumeric2D(text.c_str(), "x", "y", Angle::RAD);
+        check(one.valid() == valid && two.valid() == valid && (valid || (!one.diagnostic().empty() && !two.diagnostic().empty())),
+              what + ": " + one.diagnostic() + ", " + two.diagnostic());
+        double value = 0;
+        check(engine.evaluateNumeric(one, 1.0, value, Angle::RAD) == valid &&
+                  engine.evaluateNumeric2D(two, 1.0, 1.0, value, Angle::RAD) == valid, what + ": the value");
+    };
+    both("hidden+x", false, "a hidden name first");
+    both(sum(2000, "hidden"), false, "after more than 4096 nodes");
+    for (const int depth : {40, 70, 100, 300})
+        both(nested(depth, "x+hidden"), false, "at depth " + std::to_string(depth));
+    both(nested(20, "x"), true, "deep and without one");
+    both(sum(90, "x"), true, "long and without one");
+    both("sin(x)+", false, "half an expression");
+    both(sum(2000, "x"), false, "not seen whole");
+    engine.release("hidden");
+}
+
+// GIAC-04: at any depth that the contract allows, numbers or a refusal that says why.
+void nestedDeeply() {
+    const struct { const char *before, *after; } kinds[] = {
+        {"sin(", ")"}, {"sqrt(", ")"}, {"abs(", ")"}, {"(", ")"}, {"frac(1,1+", ")"}, {"frac(", ",2)"},
+        {"1.01^(", ")"}, {"ln(3+", ")"}, {"2-(", ")"}};
+    for (const auto& kind : kinds) {
+        int answered = 0, refusedAll = 0;
+        for (int depth = 1; depth < 40; ++depth) {
+            std::string text, back;
+            for (int i = 0; i < depth; ++i) {
+                text += kind.before;
+                back += kind.after;
+            }
+            text += "x" + back;
+            const std::string what = std::string(kind.before) + " " + std::to_string(depth) + " times";
+            const auto honest = [&](const MathResult& r, bool value) {
+                const bool no = r.status != MathStatus::Success && r.diagnostics.code == MathErrorCode::InputTooLarge;
+                check(no || value, what + told(r));
+                answered += !no;
+                refusedAll += no;
+            };
+            const auto curve = run(SampleOp{ex(text), "x", {0.5, 1, 3}});
+            const auto* points = std::get_if<Samples>(&curve.payload);
+            honest(curve, points && std::isfinite(points->y[1]));
+            SampleOp plane{ex(text), "x", {0.5, 1, 2}};
+            plane.secondVariable = "y";
+            plane.secondRange = {0.5, 1, 2};
+            const auto flat = run(plane);
+            const auto* cells = std::get_if<SampleGrid>(&flat.payload);
+            honest(flat, cells && std::isfinite(cells->values[0]));
+            // An exact 1.01^1.01^1.01 takes Giac minutes, and nothing can stop it yet.
+            if (text[1] == '.') continue;
+            const auto number = run(EvaluateOp{ex(std::string(text).replace(text.rfind('x'), 1, "0.5"))});
+            honest(number, std::get_if<Values>(&number.payload) != nullptr);
+        }
+        std::printf("%s: %d answered, %d refused\n", kind.before, answered, refusedAll);
+        check(answered > 20, std::string(kind.before) + " at usual depths");
+    }
+}
+
 void transforms() {
     const auto to = [](AlgebraTransform kind, const char* text) { return run(TransformOp{kind, ex(text)}); };
     values(to(AlgebraTransform::Expand, "(x+1)^2"), "x^2+2*x+1", nullptr, "expand");
@@ -343,6 +447,10 @@ void calculus() {
     refused(d("abs(x)+x", "0"), MathErrorCode::InvalidDomain, "nor abs(x)+x");
     refused(d("sqrt(x^2)", "0"), MathErrorCode::InvalidDomain, "nor sqrt(x^2)");
     refused(d("sqrt(x)", "0"), MathErrorCode::InvalidDomain, "nor sqrt(x)");
+    for (const char* f : {"x^(frac(3,2))", "x*sqrt(x)", "x^(frac(5,2))", "x^(frac(4,3))"})
+        refused(d(f, "0"), MathErrorCode::InvalidDomain, std::string("not real on the left: ") + f);
+    refused(d("(1-x)^(frac(3,2))", "1"), MathErrorCode::InvalidDomain, "not real on the right");
+    values(d("x^(frac(3,2))", "4"), "3", nullptr, "x^(3/2) at 4");
     refused(d("ln(x)", "0-1"), MathErrorCode::InvalidDomain, "ln is not real at -1");
     refused(d("frac(1,x)", "0"), MathErrorCode::InvalidDomain, "1/x at 0");
     refused(d("frac(x^2,x)", "0"), MathErrorCode::InvalidDomain, "x^2/x has a hole at 0");
@@ -353,6 +461,19 @@ void calculus() {
     values(integral("frac(1,1+x^2)", "0", "1"), "pi/4", "0.785398163397", "atan in radians");
     values(integral("frac(1,1+x^2)", "0", "1", deg), "pi/4", "0.785398163397", "the same area in degrees");
     values(integral("sin(x)", "0", "180", deg), "360/pi", "114.591559026", "sin in degrees");
+    // Giac takes the exact area for a wrong one here, and its own check finds that.
+    const auto inner = GiacEngine::instance().evaluate("integrate(1/(1+x^2),x,0,1)", Angle::DEG);
+    check(inner.ok() && std::fabs(std::strtod(inner.exactText.c_str(), nullptr) - 0.78539816339745) < 1e-11,
+          "an area inside a calculation in degrees is one number: " + inner.exactText);
+    refused(integral("sqrt(x)", "0-1", "1"), MathErrorCode::InvalidDomain, "sqrt is not real below 0");
+    refused(integral("ln(x)", "0-1", "1"), MathErrorCode::InvalidDomain, "nor ln");
+    refused(integral("ln(x)", "1", "0-1"), MathErrorCode::InvalidDomain, "nor with the bounds turned round");
+    values(integral("sqrt(x)", "0", "1"), "2/3", nullptr, "from 0 it is");
+    values(integral("ln(x)", "0", "1"), "-1", nullptr, "ln from 0");
+    auto complex = context();
+    complex.domain = SolveDomainPolicy::RealAndComplex;
+    check(run(IntegralOp{ex("sqrt(x)"), "x", ex("0-1"), ex("1")}, complex).payload.index() == 1,
+          "a complex area when it is asked for");
     refused(run(IntegralOp{ex("frac(0,0)"), "x", {}, {}}), MathErrorCode::InvalidDomain, "an undefined integrand");
     const auto pole = integral("frac(1,x^2)", "0-1", "1");
     const auto* area = std::get_if<Values>(&pole.payload);
@@ -409,6 +530,32 @@ void curves() {
     breaks("tan(x)", 0, 3, 7, {4});
     breaks("floor(x)", 0.5, 3.5, 7, {1, 3, 5});
     breaks("abs(x)", -1, 1.1, 22, {});
+    breaks("frac(1,(x-0.3)^2)", -1, 1, 50, {32});
+    breaks("(x-0.3)^(0-2)", -1, 1, 50, {32});
+    breaks("frac(1,x^2-0.6*x+0.09)", -1, 1, 50, {32});
+    breaks("x+frac(0.0001,x-0.3)", -1, 1, 20, {13});
+    breaks("x+0.1*frac(abs(x-0.3),x-0.3)", -1, 1, 4, {2});
+    breaks("ln(abs(x-0.3))", -1, 1, 50, {32});
+    breaks("round(x)", 0.1, 3.1, 7, {1, 3, 5});
+    // Continuous, or with a hole only.
+    breaks("frac(sin(x),x)", -1, 1.01, 20, {});
+    breaks("frac(x^2-0.09,x-0.3)", -1, 1, 20, {});
+    breaks("frac(e^x-1,x)", -1, 1.01, 20, {});
+    breaks("sqrt(abs(x-0.3))", -1, 1, 20, {});
+    breaks("frac(1,x^2+0.0001)", -1, 1.01, 20, {});
+    breaks("(x-0.3)*frac(abs(x-0.3),x-0.3)", -1, 1, 20, {});
+    breaks("10^9+x", -1, 1, 20, {});
+    for (const char* f : {"frac(1,(x-0.3)^2)", "x+0.1*frac(abs(x-0.3),x-0.3)", "x+frac(0.0001,x-0.3)", "tan(x)", "floor(2*x)"}) {
+        const auto [s, c] = curve(f, -1.2, 2, 20, 0.01);
+        check(c == Completeness::Complete && s.breaks.size() == (std::string(f) == "floor(2*x)" ? 7u : 1u) &&
+                  s.x.size() < 12000, std::string("breaks with a tolerance: ") + f + " " +
+                  std::to_string(s.breaks.size()) + " in " + std::to_string(s.x.size()) + " points");
+    }
+    for (const char* f : {"(x-1)^2", "(x-1)^(4-2)", "(x-1)^(frac(4,2))", "frac(1,(x-1)^(0-2))"}) {
+        const auto [s, c] = curve(f, -1, 0, 2);
+        check(s.y.size() == 2 && std::fabs(s.y[0] - 4) < 1e-12 && std::fabs(s.y[1] - 1) < 1e-12,
+              std::string("a whole exponent, however written: ") + f);
+    }
     const auto root = curve("sqrt(x)", -1, 1, 5).first;
     check(root.y.size() == 5 && std::isnan(root.y[0]) && std::isnan(root.y[1]) && root.y[2] == 0 && root.y[4] == 1,
           "no value left of 0");
@@ -633,6 +780,9 @@ int main() {
         g_run = &running;
         evaluation();
         variables();
+        lostValues();
+        sampledNames();
+        nestedDeeply();
         transforms();
         equations();
         calculus();

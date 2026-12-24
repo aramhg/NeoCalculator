@@ -1056,6 +1056,7 @@ int confirm(const char * msg1,const char * msg2,bool acexit);
 
 #include "gen.h"
 #include "input_lexer.h"
+#include "numos_periodic.h"
 #include "help.h"
 #include "identificateur.h"
 #include "usual.h"
@@ -4122,7 +4123,9 @@ int confirm(const char * msg1,const char * msg2,bool acexit=false);
       lexer_line_number(contextptr)=1;
       first_error_line(contextptr)=0;
       spread_formula(contextptr)=0;
+      numos_input_too_large=false;
       if (s_orig.size()>=(maxsize?maxsize:3000)){
+	numos_input_too_large=true;
 	//giac_yyerror(scanner,s.c_str());
 	confirm("Parse_string_too_long","",true);
 	YY_BUFFER_STATE state=giac_yy_scan_string("1",scanner);
@@ -4379,11 +4382,15 @@ int confirm(const char * msg1,const char * msg2,bool acexit=false);
           CERR << "lexer " << ss << "\n";
         s.clear();
         ss += " \n ÿ";
-        if (ss.size()>=4096)
+        if (ss.size()>=4096){
           ss ="Parse_string_too_long";
+          numos_input_too_large=true;
+        }
         lexer_string=ss;
       }
-      currently_scanned(contextptr)=lexer_string.c_str();
+      // NumOS: the text of the caller. giac_yyerror() reads this after the return, when
+      // lexer_string is gone.
+      currently_scanned(contextptr)=s_orig.c_str();
 #ifndef WITH_QUAD      
       dbg_printf("lex %s\n",lexer_string.c_str());
 #endif
