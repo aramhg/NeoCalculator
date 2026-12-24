@@ -77,6 +77,12 @@ inline constexpr char kNumberTooLarge[] = "number too large for an exact result"
 /// the engine, although nothing is wrong with it.
 inline constexpr char kInputTooComplex[] = "expression too complex";
 
+/// Diagnostics of a definite integral with CalculusDetails::realOnly. The first is beside
+/// Undefined, for an integrand with complex values. The second is beside Unsupported: it
+/// could not be shown that every value is real or that the integral converges.
+inline constexpr char kIntegrandComplex[] = "the integrand is not real over the whole interval";
+inline constexpr char kRealNotProven[] = "unable to prove real-valued integrand over interval";
+
 struct MathEngineResult {
     MathEngineStatus status = MathEngineStatus::Unsupported;
     std::string exactText;        // printed result (engine print settings)

@@ -1,0 +1,648 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Is an integrand real everywhere between two bounds? Part of GiacEngine.cpp.
+//
+// Not from samples: the range of every part of the function is bounded over whole pieces
+// of the interval, and a piece that decides nothing is halved. Real is a proof. What
+// cannot be proven, such as an unknown function or a radicand that touches 0 at a place
+// that no double holds, is Unknown.
+
+enum class RealDomainCheck : uint8_t { Real, Complex, Unknown };
+
+namespace realdomain {
+
+using State = RealDomainCheck;
+constexpr double kInf = std::numeric_limits<double>::infinity();
+constexpr double kMost = std::numeric_limits<double>::max();
+constexpr double kPi = 3.14159265358979323846;   // the double below pi
+constexpr size_t kMaxNodes = 2000;
+constexpr int kMaxDepth = 2 * enginecontract::kMaxTreeDepth;
+constexpr int kMaxDegree = 40;
+constexpr int kMaxLooks = 2000;       // pieces of the interval
+constexpr double kShortest = 1e-15;   // of a piece, for an interval of the length 1
+
+// ── Ranges ──────────────────────────────────────────────────────────────
+// A range has every value of its part. An end that a double holds exactly is not moved,
+// so 1-t with t up to 1 does not go below 0.
+
+struct Range {
+    double lo = -kInf, hi = kInf;
+    State state = State::Real;
+    // The end itself is no value inside the interval, at most at its bounds. So 1/x has no
+    // pole between 0 and 1.
+    bool loOpen = false, hiOpen = false;
+    bool pole = false;   // a denominator may be 0
+
+    bool nonzero() const { return lo > 0 || hi < 0 || (lo == 0 && loOpen) || (hi == 0 && hiOpen); }
+};
+
+double outward(double v, bool upward, int steps = 1) {
+    for (; steps > 0; --steps) v = std::nextafter(v, upward ? kInf : -kInf);
+    return v;
+}
+// A result too large for a double, seen from inside.
+double overflowed(bool positive, bool upward) {
+    return positive ? (upward ? kInf : kMost) : (upward ? -kMost : -kInf);
+}
+State worse(State a, State b) {
+    if (a == State::Complex || b == State::Complex) return State::Complex;
+    return a == State::Unknown || b == State::Unknown ? State::Unknown : State::Real;
+}
+Range anything(const Range& from) {
+    Range out;
+    out.state = from.state;
+    out.pole = from.pole;
+    return out;
+}
+// One range from two. The ends come later.
+Range joined(const Range& a, const Range& b) {
+    Range out;
+    out.state = worse(a.state, b.state);
+    out.pole = a.pole || b.pole;
+    return out;
+}
+
+double added(double a, double b, bool upward) {
+    const double sum = a + b;
+    if (std::isnan(sum)) return upward ? kInf : -kInf;
+    if (std::isinf(sum)) return std::isinf(a) || std::isinf(b) ? sum : overflowed(sum > 0, upward);
+    const double part = sum - a, rest = (a - (sum - part)) + (b - part);
+    return rest == 0 ? sum : outward(sum, upward);
+}
+Range add(const Range& a, const Range& b) {
+    Range out = joined(a, b);
+    out.lo = added(a.lo, b.lo, false);
+    out.hi = added(a.hi, b.hi, true);
+    out.loOpen = a.loOpen || b.loOpen;
+    out.hiOpen = a.hiOpen || b.hiOpen;
+    return out;
+}
+Range negated(Range a) {
+    std::swap(a.lo, a.hi);
+    std::swap(a.loOpen, a.hiOpen);
+    a.lo = -a.lo;
+    a.hi = -a.hi;
+    return a;
+}
+
+double multiplied(double a, double b, bool upward) {
+    if (a == 0 || b == 0) return 0;   // beside an infinity too: that is only a limit
+    const double product = a * b;
+    if (std::isinf(product))
+        return std::isinf(a) || std::isinf(b) ? product : overflowed(product > 0, upward);
+    // The rest of a very small product is lost, so it only looks exact.
+    if (std::fabs(product) > 1e-280 && std::fma(a, b, -product) == 0) return product;
+    const double out = outward(product, upward);
+    return (a > 0) == (b > 0) ? std::max(out, 0.0) : std::min(out, 0.0);
+}
+Range multiply(const Range& a, const Range& b) {
+    Range out = joined(a, b);
+    out.lo = kInf;
+    out.hi = -kInf;
+    const bool nonzero = a.nonzero() && b.nonzero();
+    for (const bool aHigh : {false, true})
+        for (const bool bHigh : {false, true}) {
+            const double x = aHigh ? a.hi : a.lo, y = bHigh ? b.hi : b.lo;
+            const bool open = (aHigh ? a.hiOpen : a.loOpen) || (bHigh ? b.hiOpen : b.loOpen);
+            const double low = multiplied(x, y, false), high = multiplied(x, y, true);
+            if (low <= out.lo) out.loOpen = low == 0 ? nonzero : open && (low < out.lo || out.loOpen);
+            if (high >= out.hi) out.hiOpen = high == 0 ? nonzero : open && (high > out.hi || out.hiOpen);
+            out.lo = std::min(out.lo, low);
+            out.hi = std::max(out.hi, high);
+        }
+    return out;
+}
+Range inverse(const Range& a) {
+    Range out = anything(a);
+    out.pole = out.pole || !a.nonzero();
+    if ((a.lo < 0 && a.hi > 0) || (a.lo == 0 && a.hi == 0)) return out;
+    const auto one = [](double v, bool upward) {
+        if (std::isinf(v)) return 0.0;
+        const double q = 1 / v;
+        if (std::isinf(q)) return overflowed(q > 0, upward);
+        return std::fma(q, v, -1) == 0 ? q : outward(q, upward);
+    };
+    out.lo = a.hi == 0 ? -kInf : one(a.hi, false);
+    out.hi = a.lo == 0 ? kInf : one(a.lo, true);
+    out.loOpen = a.hiOpen || std::isinf(a.hi);
+    out.hiOpen = a.loOpen || std::isinf(a.lo);
+    return out;
+}
+
+// A rising function of the library, which can be wrong in its last digits, with values
+// from least to most. exact: are these a place and its exact value?
+template <class F, class Exact>
+Range rising(const Range& a, F f, Exact exact, double least = -kInf, double most = kInf) {
+    const auto at = [&](double x, bool upward) {
+        const double y = f(x);
+        if (std::isinf(y) && std::isfinite(x)) return overflowed(y > 0, upward);
+        if (!std::isfinite(y) || std::isinf(x) || exact(x, y)) return y;
+        return std::clamp(outward(y, upward, 4), least, most);
+    };
+    Range out = a;
+    out.lo = at(a.lo, false);
+    out.hi = at(a.hi, true);
+    return std::isnan(out.lo) || std::isnan(out.hi) ? anything(a) : out;
+}
+template <class F>
+Range risingExactAt(double exactAt, const Range& a, F f, double least = -kInf, double most = kInf) {
+    return rising(a, f, [&](double x, double) { return x == exactAt; }, least, most);
+}
+
+// The part of a range where a function is real. If all of it is outside, the function is
+// complex there.
+Range within(Range a, double least, double most) {
+    if (a.state != State::Real) return anything(a);
+    if (a.hi < least || a.lo > most) a.state = State::Complex;
+    else if (a.lo < least || a.hi > most) a.state = State::Unknown;
+    if (a.state != State::Real) return anything(a);
+    return a;
+}
+
+// sin(pi*v), exact where it is 0, 1 or -1.
+Range sineOfTurns(const Range& v) {
+    Range out = anything(v);
+    out.lo = -1;
+    out.hi = 1;
+    // Between larger numbers a double has no place for halves.
+    if (std::fabs(v.lo) > 1e12 || std::fabs(v.hi) > 1e12 || v.hi - v.lo >= 2) return out;
+    const auto at = [](double x, bool upward) {
+        const double part = std::remainder(x, 2.0);   // exact, from -1 to 1
+        if (part == 0 || std::fabs(part) == 1) return 0.0;
+        if (std::fabs(part) == 0.5) return part * 2;
+        // Measured from the nearest place where it is 0, for the error of pi.
+        const double near = std::fabs(part) <= 0.5 ? part : (part > 0 ? 1 : -1) - part;
+        return std::clamp(outward(std::sin(kPi * near), upward, 8), -1.0, 1.0);
+    };
+    const auto has = [&](double place) { return place + 2 * std::ceil((v.lo - place) / 2) <= v.hi; };
+    if (!has(-0.5)) {
+        const double left = at(v.lo, false), right = at(v.hi, false);
+        out.lo = std::min(left, right);
+        out.loOpen = (left > out.lo || v.loOpen) && (right > out.lo || v.hiOpen);
+    }
+    if (!has(0.5)) {
+        const double left = at(v.lo, true), right = at(v.hi, true);
+        out.hi = std::max(left, right);
+        out.hiOpen = (left < out.hi || v.loOpen) && (right < out.hi || v.hiOpen);
+    }
+    return out;
+}
+
+Range absolute(const Range& a) {
+    if (a.lo >= 0) return a;
+    if (a.hi <= 0) return negated(a);
+    Range out = anything(a);
+    out.lo = 0;
+    out.hi = std::max(-a.lo, a.hi);
+    return out;
+}
+// n above 0. The base is not below 0.
+Range raised(const Range& base, double n) {
+    return rising(base, [&](double x) { return std::pow(x, n); },
+                  [&](double x, double y) {
+                      return x == 0 || x == 1 || n == 1 || (n == 2 && y > 1e-280 && std::fma(x, x, -y) == 0);
+                  }, 0);
+}
+
+// ── The function ────────────────────────────────────────────────────────
+
+enum class Op : uint8_t {
+    Constant, Part, Free, Unknown, Add, Multiply, Negate, Inverse, Power, Root, OddRoot, Exp, Ln, Sqrt,
+    Sin, Cos, SinTurns, CosTurns, Asin, Acos, Atan, Sinh, Cosh, Tanh, Asinh, Acosh, Atanh,
+    Abs, Sign, Floor, Ceil, Round, Min, Max,
+    Both   // two forms of the same value
+};
+
+class Function {
+public:
+    // place: the variable, written with the part, which goes from 0 to 1.
+    Function(const giac::gen& function, const giac::gen& variable, const giac::gen& place, const giac::gen& part,
+             giac::context* ctx)
+        : _variable(variable), _place(place), _part(part), _ctx(ctx) {
+        compile(function, 0);
+    }
+
+    Range over(double from, double to) {
+        for (auto& n : _nodes)
+            if (n.op == Op::Part) {
+                n.range.lo = from;
+                n.range.hi = to;
+                n.range.loOpen = from == 0;
+                n.range.hiOpen = to == 1;
+            } else if (n.op != Op::Constant) n.range = value(n);
+        return _nodes.back().range;
+    }
+
+private:
+    // The parts of a node stand before it.
+    struct Node {
+        Op op;
+        std::vector<int> parts;
+        double exponent;
+        Range range;
+    };
+
+    int node(Op op, std::vector<int> parts = {}, double exponent = 0) {
+        _nodes.push_back({op, std::move(parts), exponent, {}});
+        return int(_nodes.size()) - 1;
+    }
+    int constant(double lo, double hi) {
+        if (std::isnan(lo) || std::isnan(hi)) return node(Op::Unknown);
+        const int out = node(Op::Constant);
+        _nodes.back().range.lo = lo;
+        _nodes.back().range.hi = hi;
+        return out;
+    }
+    int unreal(State state) {
+        const int out = node(Op::Constant);
+        _nodes.back().range.state = state;
+        return out;
+    }
+    int product(int a, int b) { return node(Op::Multiply, {a, b}); }
+
+    giac::gen evaluated(const giac::gen& g) const {
+        return giac::eval(giac::subst(g, _variable, _place, false, _ctx), giac::eval_level(_ctx), _ctx);
+    }
+    static bool has(const giac::gen& g, const giac::gen& name) {
+        const giac::vecteur names = giac::lidnt(g);
+        return std::find(names.begin(), names.end(), name) != names.end();
+    }
+    // A denominator that is one number for the whole interval is no pole of the function.
+    int inverted(int of, const giac::gen& g) {
+        const int out = node(Op::Inverse, {of});
+        _nodes[out].exponent = has(g, _part) || has(g, _variable) ? 1 : 0;
+        return out;
+    }
+
+    // The degree of a rational function of the part, or -1 for anything that Giac should not
+    // bring into another form here: that can take very long.
+    int degree(const giac::gen& g, int depth = 0) const {
+        if (depth > kMaxDepth) return -1;
+        if (g == _part) return 1;
+        if (g.type != giac::_SYMB) return g.type == giac::_VECT ? -1 : 0;
+        const auto& function = g._SYMBptr->sommet;
+        const giac::gen& a = g._SYMBptr->feuille;
+        if (function == giac::at_neg || function == giac::at_inv) return degree(a, depth + 1);
+        const bool list = a.type == giac::_VECT && !a._VECTptr->empty();
+        if (list && function == giac::at_pow && a._VECTptr->back().type == giac::_INT_) {
+            const int base = degree(a._VECTptr->front(), depth + 1), n = std::abs(a._VECTptr->back().val);
+            return base <= 0 ? base : n <= kMaxDegree / base ? base * n : -1;
+        }
+        if (list && (function == giac::at_plus || function == giac::at_prod || function == giac::at_division ||
+                     function == giac::at_binary_minus)) {
+            int out = 0;
+            for (const auto& child : *a._VECTptr) {
+                const int one = degree(child, depth + 1);
+                if (one < 0 || (out += one) > kMaxDegree) return -1;
+            }
+            return out;
+        }
+        return has(g, _part) || nestedRoots(g) > 1 ? -1 : 0;
+    }
+
+    // The argument of a function that is real only on one side of a number. The factors
+    // show where it only touches that number: x^2-2*x+1 is (x-1)^2.
+    int limited(const giac::gen& a, int depth) {
+        const int plain = compile(a, depth + 1);
+        try {
+            const giac::gen written = evaluated(a);
+            const int size = degree(written);
+            if (size < 0) return plain;
+            const giac::gen normal = giac::ratnormal(written, _ctx);
+            const giac::gen factors = size ? giac::_factor(normal, _ctx) : normal;   // x-x is 0
+            if (giac::is_undef(factors)) return plain;
+            const int second = compile(factors, depth + 1);
+            return node(Op::Both, {plain, second});
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (...) {
+            return plain;
+        }
+    }
+
+    int compile(const giac::gen& g, int depth) {
+        if (depth > kMaxDepth || _nodes.size() > kMaxNodes) return node(Op::Unknown);
+        const auto inside = [&](const giac::gen& child) { return compile(child, depth + 1); };
+        switch (g.type) {
+            case giac::_INT_: return constant(g.val, g.val);
+            case giac::_DOUBLE_: return constant(g._DOUBLE_val, g._DOUBLE_val);
+            case giac::_ZINT: {
+                const giac::gen v = giac::evalf_double(g, 1, _ctx);
+                if (v.type != giac::_DOUBLE_) return node(Op::Unknown);
+                return constant(outward(v._DOUBLE_val, false), outward(v._DOUBLE_val, true));
+            }
+            case giac::_FRAC: {
+                const int top = inside(g._FRACptr->num), bottom = inside(g._FRACptr->den);
+                return product(top, inverted(bottom, g._FRACptr->den));
+            }
+            case giac::_CPLX: return unreal(State::Complex);
+            case giac::_IDNT:
+                if (g == _part) return node(Op::Part);
+                if (g == _variable) return inside(_place);
+                if (g == giac::cst_pi) return constant(kPi, outward(kPi, true));
+                if (giac::is_undef(g) || giac::is_inf(g)) return node(Op::Unknown);
+                if (const giac::gen value = evaluated(g); value != g) return inside(value);
+                return node(Op::Free);   // any real number
+            case giac::_SYMB: break;
+            default: return node(Op::Unknown);
+        }
+        const auto& function = g._SYMBptr->sommet;
+        const giac::gen& a = g._SYMBptr->feuille;
+        const auto is = [&](const auto&... names) { return ((function == names) || ...); };
+
+        if (a.type == giac::_VECT) {
+            const giac::vecteur& of = *a._VECTptr;
+            if (is(giac::at_plus, giac::at_prod, giac::at_min, giac::at_max) && !of.empty()) {
+                std::vector<int> parts;
+                for (const auto& child : of) parts.push_back(inside(child));
+                return node(is(giac::at_plus)   ? Op::Add
+                            : is(giac::at_prod) ? Op::Multiply
+                            : is(giac::at_min)  ? Op::Min : Op::Max, std::move(parts));
+            }
+            if (of.size() != 2) return other(g, depth);
+            const giac::gen &x = of.front(), &y = of.back();
+            if (is(giac::at_pow)) return power(x, y, depth);
+            if (is(giac::at_surd) && y.type == giac::_INT_ && y.val > 0)
+                return y.val % 2 ? node(Op::OddRoot, {inside(x)}, 1.0 / y.val)
+                                 : node(Op::Root, {limited(x, depth)}, 1.0 / y.val);
+            if (is(giac::at_binary_minus, giac::at_division)) {
+                const int left = inside(x), right = inside(y);
+                return is(giac::at_division) ? product(left, inverted(right, y))
+                                             : node(Op::Add, {left, node(Op::Negate, {right})});
+            }
+            return other(g, depth);
+        }
+        if (is(giac::at_sin, giac::at_cos, giac::at_tan)) {
+            // In half turns the places where the function is 0 are whole numbers.
+            const giac::gen written = evaluated(a);
+            const bool rational = degree(written) >= 0;
+            const giac::gen turns = rational ? giac::ratnormal(written / giac::cst_pi, _ctx) : written;
+            const bool exact = rational && !has(turns, giac::cst_pi);
+            const int angle = inside(exact ? turns : a);
+            const Op sine = exact ? Op::SinTurns : Op::Sin, cosine = exact ? Op::CosTurns : Op::Cos;
+            if (!is(giac::at_tan)) return node(is(giac::at_sin) ? sine : cosine, {angle});
+            const int top = node(sine, {angle});
+            return product(top, inverted(node(cosine, {angle}), a));
+        }
+        if (is(giac::at_inv)) return inverted(inside(a), a);
+        if (is(giac::at_log10)) return product(node(Op::Ln, {limited(a, depth)}), constant(0.43, 0.44));
+        const auto real = [&] {
+            return is(giac::at_plus)    ? Op::Add
+                   : is(giac::at_neg)   ? Op::Negate
+                   : is(giac::at_exp)   ? Op::Exp
+                   : is(giac::at_atan)  ? Op::Atan
+                   : is(giac::at_sinh)  ? Op::Sinh
+                   : is(giac::at_cosh)  ? Op::Cosh
+                   : is(giac::at_tanh)  ? Op::Tanh
+                   : is(giac::at_asinh) ? Op::Asinh
+                   : is(giac::at_abs)   ? Op::Abs
+                   : is(giac::at_sign)  ? Op::Sign
+                   : is(giac::at_floor) ? Op::Floor
+                   : is(giac::at_ceil)  ? Op::Ceil
+                   : is(giac::at_round) ? Op::Round
+                                        : Op::Unknown;
+        }();
+        if (real != Op::Unknown) return node(real, {inside(a)});
+        const auto partly = is(giac::at_sqrt)    ? Op::Sqrt
+                            : is(giac::at_ln)    ? Op::Ln
+                            : is(giac::at_asin)  ? Op::Asin
+                            : is(giac::at_acos)  ? Op::Acos
+                            : is(giac::at_acosh) ? Op::Acosh
+                            : is(giac::at_atanh) ? Op::Atanh
+                                                 : Op::Unknown;
+        return partly == Op::Unknown ? other(g, depth) : node(partly, {limited(a, depth)});
+    }
+
+    // Giac may write a function that is not known here with others, such as sec with cos.
+    int other(const giac::gen& g, int depth) {
+        const giac::gen value = evaluated(g);
+        return value == g ? node(Op::Unknown) : compile(value, depth + 1);
+    }
+
+    // Giac takes the complex value of a root of a negative number. surd() is the real one.
+    int power(const giac::gen& base, const giac::gen& written, int depth) {
+        giac::gen exponent = evaluated(written);
+        if (exponent.type == giac::_DOUBLE_ && std::fabs(exponent._DOUBLE_val) < 1e9 &&
+            exponent._DOUBLE_val == std::floor(exponent._DOUBLE_val))
+            exponent = int(exponent._DOUBLE_val);
+        if (exponent.type == giac::_INT_ && exponent.val) {
+            const int out = node(Op::Power, {compile(base, depth + 1)}, std::fabs(double(exponent.val)));
+            return exponent.val > 0 ? out : inverted(out, base);
+        }
+        if (exponent.type == giac::_FRAC && exponent._FRACptr->num.type == giac::_INT_ &&
+            exponent._FRACptr->den.type == giac::_INT_) {
+            const double n = double(exponent._FRACptr->num.val) / exponent._FRACptr->den.val;
+            // Rounding the exponent does not change where the root is real.
+            const int out = node(n == 0.5 || n == -0.5 ? Op::Sqrt : Op::Root, {limited(base, depth)}, std::fabs(n));
+            return n > 0 ? out : inverted(out, base);
+        }
+        const int logarithm = node(Op::Ln, {limited(base, depth)});
+        return node(Op::Exp, {product(compile(exponent, depth + 1), logarithm)});
+    }
+
+    Range value(const Node& n) const {
+        if (n.op == Op::Free) return {};
+        if (n.op == Op::Unknown) {
+            Range out;
+            out.state = State::Unknown;
+            return out;
+        }
+        const Range& a = _nodes[n.parts[0]].range;
+        const auto fold = [&](auto join) {
+            Range out = a;
+            for (size_t i = 1; i < n.parts.size(); ++i) out = join(out, _nodes[n.parts[i]].range);
+            return out;
+        };
+        const auto steps = [&](double (*f)(double)) {
+            Range out = anything(a);
+            out.lo = f(a.lo);
+            out.hi = f(a.hi);
+            return out;
+        };
+        Range half;
+        half.lo = half.hi = 0.5;
+        const auto turns = [&] {
+            Range pi;
+            pi.lo = kPi;
+            pi.hi = outward(kPi, true);
+            return multiply(a, inverse(pi));
+        };
+        switch (n.op) {
+            case Op::Add: return fold(add);
+            case Op::Multiply: return fold(multiply);
+            case Op::Min:
+                return fold([](const Range& x, const Range& y) {
+                    Range out = joined(x, y);
+                    out.lo = std::min(x.lo, y.lo);
+                    out.hi = std::min(x.hi, y.hi);
+                    return out;
+                });
+            case Op::Max:
+                return fold([](const Range& x, const Range& y) {
+                    Range out = joined(x, y);
+                    out.lo = std::max(x.lo, y.lo);
+                    out.hi = std::max(x.hi, y.hi);
+                    return out;
+                });
+            case Op::Both: {
+                // Either form is right, so both hold.
+                const Range& b = _nodes[n.parts[1]].range;
+                if (a.state != State::Real || b.state != State::Real) return a.state == State::Real ? a : b;
+                if (std::max(a.lo, b.lo) > std::min(a.hi, b.hi)) return a;
+                Range out = anything(a);
+                out.lo = std::max(a.lo, b.lo);
+                out.hi = std::min(a.hi, b.hi);
+                out.loOpen = (a.lo == out.lo && a.loOpen) || (b.lo == out.lo && b.loOpen);
+                out.hiOpen = (a.hi == out.hi && a.hiOpen) || (b.hi == out.hi && b.hiOpen);
+                return out;
+            }
+            case Op::Negate: return negated(a);
+            case Op::Inverse: {
+                Range out = inverse(a);
+                if (n.exponent == 0) out.pole = a.pole;
+                return out;
+            }
+            case Op::Power: {
+                if (std::fmod(n.exponent, 2) == 0 || a.lo >= 0) return raised(absolute(a), n.exponent);
+                if (a.hi <= 0) return negated(raised(negated(a), n.exponent));
+                return ofBothSigns(a, n.exponent);
+            }
+            case Op::OddRoot:
+                return a.lo >= 0   ? raised(a, n.exponent)
+                       : a.hi <= 0 ? negated(raised(negated(a), n.exponent))
+                                   : ofBothSigns(a, n.exponent);
+            case Op::Root: {
+                const Range base = within(a, 0, kInf);
+                return base.state == State::Real ? raised(base, n.exponent) : base;
+            }
+            case Op::Sqrt: {
+                const Range x = within(a, 0, kInf);
+                if (x.state != State::Real) return x;
+                return rising(x, [](double v) { return std::sqrt(v); },
+                              [](double v, double y) { return v == 0 || (v > 1e-280 && std::fma(y, y, -v) == 0); }, 0);
+            }
+            case Op::Ln: {
+                const Range x = within(a, 0, kInf);
+                return x.state == State::Real ? risingExactAt(1, x, [](double v) { return std::log(v); }) : x;
+            }
+            case Op::Exp: {
+                Range out = risingExactAt(0, a, [](double v) { return std::exp(v); }, 0);
+                out.loOpen = out.loOpen || out.lo == 0;   // it is never 0
+                return out;
+            }
+            case Op::Sin: return sineOfTurns(turns());
+            case Op::Cos: return sineOfTurns(add(turns(), half));
+            case Op::SinTurns: return sineOfTurns(a);
+            case Op::CosTurns: return sineOfTurns(add(a, half));
+            case Op::Asin: case Op::Acos: {
+                const Range x = within(a, -1, 1);
+                if (x.state != State::Real) return x;
+                if (n.op == Op::Asin) return risingExactAt(0, x, [](double v) { return std::asin(v); });
+                return risingExactAt(-1, negated(x), [](double v) { return std::acos(-v); }, 0);
+            }
+            case Op::Atan: return risingExactAt(0, a, [](double v) { return std::atan(v); });
+            case Op::Sinh: return risingExactAt(0, a, [](double v) { return std::sinh(v); });
+            case Op::Cosh: return risingExactAt(0, absolute(a), [](double v) { return std::cosh(v); }, 1);
+            case Op::Tanh: return risingExactAt(0, a, [](double v) { return std::tanh(v); }, -1, 1);
+            case Op::Asinh: return risingExactAt(0, a, [](double v) { return std::asinh(v); });
+            case Op::Acosh: {
+                const Range x = within(a, 1, kInf);
+                return x.state == State::Real ? risingExactAt(1, x, [](double v) { return std::acosh(v); }, 0) : x;
+            }
+            case Op::Atanh: {
+                const Range x = within(a, -1, 1);
+                return x.state == State::Real ? risingExactAt(0, x, [](double v) { return std::atanh(v); }) : x;
+            }
+            case Op::Abs: return absolute(a);
+            case Op::Sign: return steps([](double v) { return double((v > 0) - (v < 0)); });
+            case Op::Floor: return steps([](double v) { return std::floor(v); });
+            case Op::Ceil: return steps([](double v) { return std::ceil(v); });
+            case Op::Round: {
+                Range one;
+                one.lo = -1;
+                one.hi = 1;
+                return add(a, one);
+            }
+            default: return anything(a);
+        }
+    }
+    static Range ofBothSigns(const Range& a, double n) {
+        Range below = anything(a), above = anything(a);
+        below.lo = 0;
+        below.hi = -a.lo;
+        above.lo = 0;
+        above.hi = a.hi;
+        Range out = anything(a);
+        out.lo = -raised(below, n).hi;
+        out.hi = raised(above, n).hi;
+        return out;
+    }
+
+    const giac::gen _variable, _place, _part;
+    giac::context* _ctx;
+    std::vector<Node> _nodes;
+};
+
+// place: the variable, written with the part.
+RealDomainCheck over(const giac::gen& function, const giac::gen& variable, const giac::gen& place,
+                     const giac::gen& part, bool polesAllowed, giac::context* ctx) {
+    Function ranges(function, variable, place, part, ctx);
+    // The widest piece first: a wide part where the function is complex is found before
+    // the places that decide nothing are cut into small pieces.
+    std::deque<std::pair<double, double>> open{{0.0, 1.0}};
+    bool proven = true;
+    int values = 50;
+    for (int looks = 0; !open.empty(); ++looks) {
+        if (looks > kMaxLooks) return RealDomainCheck::Unknown;
+        const auto [from, to] = open.front();
+        open.pop_front();
+        const Range range = ranges.over(from, to);
+        const double middle = from + (to - from) / 2;
+        if (range.state == State::Real && (!range.pole || polesAllowed)) continue;
+        // Some part of the function is complex on this whole piece. The function can still
+        // be real, such as sqrt(x)*sqrt(x-2) below 0, so its own value decides.
+        if (range.state == State::Complex) {
+            if (values-- == 0) return RealDomainCheck::Unknown;
+            const giac::gen x = giac::evalf_double(giac::subst(place, part, giac::gen(middle), false, ctx), 1, ctx);
+            if (x.type == giac::_DOUBLE_ && complexAt(function, variable, x._DOUBLE_val, ctx))
+                return RealDomainCheck::Complex;
+        }
+        if (to - from < kShortest) {
+            proven = false;
+            continue;
+        }
+        open.push_back({from, middle});
+        open.push_back({middle, to});
+    }
+    return proven ? RealDomainCheck::Real : RealDomainCheck::Unknown;
+}
+
+}  // namespace realdomain
+
+// function: as it was written, because evaluation makes x of (x^3)^(1/3), which is complex
+// below 0. Its angles are in radians, which has to be the mode of Giac too. A free name in it is any real number. area: the integral. A pole inside the interval is
+// Unknown beside a finite area, because nothing shows that the integral converges.
+RealDomainCheck checkRealDomain(const giac::gen& function, const giac::gen& variable, const giac::gen& lower,
+                                const giac::gen& upper, const giac::gen& area, giac::context* ctx) {
+    if (offTheRealAxis(area, ctx)) return RealDomainCheck::Complex;
+    const giac::gen part(giac::identificateur("numos_part"));
+    const auto over = [&](const giac::gen& place) {
+        return realdomain::over(function, variable, place, part, giac::is_inf(area), ctx);
+    };
+    const auto finite = [&](const giac::gen& g) {
+        const giac::gen number = giac::evalf_double(g, 1, ctx);
+        return number.type == giac::_DOUBLE_ && std::isfinite(number._DOUBLE_val);
+    };
+    giac::gen from = lower, to = upper;
+    if (from == giac::plus_inf || to == giac::minus_inf) std::swap(from, to);
+    const bool fromFinite = finite(from), toFinite = finite(to);
+    const giac::gen beyond = part / (giac::gen(1) - part);   // from 0 to infinity
+    if (fromFinite && toFinite) return over(from + part * (to - from));
+    if (fromFinite && to == giac::plus_inf) return over(from + beyond);
+    if (from == giac::minus_inf && toFinite) return over(to - beyond);
+    if (from == giac::minus_inf && to == giac::plus_inf) {
+        const auto right = over(beyond);
+        // 0, where the two halves meet, is inside the interval.
+        return right == RealDomainCheck::Complex ? right : realdomain::worse(right, over(-beyond));
+    }
+    return RealDomainCheck::Unknown;   // a bound with a parameter
+}

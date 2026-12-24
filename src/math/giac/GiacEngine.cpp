@@ -22,11 +22,13 @@
 #include <cmath>
 #include <complex>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <new>
 #include <stdexcept>
 #include <sstream>
 #include <iostream>
+#include <limits>
 #include <chrono>
 #include <array>
 #if defined(ARDUINO) && !defined(NATIVE_SIM)
@@ -1724,25 +1726,7 @@ bool complexAt(const giac::gen& function, const giac::gen& variable, double x, g
     return offTheRealAxis(giac::subst(function, variable, giac::gen(x), false, ctx), ctx);
 }
 
-// Is there a complex value between two bounds, or is the area itself complex? Looked at
-// in some places only, so a short piece can be missed.
-bool complexBetween(const giac::gen& function, const giac::gen& variable, const giac::gen& lower,
-                    const giac::gen& upper, const giac::gen& area, giac::context* ctx) {
-    if (offTheRealAxis(area, ctx)) return true;
-    const auto bound = [&](const giac::gen& g) {
-        const giac::gen value = giac::evalf_double(g, 1, ctx);
-        return value.type == giac::_DOUBLE_ ? value._DOUBLE_val
-               : value == giac::plus_inf    ? 1e3
-               : value == giac::minus_inf   ? -1e3
-                                            : NAN;
-    };
-    const double from = bound(lower), to = bound(upper);
-    if (!std::isfinite(from) || !std::isfinite(to)) return false;   // a bound with a parameter
-    constexpr int kPlaces = 24;
-    for (int i = 0; i < kPlaces; ++i)
-        if (complexAt(function, variable, from + (to - from) * (i + 0.37) / kPlaces, ctx)) return true;
-    return false;
-}
+#include "GiacRealDomain.inc"
 
 // The shorter of the value and its simplified form. For a number only: with a free name
 // a simplification could cancel a denominator that is 0 somewhere.
@@ -1918,10 +1902,18 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                       ? compactNumber(giac::_integrate(giac::makesequence(authored, variable, places[1],
                                                                           places[2]), ctx), ctx)
                       : giac::_integrate(giac::makesequence(authored, variable), ctx);
-            if (details && details->realOnly && !details->lower.empty() &&
-                complexBetween(giac::eval(authored, giac::eval_level(ctx), ctx), variable, places[1], places[2],
-                               out, ctx))
-                out = giac::undef;
+            if (details && details->realOnly && !details->lower.empty() && !giac::is_undef(out)) {
+                switch (checkRealDomain(authored, variable, giac::eval(places[1], giac::eval_level(ctx), ctx),
+                                        giac::eval(places[2], giac::eval_level(ctx), ctx), out, ctx)) {
+                    case RealDomainCheck::Real: break;
+                    case RealDomainCheck::Complex:
+                        diagnostic = kIntegrandComplex;
+                        return MathEngineStatus::Undefined;
+                    case RealDomainCheck::Unknown:
+                        diagnostic = kRealNotProven;
+                        return MathEngineStatus::Unsupported;
+                }
+            }
         }
         if (details && authoredInDegrees && !giac::is_undef(out)) {
             int angleBudget = kTreeNodeBudget * 4;

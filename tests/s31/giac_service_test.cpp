@@ -554,6 +554,98 @@ void equations() {
     check(!roots({{"2*x+1", "5"}}, {"x"}).set->steps, "steps only when asked for");
 }
 
+// GIAC-07: an area is a real number only if every value of the function is proven real.
+template <class Integral>
+void realIntegrands(const Integral& integral) {
+    const auto real = [&](const char* f, const char* a, const char* b, double expected) {
+        const auto r = integral(f, a, b);
+        const auto* v = std::get_if<Values>(&r.payload);
+        const auto& text = v ? v->items[0].approximateText.empty() ? v->items[0].exactText
+                                                                   : v->items[0].approximateText
+                             : std::string();
+        check(v && std::fabs(std::strtod(text.c_str(), nullptr) - expected) <= 1e-8 * (1 + std::fabs(expected)),
+              std::string("a real area of ") + f + " from " + a + " to " + b + ": " + text + told(r));
+    };
+    real("sqrt(x)", "0", "4", 16.0 / 3);
+    real("ln(x)", "1", "4", 4 * std::log(4.0) - 3);
+    // Real only up to a bound, or touching the edge inside.
+    real("sqrt(1-x^2)", "0-1", "1", M_PI / 2);
+    real("sqrt(x^2-2*x+1)", "0", "2", 1);
+    real("sqrt(sin(x))", "0", "pi", 2.39628046947);
+    real("sqrt(1-sin(x))", "0", "2", 0.893307668140);
+    real("asin(x)", "0-1", "1", 0);
+    real("acos(x)", "0-1", "1", M_PI);
+    real("sqrt(x-sqrt(2))", "sqrt(2)", "2", 2.0 / 3 * std::pow(2 - std::sqrt(2.0), 1.5));
+    real("frac(1,sqrt(x))", "0", "1", 2);
+    real("frac(1,sqrt(1-x^2))", "0", "1", M_PI / 2);
+    real("x*ln(x)", "0", "1", -0.25);
+    real("tan(x)", "0", "frac(pi,4)", std::log(2.0) / 2);
+
+    const auto complex = [&](const char* f, const char* a, const char* b) {
+        const auto r = integral(f, a, b);
+        refused(r, MathErrorCode::InvalidDomain, std::string("complex values of ") + f + " from " + a + " to " + b);
+        check(r.diagnostics.text == kIntegrandComplex, "and it says so: " + r.diagnostics.text);
+    };
+    complex("sqrt(x)", "0-1", "4");
+    complex("ln(x)", "0-1", "4");
+    // Between the 24 places that were looked at before.
+    complex("sqrt((x-0.3)^2-10^(0-6))", "0", "1");
+    complex("sqrt((x-0.3)^2-10^(0-10))", "0", "1");
+    complex("sqrt(x^2-x+0.2499)", "0", "1");
+    complex("sqrt(x^2-x+0.24999)", "0", "1");
+    complex("ln(x-10^(0-7))", "0", "1");
+    // The imaginary parts cancel: ln(x) has i*pi on the left, and i*x is odd.
+    complex("x*sqrt(x^2-1)", "0-1", "1");
+    complex("sin(x)*sqrt(x^2-2)", "0-1", "1");
+
+    const auto unproven = [&](const char* f, const char* a, const char* b) {
+        const auto r = integral(f, a, b);
+        refused(r, MathErrorCode::UnsupportedOperation, std::string("not proven: ") + f + " from " + a + " to " + b);
+        check(r.diagnostics.text == kRealNotProven, "and it says so: " + r.diagnostics.text);
+    };
+    unproven("sqrt(abs(x-frac(1,3)))^2*frac(1,sqrt(abs(x-frac(1,3))))", "0", "1");   // a pole inside
+    unproven("sqrt(x)*sqrt(x-2)", "0-2", "0-1");   // real as a whole, but no part of it is
+
+    // The writer of the applications has no infinity and no free names in a bound.
+    const auto status = [](const char* f, const char* a, const char* b, bool realOnly = true) {
+        CalculusRequest request;
+        request.operation = CalculusOperation::IntegrateIndefinite;
+        request.expression = f;
+        CalculusDetails details;
+        details.lower = a;
+        details.upper = b;
+        details.realOnly = realOnly;
+        const auto r = GiacEngine::instance().calculus(request, details, Angle::RAD);
+        return r.ok()                                   ? r.exactText
+               : r.diagnostic == kIntegrandComplex &&
+                       r.status == MathEngineStatus::Undefined ? std::string("complex")
+               : r.diagnostic == kRealNotProven &&
+                       r.status == MathEngineStatus::Unsupported ? std::string("unknown")
+                                                        : "refused: " + r.diagnostic;
+    };
+    const auto is = [&](const char* f, const char* a, const char* b, const std::string& wanted) {
+        const auto got = status(f, a, b);
+        check(got == wanted, std::string(f) + " from " + a + " to " + b + " is " + wanted + ": " + got);
+        const auto open = status(f, a, b, false);
+        check(open != "complex" && open != "unknown", std::string("no new limit when complex values are allowed: ") + f);
+    };
+    is("exp(-x)", "0", "+infinity", "1");
+    is("1/(1+x^2)", "-infinity", "+infinity", "pi");
+    is("1/x^2", "1", "+infinity", "1");
+    // Giac makes x of it before it integrates, but the root is complex below 0.
+    complex("(x^3)^(frac(1,3))", "0-1", "1");
+    real("sqrt(x-x)", "0", "1", 0);
+    // Complex only beyond the 1000 that stood for infinity before.
+    is("sqrt(5000-x)/(1+x^4)", "0", "+infinity", "complex");
+    is("sqrt(x+5000)/(1+x^4)", "-infinity", "0", "complex");
+    is("sqrt(q)", "0", "1", "unknown");
+    for (const char* f : {"sqrt(x)", "x^2", "ln(x)"}) {
+        is(f, "1", "p", "unknown");
+        is(f, "p", "q", "unknown");
+    }
+    is("sqrt(x-p)", "0", "1", "unknown");
+}
+
 void calculus() {
     const auto d = [](const char* f, const char* at = "", Angle angle = Angle::RAD) {
         return run(DerivativeOp{ex(f), "x", ex(at)}, context(angle));
@@ -598,6 +690,7 @@ void calculus() {
     values(integral("ln(x)", "0", "1"), "-1", nullptr, "ln from 0");
     auto complex = context();
     complex.domain = SolveDomainPolicy::RealAndComplex;
+    realIntegrands(integral);
     check(run(IntegralOp{ex("sqrt(x)"), "x", ex("0-1"), ex("1")}, complex).payload.index() == 1,
           "a complex area when it is asked for");
     refused(run(IntegralOp{ex("frac(0,0)"), "x", {}, {}}), MathErrorCode::InvalidDomain, "an undefined integrand");
