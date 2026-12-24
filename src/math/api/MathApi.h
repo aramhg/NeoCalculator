@@ -50,48 +50,60 @@ enum class MathStatus : uint8_t {
     Unsupported,
     InvalidInput,
     DomainError,
-    EvaluationFailed,   // the engine refused; its reason is only a text
+    EvaluationFailed,   // an engine tried and gave no answer
     ResourceLimit,      // a limit of the request, or no memory
     Cancelled,
     InternalError
 };
 
 /// Why, for a program: an application never reads MathDiagnostics::text to
-/// decide something. New codes go to the end.
+/// decide something. New codes go to the end. The only pairs that exist:
+///   Success            None
+///   Unsupported        UnsupportedOperation
+///   InvalidInput       ParseError, InvalidRequest
+///   DomainError        DivisionByZero, InvalidDomain, QuantityMismatch
+///   EvaluationFailed   ConvergenceFailure, EngineFailure
+///   ResourceLimit      InputTooLarge, ResultTooLarge, OutOfMemory, Timeout
+///   Cancelled          None
+///   InternalError      InternalFailure
 enum class MathErrorCode : uint8_t {
     None,
-    ParseError,             // InvalidInput: the expression is not complete
-    InvalidRequest,         // InvalidInput: the request breaks a rule below
-    UnsupportedOperation,   // Unsupported
-    DivisionByZero,         // DomainError
-    InvalidDomain,          // DomainError
-    QuantityMismatch,       // DomainError: see MathDiagnostics::quantity
-    ConvergenceFailure,     // EvaluationFailed
-    EngineFailure,          // EvaluationFailed: the engine gave only a text
-    InputTooLarge,          // ResourceLimit, and the codes up to Timeout
+    ParseError,             // the expression is not complete
+    InvalidRequest,         // the request breaks a rule of this header
+    UnsupportedOperation,
+    DivisionByZero,
+    InvalidDomain,
+    QuantityMismatch,       // see MathDiagnostics::quantity
+    ConvergenceFailure,
+    EngineFailure,          // the engine gave only a text
+    InputTooLarge,
     ResultTooLarge,
-    OutOfMemory,
+    OutOfMemory,            // also over EvaluationLimits::memoryBytes
     Timeout,
-    InternalFailure         // InternalError
+    InternalFailure
 };
-/// The one status each code belongs to; None is Success. Only Cancelled has no
-/// code of its own and goes with None.
+/// The status of a code by the table; None gives Success, so the one who
+/// cancels sets Cancelled itself.
 MathStatus statusOf(MathErrorCode code) noexcept;
 
 // ── Limits ──────────────────────────────────────────────────────────────
 
 /// Every limit is finite and zero is invalid: a test that needs more room
 /// passes a large number. Time and memory are first values, to be measured on
-/// the board. Reaching any limit gives ResourceLimit.
+/// the board. Going over a limit gives ResourceLimit, with two exceptions: a
+/// result tree that is too large leaves its text (TextOnly), and points that a
+/// tolerance adds stop at samplePoints (Partial).
 struct EvaluationLimits {
     uint32_t inputBytes = limits::kMaxSourceBytes;   // serialized for an engine
     uint16_t inputNodes = limits::kMaxTreeNodes;     // operators do not count
     uint16_t inputDepth = limits::kMaxTreeDepth;     // rows do not count
     uint16_t resultNodes = limits::kMaxResultNodes;  // of one result tree
     uint16_t resultDepth = limits::kMaxResultDepth;
-    uint32_t samplePoints = 320 * 240;               // of a curve or a whole grid
+    uint32_t samplePoints = 320 * 240;   // size of a curve or a grid, not a budget
     uint32_t timeMs = 10000;
-    uint32_t memoryBytes = 8u << 20;
+    uint32_t memoryBytes = 8u << 20;     // everything the calculation holds at once:
+                                         // the result, temporary trees and buffers,
+                                         // the memory of the engine
 };
 
 // ── Expression and value ────────────────────────────────────────────────
@@ -102,6 +114,10 @@ struct Frozen;
 /// pointer to its nodes exists. Copies of a MathExpression share the nodes.
 /// Never draw it: MathCanvas writes into the nodes it draws, even through a
 /// const pointer.
+///
+/// A default one is empty. * and -> need a filled one, so test it with bool
+/// first; get() of an empty one is null. validate() refuses an empty expression
+/// wherever an operation does not give it a meaning.
 class MathExpression {
 public:
     MathExpression() = default;
@@ -138,11 +154,17 @@ struct MathValue {
 /// returned in every mode.
 enum class AnswerMode : uint8_t {
     Auto,          // made when it adds something to the exact value
-    Exact,         // not made; without an exact value the request fails
+    Exact,         // not made; every value and root needs an exact form
     Approximate    // always made: from the exact value when there is one,
                    // otherwise by a numeric method. Absent only when the answer
                    // is not a number, such as x + 1
 };
+/// When Exact finds no exact form for even one value, the whole request fails,
+/// also if a number could be calculated:
+///   UnsupportedOperation   no engine does this operation exactly
+///   EngineFailure          an engine does, but not for this expression; a more
+///                          exact code when the reason is known
+///   the DomainError codes  the value does not exist in the domain
 
 struct VariableValue {
     char name = 0;              // A-F, M, vpam::VAR_ANS, vpam::VAR_PREANS
@@ -168,7 +190,9 @@ struct EvaluationContext {
 };
 
 // ── Operations ──────────────────────────────────────────────────────────
-// Expressions and names are required unless a comment says otherwise.
+// Expressions and names are required. Only DerivativeOp::at, the bounds of
+// IntegralOp and SampleOp::secondVariable may be empty, with the meaning given
+// there.
 
 struct EvaluateOp {
     MathExpression expression;
@@ -185,12 +209,12 @@ struct SolveOp {
 struct DerivativeOp {
     MathExpression expression;
     std::string variable = "x";
-    MathExpression at;             // null: the derivative as a function
+    MathExpression at;             // empty: the derivative as a function
 };
 struct IntegralOp {
     MathExpression expression;
     std::string variable = "x";
-    MathExpression lower, upper;   // both null: an antiderivative; one: invalid
+    MathExpression lower, upper;   // both empty: an antiderivative; one: invalid
 };
 /// Finite, from < to. Both ends are points.
 struct SampleRange {
@@ -219,29 +243,36 @@ struct EvaluationRequest {
 };
 
 /// None, InvalidRequest for a broken rule above, or InputTooLarge for an
-/// expression or a number of points over the limits. The worker asks before it
-/// calls an engine or makes room for the result.
+/// expression or a number of points over the limits, or points that alone need
+/// more than memoryBytes. The products are 64-bit. The worker asks before it
+/// calls an engine or makes room for the result. It cannot know what an engine
+/// will use: the worker measures that while it runs and ends with OutOfMemory.
 MathErrorCode validate(const EvaluationRequest& request) noexcept;
 
 // ── Result ──────────────────────────────────────────────────────────────
 
-/// How much of the answer is here? Meaningful after Success. TextOnly never
-/// means Partial: when a set is known only as a text, nobody knows whether it is
-/// whole, and an application must not say that it is.
+/// How much of the answer is here? Meaningful after Success.
+///
+/// TextOnly is about the form of the answer, not about its mathematics: a part
+/// that has to be a tree is only a text. It has priority over Unevaluated.
+///   Values    at least one form of one value is only a text. Nothing is missing:
+///             the other values and forms keep their trees
+///   RootSet   the whole set is only RootSet::exactText. Whether that text has
+///             every root is not known, so an application says neither
 enum class Completeness : uint8_t {
     Complete,           // everything, without conditions
     Unevaluated,        // a valid expression the engine left as it was
     Conditional,        // everything, but under RootSet::restrictions
     Partial,            // some roots or points are missing
-    TextOnly            // Values: some value is only a text. RootSet: the whole
-                        // set is only RootSet::exactText
+    TextOnly
 };
 
 struct MathDiagnostics {
     std::string text;            // after Success a warning, otherwise the reason
     MathErrorCode code = MathErrorCode::InternalFailure;   // None after Success
-    // The reason of the first value without a tree, in the order of the payload
-    // and exact before approximate. None when every value has its tree.
+    // Only the first reason why a tree is absent, in the order of the payload and
+    // exact before approximate; others are not reported. None when every tree is
+    // there. Which part has no tree is seen in the part itself, never here.
     EngineFallbackReason treeFallback = EngineFallbackReason::None;
     quantity::Error quantity = quantity::Error::None;
     bool alternativeMethod = false;   // the usual method failed, another answered
@@ -279,6 +310,10 @@ using MathSteps = tutor::Derivation;
 /// One root, family or condition without a tree is not TextOnly, so it can be
 /// in a Partial set: its tree is an Unsupported node, its own text is shown and
 /// treeFallback has the reason.
+///
+/// A root that was found only as a number has no exactText, its tree is an
+/// Unsupported node, and hasApproximateReal and approximateText are set. That is
+/// a usual root, not one without a tree. Not in AnswerMode::Exact.
 struct RootSet {
     SolutionSetKind kind = SolutionSetKind::Unsupported;   // what kind of set
     std::vector<StructuredSolutionGroup> groups;       // Solutions: the roots
@@ -290,8 +325,9 @@ struct RootSet {
 };
 
 /// A curve. NaN in y means one thing: the function has no value there. A point
-/// that was not calculated is left out and the result is Partial. Never more
-/// than EvaluationLimits::samplePoints, also with a tolerance.
+/// that was not calculated is left out and the result is Partial. With a
+/// tolerance the engine adds points, but never goes over samplePoints: it stops
+/// there even if the tolerance is not reached, and the result is Partial.
 struct Samples {
     std::vector<double> x, y;      // the same size; x grows
     std::vector<uint32_t> breaks;  // i: no line from point i - 1 to point i;

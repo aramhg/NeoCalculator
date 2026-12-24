@@ -11,6 +11,7 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -232,6 +233,27 @@ static void statusTests() {
     check(!consistent(evaluate, result), "a code belongs to one status");
     result.diagnostics.code = MathErrorCode::Timeout;
     check(consistent(evaluate, result), "Timeout is a resource limit");
+    // Every pair of a status and a code against the table of the header.
+    using S = MathStatus;
+    using C = MathErrorCode;
+    const std::set<std::pair<S, C>> table = {
+        {S::Success, C::None}, {S::Unsupported, C::UnsupportedOperation},
+        {S::InvalidInput, C::ParseError}, {S::InvalidInput, C::InvalidRequest},
+        {S::DomainError, C::DivisionByZero}, {S::DomainError, C::InvalidDomain},
+        {S::DomainError, C::QuantityMismatch}, {S::EvaluationFailed, C::ConvergenceFailure},
+        {S::EvaluationFailed, C::EngineFailure}, {S::ResourceLimit, C::InputTooLarge},
+        {S::ResourceLimit, C::ResultTooLarge}, {S::ResourceLimit, C::OutOfMemory},
+        {S::ResourceLimit, C::Timeout}, {S::Cancelled, C::None},
+        {S::InternalError, C::InternalFailure}};
+    bool same = true;
+    for (int status = 0; status <= int(S::InternalError); ++status)
+        for (int code = 0; code <= int(C::InternalFailure); ++code) {
+            auto pair = S(status) == S::Success ? success(Values{{exactAnswer("1")}}) : MathResult{};
+            pair.status = S(status);
+            pair.diagnostics.code = C(code);
+            same = same && consistent(evaluate, pair) == (table.count({S(status), C(code)}) == 1);
+        }
+    check(same, "a status goes only with its own codes");
     check(!consistent(ask(SolveOp{{{frozenThird(), frozenThird()}}, {"x"}}),
                       success(Values{{exactAnswer("1")}})),
           "the payload is the one the operation asks for");
@@ -269,6 +291,20 @@ static void answerTests() {
     mixed.exact.reset();
     check(ok(mixed, AnswerMode::Auto, text, reason) && !ok(mixed),
           "an exact text beside an approximate tree is TextOnly");
+    // Pol( and Rec( give two values: each is judged, one text does not hide the other.
+    const auto pair = [](Answer first, Answer second, AnswerMode mode, Completeness completeness,
+                         EngineFallbackReason fallback) {
+        return consistent(ask(EvaluateOp{frozenThird()}, mode),
+                          success(Values{{std::move(first), std::move(second)}}, completeness, fallback));
+    };
+    const auto none = EngineFallbackReason::None;
+    check(pair(exactAnswer("1"), exactAnswer("2"), AnswerMode::Exact, Completeness::Complete, none) &&
+              !pair(exactAnswer("1"), rounded, AnswerMode::Exact, Completeness::Complete, none) &&
+              pair(exactAnswer("1"), rounded, AnswerMode::Auto, Completeness::Complete, none),
+          "Exact needs an exact form of every value");
+    check(pair(both, textAnswer("f(x)"), AnswerMode::Auto, text, reason) &&
+              !pair(both, textAnswer("f(x)"), AnswerMode::Auto, Completeness::Complete, reason),
+          "one text among two values is TextOnly");
     auto silent = exactAnswer("1");
     silent.exactText.clear();
     check(!ok(silent), "a tree has its text");
@@ -320,6 +356,15 @@ static void rootTests() {
     check(ok(numeric) && !ok(numeric, Completeness::Complete, EngineFallbackReason::None,
                              AnswerMode::Exact),
           "Exact makes no approximate roots");
+    auto number = numeric;
+    number.groups[0].values[0].exactText.clear();
+    number.groups[0].values[0].exactValue = {};
+    number.groups[0].values[0].approximateText = "2.5";
+    check(ok(number) && !ok(number, Completeness::Complete, reason) &&
+              !ok(number, Completeness::Complete, EngineFallbackReason::None, AnswerMode::Exact),
+          "a root can be only a number, but not in Exact");
+    number.groups[0].values[0].approximateText.clear();
+    check(!ok(number), "a root that is only a number has its text");
     auto wide = roots;
     wide.groups[0].values.push_back(root);
     check(!ok(wide), "a group has one value for each unknown");
@@ -420,6 +465,13 @@ static void requestTests() {
     check(ok(sample), "a grid of the whole screen fits");
     sample.secondRange.points = 241;
     check(!ok(sample), "one row more does not");
+    sample.secondRange.points = 2;
+    auto poor = ask(sample);
+    poor.context.limits.memoryBytes = 2 * 320 * sizeof(double);
+    const bool enough = validate(poor) == MathErrorCode::None;
+    --poor.context.limits.memoryBytes;
+    check(enough && validate(poor) == MathErrorCode::InputTooLarge,
+          "points that alone need more than the memory are refused before");
 
     EvaluationRequest request;
     request.operation = EvaluateOp{e};

@@ -141,8 +141,10 @@ struct Fits {
         return one(op.expression) && one(op.lower) && one(op.upper);
     }
     bool operator()(const SampleOp& op) const {
-        const uint64_t rows = op.secondVariable.empty() ? 1 : op.secondRange.points;
-        return one(op.expression) && rows * op.range.points <= limits.samplePoints;
+        const bool curve = op.secondVariable.empty();
+        const uint64_t values = uint64_t(op.range.points) * (curve ? 1 : op.secondRange.points);
+        const uint64_t bytes = values * sizeof(double) * (curve ? 2 : 1);   // x and y, or G
+        return one(op.expression) && values <= limits.samplePoints && bytes <= limits.memoryBytes;
     }
 };
 
@@ -184,6 +186,13 @@ struct Agrees {
         if (tree.kind != EngineNodeKind::Unsupported) return whole(tree);
         return textInstead = true;
     }
+    bool root(const StructuredSolution& root) {
+        const bool number = root.hasApproximateReal && !root.approximateText.empty();
+        if (exactOnly() && root.hasApproximateReal) return false;
+        if (root.exactText.empty())   // found only as a number
+            return number && root.exactValue.kind == EngineNodeKind::Unsupported;
+        return member(root.exactValue, root.exactText);
+    }
     bool is(Completeness completeness) const { return result.completeness == completeness; }
     bool exactOnly() const { return request.context.mode == AnswerMode::Exact; }
 
@@ -218,9 +227,7 @@ struct Agrees {
         for (const auto& group : set.groups) {
             if (group.values.size() != op->unknowns.size()) return false;
             for (const auto& root : group.values)
-                if (!member(root.exactValue, root.exactText) ||
-                    (exactOnly() && root.hasApproximateReal))
-                    return false;
+                if (!this->root(root)) return false;
         }
         for (const auto& family : set.families)
             if (!member(family.offsetValue, family.offset) ||
@@ -325,10 +332,8 @@ MathErrorCode validate(const EvaluationRequest& request) noexcept {
 
 bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept {
     const auto& diagnostics = result.diagnostics;
-    if (result.status != (result.status == MathStatus::Cancelled &&
-                                  diagnostics.code == MathErrorCode::None
-                              ? MathStatus::Cancelled
-                              : statusOf(diagnostics.code)))
+    if (result.status == MathStatus::Cancelled ? diagnostics.code != MathErrorCode::None
+                                               : result.status != statusOf(diagnostics.code))
         return false;
     if (result.status != MathStatus::Success)
         return std::holds_alternative<std::monostate>(result.payload);
