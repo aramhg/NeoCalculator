@@ -22,6 +22,7 @@ emulator_data/
 .next/
 out/
 build/
+cmake-build-*/
 dist/
 coverage/
 .env*

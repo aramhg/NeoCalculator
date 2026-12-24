@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# CMake project for CLion and the command line (Linux host).
+#
+#   numos-emulator   the calculator in a desktop window; needs libsdl2-dev
+#   s31-tests        board, math and API tests; run them with ctest
+#   firmware-s31     ESP32-S31 firmware through tools/s31/build.py, on demand:
+#                    the first run downloads about 1.2 GB of tools
+#
+# platformio.ini stays the source of truth for the emulator's file list.
+cmake_minimum_required(VERSION 3.20)
+project(NeoCalculator LANGUAGES C CXX)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Debug)
+endif()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+include(CTest)
+
+# --- Tests of the S31 code -------------------------------------------------
+set(S31_TESTS "${PROJECT_SOURCE_DIR}/tests/s31")
+
+function(numos_s31_test name)
+    add_executable(${name} ${ARGN})
+    target_include_directories(${name} PRIVATE "${S31_TESTS}/fakes" src)
+    target_compile_options(${name} PRIVATE -O1 -g -Wall -Wextra
+        -fsanitize=address,undefined)
+    target_link_options(${name} PRIVATE -fsanitize=address,undefined)
+endfunction()
+
+numos_s31_test(board_test
+    tests/s31/board_test.cpp
+    src/board/s31/Ili8961Panel.cpp
+    src/board/s31/PowerManager.cpp
+    src/board/s31/Tca8418.cpp
+    src/drivers/Keyboard.cpp
+    src/input/KeySemanticResolver.cpp
+    src/input/KeyboardManager.cpp
+    src/input/ProductionKeypadScanner.cpp)
+target_compile_definitions(board_test PRIVATE
+    ARDUINO=10607 ARDUINO_USB_MODE=1 ARDUINO_USB_CDC_ON_BOOT=1
+    NUMOS_BOARD_CALC_S31=1)
+
+numos_s31_test(math_test
+    tests/s31/math_test.cpp
+    src/apps/StatsEngine.cpp
+    src/math/MathAnalysis.cpp)
+
+file(GLOB FONT_SOURCES CONFIGURE_DEPENDS src/math/font/*.cpp)
+numos_s31_test(api_test
+    tests/s31/api_test.cpp
+    src/math/api/MathApi.cpp
+    src/math/MathAST.cpp
+    ${FONT_SOURCES})
+find_package(Threads REQUIRED)
+target_link_libraries(api_test PRIVATE Threads::Threads)
+
+foreach(test IN ITEMS math_test api_test)
+    target_compile_options(${test} PRIVATE -fno-sanitize-recover=undefined)
+endforeach()
+
+add_test(NAME board COMMAND board_test "${S31_TESTS}/keys-9x6.csv")
+add_test(NAME math COMMAND math_test)
+add_test(NAME api COMMAND api_test)
+add_custom_target(s31-tests DEPENDS board_test math_test api_test)
+
+# --- ESP32-S31 firmware ----------------------------------------------------
+if(DEFINED ENV{CALC_S31_TOOLCHAIN})
+    set(S31_TOOLCHAIN_DEFAULT "$ENV{CALC_S31_TOOLCHAIN}")
+else()
+    set(S31_TOOLCHAIN_DEFAULT "$ENV{HOME}/.cache/calc-s31-toolchain")
+endif()
+set(CALC_S31_TOOLCHAIN "${S31_TOOLCHAIN_DEFAULT}" CACHE PATH
+    "Directory of the ESP32-S31 toolchain")
+
+# CLion ships its own Ninja and does not put it on PATH.
+find_program(NINJA_PROGRAM ninja)
+if(NOT NINJA_PROGRAM AND CMAKE_GENERATOR MATCHES "Ninja")
+    set(NINJA_PROGRAM "${CMAKE_MAKE_PROGRAM}")
+endif()
+if(NINJA_PROGRAM)
+    set(S31_BUILD "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/s31/build.py"
+        --toolchain "${CALC_S31_TOOLCHAIN}")
+    add_custom_target(firmware-s31
+        COMMAND ${S31_BUILD} fetch
+        COMMAND ${S31_BUILD} --ninja "${NINJA_PROGRAM}" build
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        USES_TERMINAL VERBATIM)
+else()
+    message(WARNING "Ninja not found, so there is no firmware-s31 target.")
+endif()
+
+# --- Desktop emulator ------------------------------------------------------
+find_package(SDL2 QUIET)
+if(NOT SDL2_FOUND)
+    message(WARNING "SDL2 not found, so there is no numos-emulator target. "
+        "Run: sudo apt install libsdl2-dev, then reload the CMake project.")
+    return()
+endif()
+
+include(FetchContent)
+# The same archive and digest as in tools/s31/build.py. SOURCE_SUBDIR names a
+# directory without a CMakeLists.txt: only the sources are wanted.
+FetchContent_Declare(lvgl
+    URL https://codeload.github.com/lvgl/lvgl/tar.gz/refs/tags/v9.5.0
+    URL_HASH SHA256=34a955cdf3a2d005507b704e87357af669a114523b6d3f77b5344fdc68717bc6
+    DOWNLOAD_NAME lvgl-9.5.0.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    SOURCE_SUBDIR sources-only)
+FetchContent_MakeAvailable(lvgl)
+
+set(EMULATOR_SOURCES_FILE "${PROJECT_BINARY_DIR}/generated/emulator_sources.cmake")
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" scripts/emulator_sources.py
+            --repo . --cmake "${EMULATOR_SOURCES_FILE}"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    COMMAND_ERROR_IS_FATAL ANY)
+include("${EMULATOR_SOURCES_FILE}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS platformio.ini)
+
+add_library(numos_options INTERFACE)
+target_compile_definitions(numos_options INTERFACE
+    NATIVE_SIM _USE_MATH_DEFINES HAVE_CONFIG_H DOUBLEVAL
+    LV_CONF_INCLUDE_SIMPLE
+    LV_USE_DRAW_SW_ASM=0
+    LV_DRAW_SW_ASM_NONE=0
+    LV_DRAW_SW_ASM_NEON=1
+    LV_DRAW_SW_ASM_HELIUM=2
+    LV_USE_STDLIB_MALLOC=LV_STDLIB_CLIB)
+target_include_directories(numos_options INTERFACE
+    src lib/giac lib/giac/src lib/libtommath "${lvgl_SOURCE_DIR}")
+target_compile_options(numos_options INTERFACE
+    -ffunction-sections -fdata-sections)
+
+file(GLOB_RECURSE LVGL_SOURCES "${lvgl_SOURCE_DIR}/src/*.c")
+add_library(numos_lvgl STATIC EXCLUDE_FROM_ALL ${LVGL_SOURCES})
+target_compile_options(numos_lvgl PRIVATE -O2 -w)
+target_link_libraries(numos_lvgl PUBLIC numos_options)
+
+file(GLOB TOMMATH_SOURCES CONFIGURE_DEPENDS lib/libtommath/*.c)
+add_library(numos_tommath STATIC EXCLUDE_FROM_ALL ${TOMMATH_SOURCES})
+target_compile_options(numos_tommath PRIVATE -O1 -w)
+target_link_libraries(numos_tommath PUBLIC numos_options)
+
+file(GLOB GIAC_SOURCES CONFIGURE_DEPENDS
+    lib/giac/src/*.cc lib/giac/src/*.cpp lib/giac/src/*.c)
+list(FILTER GIAC_SOURCES EXCLUDE REGEX
+    "/(kdisplay|k_|fx|ti|Xcas|Fl_|Graph|hist)[^/]*$|/test\\.cpp$")
+add_library(numos_giac STATIC EXCLUDE_FROM_ALL ${GIAC_SOURCES})
+target_compile_definitions(numos_giac PRIVATE
+    GIAC_KHICAS NO_GUI GIAC_GENERIC EMBEDDED USE_GMP_REPLACEMENTS UMAP)
+# The two forced headers are explained in lib/giac/extra_script.py.
+target_compile_options(numos_giac PRIVATE
+    -O1 -w "SHELL:-include unistd.h" "SHELL:-include libintl.h")
+target_link_libraries(numos_giac PUBLIC numos_tommath)
+
+# Rewritten on every build, but only when the commit or its state changed.
+add_custom_target(numos_build_info
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
+            "-DOUTPUT=${PROJECT_BINARY_DIR}/generated/numos_build_info.h"
+            -P "${PROJECT_SOURCE_DIR}/cmake/BuildInfo.cmake"
+    BYPRODUCTS "${PROJECT_BINARY_DIR}/generated/numos_build_info.h"
+    VERBATIM)
+
+add_executable(numos-emulator ${NUMOS_EMULATOR_SOURCES})
+add_dependencies(numos-emulator numos_build_info)
+target_include_directories(numos-emulator PRIVATE
+    "${PROJECT_BINARY_DIR}/generated")
+target_link_options(numos-emulator PRIVATE -Wl,--gc-sections)
+target_link_libraries(numos-emulator PRIVATE
+    numos_lvgl numos_giac SDL2::SDL2 Threads::Threads)

@@ -309,6 +309,8 @@ def main() -> int:
                         choices=("build", "fetch"))
     parser.add_argument("--toolchain", type=Path, default=DEFAULT_TOOLCHAIN)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "out" / "s31")
+    parser.add_argument("--ninja", default="ninja",
+                        help="Ninja executable, when it is not on PATH")
     parser.add_argument("ninja_args", nargs="*",
                         help="passed to ninja (after --)")
     args = parser.parse_args()
@@ -321,7 +323,7 @@ def main() -> int:
     build.mkdir(parents=True, exist_ok=True)
     write_build_info(build)
     write_ninja(toolchain, build)
-    status = subprocess.run(["ninja", "-C", str(build), *args.ninja_args],
+    status = subprocess.run([args.ninja, "-C", str(build), *args.ninja_args],
                             check=False).returncode
     if status != 0:
         return status
