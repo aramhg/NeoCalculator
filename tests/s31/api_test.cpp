@@ -221,15 +221,27 @@ static MathResult success(decltype(MathResult::payload) payload,
     return result;
 }
 
+static EngineResultNode node(EngineNodeKind kind, const char* text = "",
+                             std::vector<EngineResultNode> children = {}) {
+    EngineResultNode out;
+    out.kind = kind;
+    out.text = text;
+    out.children = std::move(children);
+    return out;
+}
+static EngineResultNode noTree(EngineFallbackReason reason) {
+    auto out = node(EngineNodeKind::Unsupported);
+    out.fallbackReason = reason;
+    return out;
+}
 static MathValue integer(const char* text) {
-    MathValue value;
-    value.tree.kind = EngineNodeKind::Integer;
-    value.tree.text = text;
-    return value;
+    return {node(EngineNodeKind::Integer, text), nullptr};
 }
 static Answer exactAnswer(const char* text) {
     Answer answer;
     answer.exact = integer(text);
+    if (std::string(text).find_first_not_of("0123456789") != std::string::npos)
+        answer.exact->tree.kind = EngineNodeKind::Symbol;   // what it is does not matter here
     answer.exactText = text;
     return answer;
 }
@@ -324,7 +336,7 @@ static void answerTests() {
     auto decimal = exactAnswer("0.5");
     decimal.exact->tree.kind = EngineNodeKind::Decimal;
     auto inside = exactAnswer("-0.5");
-    inside.exact->tree.kind = EngineNodeKind::Neg;
+    inside.exact->tree = node(EngineNodeKind::Neg);
     inside.exact->tree.children = {decimal.exact->tree};
     rounded.approximate = decimal.exact;
     check(!ok(decimal) && !ok(decimal, AnswerMode::Exact) && !ok(inside) && ok(rounded),
@@ -391,6 +403,62 @@ static void answerTests() {
     check(deepest && !ok(deep), "a result tree keeps its depth limit");
 }
 
+// Each kind with what belongs to it, and with something wrong.
+static void shapeTests() {
+    using K = EngineNodeKind;
+    const auto ok = [](EngineResultNode tree) {
+        Answer answer;
+        answer.exact = MathValue{std::move(tree), nullptr};
+        answer.exactText = "?";
+        return consistent(ask(EvaluateOp{frozenThird()}), success(Values{{std::move(answer)}}));
+    };
+    const auto one = integer("1").tree;
+    const std::vector<EngineResultNode> none, single{one}, two{one, one}, three{one, one, one};
+    bool good = ok(one) && ok(node(K::Integer, "-12")) && ok(node(K::Symbol, "x")) &&
+                ok(node(K::Function, "rand")) && ok(node(K::Function, "gcd", two)) &&
+                ok(node(K::List)) && ok(node(K::Set, "", three)) && ok(node(K::Logic, "not", single)) &&
+                ok(node(K::Logic, "and", three)) && ok(node(K::Logic, "or", two)) &&
+                ok(node(K::Boolean, "true")) && ok(node(K::Boolean, "false")) &&
+                ok(node(K::Piecewise, "", {node(K::Relation, ">", two), one, one}));
+    for (const char* sign : {"<", "<=", ">", ">=", "!="}) good = good && ok(node(K::Relation, sign, two));
+    bool bad = ok(node(K::Integer)) || ok(node(K::Integer, "-")) || ok(node(K::Integer, "1.5")) ||
+               ok(node(K::Integer, "true")) || ok(node(K::Integer, "1", single)) || ok(node(K::Symbol)) ||
+               ok(node(K::Function, "", two)) || ok(node(K::Relation, "=", two)) ||
+               ok(node(K::Relation, ">", three)) || ok(node(K::Logic, "xor", two)) ||
+               ok(node(K::Logic, "not", two)) || ok(node(K::Logic, "and", single)) ||
+               ok(node(K::Boolean, "1")) || ok(node(K::Add)) || ok(node(K::Mul)) || ok(node(K::Piecewise)) ||
+               ok(noTree(EngineFallbackReason::None)) || ok(noTree(EngineFallbackReason::NodeLimit));
+    for (const K kind : {K::Pi, K::EulerE, K::ImagUnit, K::PlusInfinity, K::MinusInfinity,
+                         K::UnsignedInfinity, K::Undefined}) {
+        good = good && ok(node(kind));
+        bad = bad || ok(node(kind, "", single));
+    }
+    for (const K kind : {K::Neg, K::Inv, K::Sqrt, K::Unevaluated}) {
+        good = good && ok(node(kind, "", single));
+        bad = bad || ok(node(kind)) || ok(node(kind, "", two));
+    }
+    for (const K kind : {K::Rational, K::Pow, K::Root, K::Equation, K::Assignment, K::Interval,
+                         K::Complex}) {
+        good = good && ok(node(kind, "", two));
+        bad = bad || ok(node(kind, "", single)) || ok(node(kind, "", three));
+    }
+    auto matrix = node(K::Matrix, "", two);
+    bad = bad || ok(matrix);
+    matrix.rows = 1;
+    matrix.columns = 2;
+    good = good && ok(matrix);
+    const auto number = [](const char* text) {
+        Answer answer;
+        answer.approximate = MathValue{node(K::Decimal, text), nullptr};
+        answer.approximateText = text;
+        return consistent(ask(EvaluateOp{frozenThird()}), success(Values{{std::move(answer)}}));
+    };
+    good = good && number("-1.5e-30");
+    bad = bad || number("") || number("infinity");
+    check(good, "every kind is accepted with its own text and children");
+    check(!bad, "a kind with a wrong text or number of children is a damaged tree");
+}
+
 static void rootTests() {
     const auto e = frozenThird();
     const auto ok = [&](const RootSet& set, Completeness completeness = Completeness::Complete,
@@ -410,10 +478,29 @@ static void rootTests() {
     roots.groups = {{{root}}};
     check(ok(roots) && !ok(roots, Completeness::Conditional), "Conditional needs a restriction");
     auto textRoot = roots;
-    textRoot.groups[0].values[0].exactValue = {};
+    textRoot.groups[0].values[0].exactValue = noTree(reason);
     check(ok(textRoot, Completeness::Partial, reason) && ok(textRoot, Completeness::Complete, reason) &&
               !ok(textRoot) && !ok(textRoot, Completeness::TextOnly, reason),
           "one root without a tree is not TextOnly and can be in a Partial set");
+    check(!ok(textRoot, Completeness::Partial, EngineFallbackReason::DepthLimit),
+          "treeFallback repeats the reason of the first root without a tree");
+    {
+        auto bad = textRoot;
+        auto& value = bad.groups[0].values[0].exactValue;
+        value.fallbackReason = EngineFallbackReason::None;
+        const bool silent = !ok(bad, Completeness::Partial, reason) && !ok(bad, Completeness::Partial);
+        value = noTree(reason);
+        value.text = "2";
+        const bool twice = !ok(bad, Completeness::Partial, reason);
+        value = noTree(reason);
+        value.children.push_back(integer("2").tree);
+        check(silent && twice && !ok(bad, Completeness::Partial, reason),
+              "no tree means a reason, no own text and no children");
+        value = integer("2").tree;
+        value.fallbackReason = reason;
+        check(!ok(bad, Completeness::Partial, reason) && !ok(bad, Completeness::Partial),
+              "a tree has no reason");
+    }
     textRoot.groups[0].values[0].exactText.clear();
     check(!ok(textRoot, Completeness::Partial, reason), "a root without a tree has a text");
     auto unclassified = roots;
@@ -423,6 +510,15 @@ static void rootTests() {
           "a set with roots has a kind");
     auto numeric = roots;
     numeric.groups[0].values[0].hasApproximateReal = true;
+    numeric.groups[0].values[0].approximateReal = 2.0;
+    check(!ok(numeric), "a real approximation has its text");
+    numeric.groups[0].values[0].approximateText = "2.0";
+    numeric.groups[0].values[0].approximateReal = std::nan("");
+    check(!ok(numeric), "a real approximation is finite");
+    numeric.groups[0].values[0].hasApproximateReal = false;
+    check(ok(numeric), "approximateReal means nothing without hasApproximateReal");
+    numeric.groups[0].values[0].hasApproximateReal = true;
+    numeric.groups[0].values[0].approximateReal = 2.0;
     auto quiet = roots;
     quiet.groups[0].values[0].approximateText = "2.5";
     check(ok(numeric) && !ok(numeric, Completeness::Complete, EngineFallbackReason::None,
@@ -431,16 +527,34 @@ static void rootTests() {
           "Exact makes no approximate roots");
     auto number = numeric;
     number.groups[0].values[0].exactText.clear();
-    number.groups[0].values[0].exactValue = {};
+    number.groups[0].values[0].exactValue = noTree(EngineFallbackReason::None);
     number.groups[0].values[0].approximateText = "2.5";
     check(ok(number) && !ok(number, Completeness::Complete, reason) &&
               !ok(number, Completeness::Complete, EngineFallbackReason::None, AnswerMode::Exact),
           "a root can be only a number, but not in Exact");
+    {
+        auto complex = number;
+        complex.groups[0].values[0].hasApproximateReal = false;
+        complex.groups[0].values[0].approximateText = "0.5+1.2*i";
+        auto request = ask(SolveOp{{{e, e}}, {"x"}});
+        const auto real = consistent(request, success(complex));
+        request.context.domain = SolveDomainPolicy::RealAndComplex;
+        check(!real && consistent(request, success(complex)),
+              "a complex root can be only a number when complex roots were asked for");
+        complex.groups[0].values[0].exactValue = noTree(reason);
+        check(!consistent(request, success(complex, Completeness::Complete, reason)),
+              "a root found only as a number has no fallback");
+        complex.groups[0].values[0].exactValue = node(EngineNodeKind::Decimal, "2.5");
+        check(!consistent(request, success(complex)), "a number is not an exact value");
+    }
     number.groups[0].values[0].approximateText.clear();
     check(!ok(number), "a root that is only a number has its text");
     auto wide = roots;
     wide.groups[0].values.push_back(root);
     check(!ok(wide), "a group has one value for each unknown");
+    auto other = roots;
+    other.groups[0].values[0].variable = "y";
+    check(!ok(other), "a group follows the order of the unknowns");
     roots.restrictions.resize(1);
     roots.restrictions[0].expression = integer("1").tree;
     roots.restrictions[0].exactText = "1";
@@ -807,7 +921,7 @@ static void budgetTests() {
     set.families.push_back(family);
     expected += 3 * e + 5;
     check(sizeOf(success(set)) == expected, "families");
-    set.restrictions.push_back({integer("1").tree, "1", 0});
+    set.restrictions.push_back({integer("1").tree, "1", EquationSide::Left});
     set.bindings.push_back({"A", "1/3"});
     expected += 2 * e + 2 + e + 4;
     check(sizeOf(success(set)) == expected, "restrictions and variables");
@@ -841,6 +955,7 @@ static void budgetTests() {
     RootSet forest;
     forest.kind = SolutionSetKind::Solutions;
     StructuredSolution tall;
+    tall.variable = "x";
     tall.exactText = "2";
     tall.exactValue.kind = EngineNodeKind::Add;
     tall.exactValue.children.assign(limits::kMaxResultNodes - 1, integer("2").tree);
@@ -1072,6 +1187,7 @@ int main() {
     requestTests();
     statusTests();
     answerTests();
+    shapeTests();
     rootTests();
     sampleTests();
     budgetTests();

@@ -148,6 +148,12 @@ struct SolveEquation {
     std::string rhs;
 };
 
+/// Only inside the engine and in the applications that are not moved to the math
+/// API yet. There api::Completeness and SolutionSetKind take its place:
+/// PeriodicComplete is Periodic and Complete, Representatives is Partial,
+/// Unconverted is TextOnly.
+enum class SolveCoverage : uint8_t { Finite, PeriodicComplete, Representatives, Conditional, Unconverted };
+
 struct StructuredSolveResult {
     MathEngineStatus status = MathEngineStatus::Unsupported;
     SolutionSetKind setKind = SolutionSetKind::Unsupported;

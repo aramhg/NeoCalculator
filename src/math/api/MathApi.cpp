@@ -53,7 +53,7 @@ static_assert(std::is_nothrow_move_constructible_v<StructuredPeriodicFamily>);
 static_assert(std::is_abstract_v<IMathService>);
 
 // The tree keeps Unsupported last: diagnostics are sized by it.
-static_assert(static_cast<unsigned>(EngineNodeKind::Unsupported) == 28);
+static_assert(static_cast<unsigned>(EngineNodeKind::Unsupported) == 31);
 
 // Counts as the engine serializer does: operators are free, and rows add
 // frames but no nesting. Stops at the first limit, so its own stack is bounded.
@@ -234,18 +234,67 @@ struct Budget {
     bool operator()(const SampleGrid& grid) { return take(grid.values.size(), 8); }
 };
 
+// The text and the children that go with the kind.
+bool wellFormed(const EngineResultNode& node) {
+    using K = EngineNodeKind;
+    const size_t children = node.children.size();
+    const std::string& text = node.text;
+    if (node.fallbackReason != EngineFallbackReason::None) return false;
+    switch (node.kind) {
+        case K::Integer:
+            return !children && text.find_first_not_of("0123456789", text[0] == '-') ==
+                                    std::string::npos && text.size() > size_t(text[0] == '-');
+        case K::Decimal:   // not "infinity"
+            return !children && text.find_first_of("0123456789") != std::string::npos;
+        case K::Symbol: return !children && !text.empty();
+        case K::Boolean: return !children && (text == "true" || text == "false");
+        case K::Pi:
+        case K::EulerE:
+        case K::ImagUnit:
+        case K::PlusInfinity:
+        case K::MinusInfinity:
+        case K::UnsignedInfinity:
+        case K::Undefined: return !children;
+        case K::Neg:
+        case K::Inv:
+        case K::Sqrt:
+        case K::Unevaluated: return children == 1;
+        case K::Rational:
+        case K::Pow:
+        case K::Root:
+        case K::Equation:
+        case K::Assignment:
+        case K::Interval:
+        case K::Complex: return children == 2;
+        case K::Relation:
+            return children == 2 && (text == "<" || text == "<=" || text == ">" ||
+                                     text == ">=" || text == "!=");
+        case K::Logic:
+            return text == "not" ? children == 1 : children >= 2 && (text == "and" || text == "or");
+        case K::Add:
+        case K::Mul:
+        case K::Piecewise: return children >= 1;
+        case K::Function: return !text.empty();
+        case K::List:
+        case K::Set: return true;
+        case K::Matrix: return children && children == size_t(node.rows) * node.columns;
+        case K::Unsupported: break;
+    }
+    return false;
+}
+
 // The rules of a successful payload, for the operation that was asked.
 struct Agrees {
     const EvaluationRequest& request;
     const MathResult& result;
     bool textInstead = false;   // some value has a text and no tree
+    EngineFallbackReason reason = EngineFallbackReason::None;   // of the first such member
 
     // Counts depth from 0 at the root, as the conversion from an engine does.
     bool whole(const EngineResultNode& node, bool exact, uint32_t& nodes, unsigned depth) const {
         const auto& limits = request.context.limits;
-        if (node.kind == EngineNodeKind::Unsupported ||
-            (exact && node.kind == EngineNodeKind::Decimal) || ++nodes > limits.resultNodes ||
-            depth > limits.resultDepth)
+        if (!wellFormed(node) || (exact && node.kind == EngineNodeKind::Decimal) ||
+            ++nodes > limits.resultNodes || depth > limits.resultDepth)
             return false;
         return std::all_of(node.children.begin(), node.children.end(),
                            [&](const EngineResultNode& child) {
@@ -262,18 +311,29 @@ struct Agrees {
         if (!text.empty()) textInstead = true;
         return true;
     }
-    // A member of a set: a whole tree, or an Unsupported node and a text.
+    static bool absent(const EngineResultNode& node) {
+        return node.kind == EngineNodeKind::Unsupported && node.text.empty() &&
+               node.children.empty();
+    }
+    // A member of a set: a whole tree, or no tree and the reason. Always a text.
     bool member(const EngineResultNode& tree, const std::string& text) {
         if (text.empty()) return false;
         if (tree.kind != EngineNodeKind::Unsupported) return whole(tree, true);
+        if (!absent(tree) || tree.fallbackReason == EngineFallbackReason::None) return false;
+        if (reason == EngineFallbackReason::None) reason = tree.fallbackReason;
         return textInstead = true;
     }
     bool root(const StructuredSolution& root) {
-        const bool number = root.hasApproximateReal && !root.approximateText.empty();
-        if (exactOnly() && (root.hasApproximateReal || !root.approximateText.empty())) return false;
-        if (root.exactText.empty())   // found only as a number
-            return number && root.exactValue.kind == EngineNodeKind::Unsupported;
-        return member(root.exactValue, root.exactText);
+        const bool approximate = !root.approximateText.empty();
+        if (root.hasApproximateReal && !(approximate && std::isfinite(root.approximateReal)))
+            return false;
+        if (approximate && exactOnly()) return false;
+        if (!root.exactText.empty()) return member(root.exactValue, root.exactText);
+        // Found only as a number.
+        return approximate && absent(root.exactValue) &&
+               root.exactValue.fallbackReason == EngineFallbackReason::None &&
+               (root.hasApproximateReal ||
+                request.context.domain == SolveDomainPolicy::RealAndComplex);
     }
     bool is(Completeness completeness) const { return result.completeness == completeness; }
     bool exactOnly() const { return request.context.mode == AnswerMode::Exact; }
@@ -308,8 +368,9 @@ struct Agrees {
         if (is(Completeness::Conditional) && set.restrictions.empty()) return false;
         for (const auto& group : set.groups) {
             if (group.values.size() != op->unknowns.size()) return false;
-            for (const auto& root : group.values)
-                if (!this->root(root)) return false;
+            for (size_t i = 0; i < group.values.size(); ++i)
+                if (group.values[i].variable != op->unknowns[i] || !root(group.values[i]))
+                    return false;
         }
         for (const auto& family : set.families)
             if (!member(family.offsetValue, family.offset) ||
@@ -445,9 +506,11 @@ bool consistent(const EvaluationRequest& request, const MathResult& result) noex
         return std::holds_alternative<std::monostate>(result.payload);
     if (validate(request) != MathErrorCode::None) return false;
     Agrees agrees{request, result};
-    return std::visit(agrees, result.payload) &&
+    return std::visit([&](const auto& payload) { return agrees(payload); }, result.payload) &&
            withinResultBudget(result, request.context.limits.resultBytes) &&
-           agrees.textInstead == (diagnostics.treeFallback != EngineFallbackReason::None);
+           agrees.textInstead == (diagnostics.treeFallback != EngineFallbackReason::None) &&
+           (agrees.reason == EngineFallbackReason::None ||
+            agrees.reason == diagnostics.treeFallback);
 }
 
 } // namespace numos::api

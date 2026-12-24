@@ -645,6 +645,16 @@ std::string NeoValue::toString() const {
                     case EngineNodeKind::Unevaluated:
                         return "<unevaluated:" + child(0) + ">";
                     case EngineNodeKind::Undefined: return "undefined";
+                    case EngineNodeKind::Boolean: return n.text;
+                    case EngineNodeKind::Relation:
+                    case EngineNodeKind::Logic: {
+                        std::string s = n.children.size() == 1 ? "(" + n.text + " " : "(";
+                        for (size_t i = 0; i < n.children.size(); ++i) {
+                            if (i) s += " " + n.text + " ";
+                            s += child(i);
+                        }
+                        return s + ")";
+                    }
                     case EngineNodeKind::Unsupported:
                         return "<opaque:" + n.text + ">";
                 }

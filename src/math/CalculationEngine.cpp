@@ -964,6 +964,45 @@ bool appendConverted(const EngineResultNode& n, vpam::NodeRow* row,
             return true;
         }
 
+        case EngineNodeKind::Relation: {
+            if (ctxPrec != PREC_NONE) return appendParenthesized(n, row, depth);
+            if (n.children.size() != 2) return false;
+            const vpam::OpKind op = n.text == "<" ? vpam::OpKind::Lt
+                                    : n.text == "<=" ? vpam::OpKind::Le
+                                    : n.text == ">" ? vpam::OpKind::Gt
+                                    : n.text == ">=" ? vpam::OpKind::Ge
+                                                     : vpam::OpKind::Ne;
+            if (!appendConverted(n.children[0], row, PREC_ADD, depth + 1)) return false;
+            row->appendChild(vpam::makeRelation(op));
+            return appendConverted(n.children[1], row, PREC_ADD, depth + 1);
+        }
+        case EngineNodeKind::Logic: {
+            if (ctxPrec != PREC_NONE) return appendParenthesized(n, row, depth);
+            const auto connective = [&] {
+                row->appendChild(std::make_unique<vpam::NodeSymbol>(
+                    n.text, true, vpam::MathClass::REL));
+            };
+            if (n.children.empty()) return false;
+            if (n.text == "not") connective();
+            for (size_t i = 0; i < n.children.size(); ++i) {
+                if (i) connective();
+                const auto& part = n.children[i];
+                bool ok = false;
+                auto inner = convertToRow(part, depth + 1, ok);
+                if (!ok) return false;
+                if (part.kind == EngineNodeKind::Logic || n.text == "not") {
+                    row->appendChild(vpam::makeParen(std::move(inner)));
+                } else {
+                    auto* parts = static_cast<vpam::NodeRow*>(inner.get());
+                    while (parts->childCount()) row->appendChild(parts->removeChild(0));
+                }
+            }
+            return true;
+        }
+        case EngineNodeKind::Boolean:
+            row->appendChild(std::make_unique<vpam::NodeSymbol>(n.text, true));
+            return true;
+
         case EngineNodeKind::Complex: {
             if (n.children.size() != 2) return false;
             const EngineResultNode& re = n.children[0];
@@ -1166,6 +1205,9 @@ ResultReusePolicy reusePolicyFor(const EngineResultNode& tree) {
         case EngineNodeKind::PlusInfinity:
         case EngineNodeKind::MinusInfinity:
         case EngineNodeKind::UnsignedInfinity:
+        case EngineNodeKind::Relation:
+        case EngineNodeKind::Logic:
+        case EngineNodeKind::Boolean:
             return ResultReusePolicy::DisplayOnly;
         case EngineNodeKind::Undefined:
         case EngineNodeKind::Unsupported:

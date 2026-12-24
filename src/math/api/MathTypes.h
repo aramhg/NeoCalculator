@@ -42,7 +42,7 @@ namespace numos {
  */
 enum class EngineNodeKind : uint8_t {
     Integer,           // text = decimal digits, optional leading '-'
-    Decimal,           // text = printed double literal
+    Decimal,           // text = printed finite double
     Rational,          // children = { numerator, denominator }
     Symbol,            // text = identifier name
     Add,               // n-ary sum, children in printed order
@@ -69,7 +69,10 @@ enum class EngineNodeKind : uint8_t {
     Complex,           // children = { re, im }
     Unevaluated,       // 1 child: a valid call the engine left unevaluated
     Undefined,         // explicit undefined sentinel (never reusable)
-    Unsupported        // shape outside this contract (text = printed form)
+    Relation,          // text = < <= > >= or !=, children = { lhs, rhs }
+    Logic,             // text = and, or: 2 or more children; not: 1 child
+    Boolean,           // text = true or false
+    Unsupported        // no tree, see below. Keep it last
 };
 
 enum class EngineFallbackReason : uint8_t {
@@ -92,6 +95,18 @@ enum class EngineFallbackReason : uint8_t {
 
 const char* engineFallbackReasonName(EngineFallbackReason reason);
 
+/// A node of a result is one of two things:
+///   any kind but Unsupported   text and children as listed with the kind, and
+///                              fallbackReason None
+///   Unsupported                "there is no tree here". It has no children and no
+///                              text: the text, if there is one, stands beside the
+///                              tree, in exactText. It is never inside a tree
+/// The reason of an Unsupported node says why. None means that there was nothing to
+/// describe: no exact value was found, and exactText is empty too.
+///
+/// This holds for results of the math API, and api::consistent() checks it. Inside
+/// the Giac engine a part of a tree can still be Unsupported, sometimes with a
+/// text; such a tree is not given out.
 struct EngineResultNode {
     EngineNodeKind kind = EngineNodeKind::Unsupported;
     std::string text;
@@ -122,18 +137,29 @@ enum class SolutionSetKind : uint8_t {
     Periodic
 };
 
-enum class SolveCoverage : uint8_t { Finite, PeriodicComplete, Representatives, Conditional, Unconverted };
 struct StructuredPeriodicFamily : AffinePeriodicFamily {
     EngineResultNode offsetValue, periodValue;
 };
+enum class EquationSide : uint8_t { Left, Right };
+/// The set holds only where expression != 0. The expression is a value, not a
+/// condition with a relation in it, and exactText is its text. The only one today is
+/// the pole of a tangent in the equation: cos(argument) != 0.
 struct PeriodicRestriction {
-    // Presently only the authored tangent pole exclusion, expression != 0.
     EngineResultNode expression;
     std::string exactText;
-    uint8_t side = 0;
+    EquationSide side = EquationSide::Left;   // where the tangent stands
 };
 struct SolveBinding { std::string name, value; };
 
+/// One root. The text belongs to the value, not to the absence of a tree:
+///   exactText and a tree       the usual root: two forms of the same value
+///   exactText, no tree         exactValue is Unsupported and has the reason
+///   no exactText, no tree      not found exactly, only as approximateText;
+///                              exactValue is Unsupported with the reason None
+/// approximateText may stand beside an exact value. It can be complex.
+/// approximateReal is not the real part of a complex number: it is set only when
+/// the whole root is real, and then it is finite and approximateText is its text.
+/// Without hasApproximateReal its value means nothing.
 struct StructuredSolution {
     std::string variable;
     EngineResultNode exactValue;
@@ -148,13 +174,13 @@ struct StructuredSolutionGroup {
     std::vector<StructuredSolution> values;
 };
 
+/// What Ans or a variable may do with an answer. One for the whole answer, because
+/// one value is stored: the exact form, or the approximate one when no exact form
+/// was found. The approximate form beside an exact one is only shown.
 enum class ResultReusePolicy : uint8_t {
-    FullyRoundTrippable,
-    DisplayOnly,
-    NonReusable
+    FullyRoundTrippable,   // it can stand in a new expression
+    DisplayOnly,           // it can be stored and shown, not put into an expression
+    NonReusable            // it is not stored
 };
-
-// A display intent with provenance, never a replacement for the canonical value.
-enum class ResultPresentation : uint8_t { Canonical, BothInfinities };
 
 } // namespace numos

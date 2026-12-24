@@ -343,13 +343,15 @@ using MathSteps = tutor::Derivation;
 ///                                  exactText. It goes with TextOnly and empty
 ///                                  lists, and with nothing else
 ///   EngineNodeKind::Unsupported    one root, family or condition has no tree
-/// The second never changes RootSet::kind or Completeness, so such a root can be
-/// in a Partial set. In a StructuredSolution (MathTypes.h) it means one of:
-///   exactText is set     found exactly, but only as this text; treeFallback has
-///                        the reason
-///   exactText is empty   found only as a number: hasApproximateReal and
-///                        approximateText are set. A usual root, no fallback;
-///                        not in AnswerMode::Exact
+/// The second never changes RootSet::kind or Completeness, so such a member can be
+/// in a Partial set. Whether a member has a tree is seen in its node, never in its
+/// text: exactText stands beside the tree too. The reason of each member is in
+/// EngineResultNode::fallbackReason, and MathDiagnostics::treeFallback repeats the
+/// first one. MathTypes.h has the rules of a node and of a StructuredSolution.
+///
+/// A root found only as a number is a usual root without a fallback. With
+/// SolveDomainPolicy::RealOnly it has approximateReal, otherwise it can be complex.
+/// AnswerMode::Exact has neither such roots nor approximate forms.
 ///
 /// The pairs that exist; "conditions" is a filled list of restrictions:
 ///   Solutions     Complete, Conditional: groups. Partial: groups or none

@@ -239,6 +239,7 @@ bool NeoMathBackend::serializeTree(const numos::EngineResultNode& tree,
     switch (tree.kind) {
         case EngineNodeKind::Integer:
         case EngineNodeKind::Decimal:
+        case EngineNodeKind::Boolean:
             out = tree.text;
             return !out.empty();
         case EngineNodeKind::Symbol: {
@@ -332,6 +333,8 @@ bool NeoMathBackend::serializeTree(const numos::EngineResultNode& tree,
         case EngineNodeKind::Piecewise:
         case EngineNodeKind::Unevaluated:
         case EngineNodeKind::Undefined:
+        case EngineNodeKind::Relation:
+        case EngineNodeKind::Logic:
             diagnostic = "opaque Neo math value cannot be re-evaluated";
             return false;
     }

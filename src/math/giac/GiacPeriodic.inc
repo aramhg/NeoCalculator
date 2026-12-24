@@ -213,7 +213,7 @@ bool tryPeriodicSolve(giac::context* ctx,const giac::gen& authoredLeft,const gia
         }
         PeriodicRestriction condition;
         if(kind==giac::at_tan){
-            condition.side=uint8_t(side);
+            condition.side=side?EquationSide::Right:EquationSide::Left;
             const auto expression=giac::symbolic(giac::at_cos,argument);condition.exactText=expression.print(ctx);periodicTree(expression,ctx,condition.expression);result.restrictions.push_back(condition);
         }
 #ifdef NATIVE_SIM

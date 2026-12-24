@@ -78,6 +78,9 @@ enum class ResultSToDPolicy : uint8_t {
     Unavailable
 };
 
+// A display intent with provenance, never a replacement for the canonical value.
+enum class ResultPresentation : uint8_t { Canonical, BothInfinities };
+
 struct CalculationEvaluation {
     MathEngineStatus status = MathEngineStatus::Unsupported;
     CalcResultKind kind = CalcResultKind::None;

@@ -283,6 +283,16 @@ EngineFallbackReason firstFallbackReason(const EngineResultNode& node) {
     return EngineFallbackReason::None;
 }
 
+bool relationName(const char* name) {
+    for (const char* each : {"<", "<=", ">", ">=", "!="})
+        if (std::strcmp(name, each) == 0) return true;
+    return false;
+}
+bool logicName(const char* name, size_t arity) {
+    if (std::strcmp(name, "not") == 0) return arity == 1;
+    return arity >= 2 && (std::strcmp(name, "and") == 0 || std::strcmp(name, "or") == 0);
+}
+
 void genToNode(const giac::gen& g, giac::context* ctx,
                EngineResultNode& out, int depth, int& budget) {
     if (depth == 0) g_conversionPathCount = 0;
@@ -336,7 +346,8 @@ void genToNode(const giac::gen& g, giac::context* ctx,
     switch (g.type) {
         case giac::_INT_:
         case giac::_ZINT:
-            out.kind = EngineNodeKind::Integer;
+            out.kind = g.type == giac::_INT_ && g.subtype == giac::_INT_BOOLEAN
+                           ? EngineNodeKind::Boolean : EngineNodeKind::Integer;
             out.text = g.print(ctx);
             return;
         case giac::_DOUBLE_:
@@ -551,7 +562,10 @@ void genToNode(const giac::gen& g, giac::context* ctx,
             // Generic named function call (sin, cos, ln, log10, abs, ...).
             const char* name = s.ptr() ? s.ptr()->s : nullptr;
             if (name && *name) {
-                out.kind = EngineNodeKind::Function;
+                const size_t arity = f.type == giac::_VECT ? f._VECTptr->size() : 1;
+                out.kind = relationName(name) && arity == 2 ? EngineNodeKind::Relation
+                           : logicName(name, arity)         ? EngineNodeKind::Logic
+                                                            : EngineNodeKind::Function;
                 out.text = name;
                 childrenFromFeuille(f, ctx, out, depth + 1, budget);
                 return;

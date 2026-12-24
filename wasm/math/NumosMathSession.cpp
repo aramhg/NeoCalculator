@@ -92,6 +92,9 @@ const char* nodeKindName(EngineNodeKind kind) {
         case EngineNodeKind::Complex: return "complex";
         case EngineNodeKind::Unevaluated: return "unevaluated_call";
         case EngineNodeKind::Undefined: return "undefined";
+        case EngineNodeKind::Relation: return "relation";
+        case EngineNodeKind::Logic: return "logic";
+        case EngineNodeKind::Boolean: return "boolean";
         case EngineNodeKind::Unsupported: return "opaque";
     }
     return "opaque";

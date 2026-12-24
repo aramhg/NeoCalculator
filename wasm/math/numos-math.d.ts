@@ -11,7 +11,7 @@ export type StructuredNodeKind =
   | "pi" | "e" | "imaginary_unit" | "positive_infinity"
   | "negative_infinity" | "unsigned_infinity" | "equation" | "assignment"
   | "list" | "set" | "matrix" | "interval" | "piecewise" | "complex"
-  | "unevaluated_call" | "undefined" | "opaque";
+  | "unevaluated_call" | "undefined" | "relation" | "logic" | "boolean" | "opaque";
 
 export type StructuredNode = {
   kind: StructuredNodeKind;
