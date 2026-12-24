@@ -205,7 +205,8 @@ struct VariableValue {
     std::string exactText;
     // For numeric engines, one of three:
     //   scalarIsExact          the same value as exactText
-    //   scalar.approximate     approxVal is the nearest double
+    //   scalar.approximate     approxVal is the value, right to a few units in the last
+    //                          place
     //   !scalar.ok             no real number that a double can hold: a complex one, a
     //                          matrix, 10^400; always so beside a quantity
     // validate() compares a rational text with the scalar, and refuses a rational

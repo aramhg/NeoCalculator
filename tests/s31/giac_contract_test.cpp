@@ -8,6 +8,7 @@
 #include "math/CalculationEngine.h"
 #include "math/MathAST.h"
 #include "math/VariableManager.h"
+#include "math/VariableStore.h"
 #include "math/api/MathApi.h"
 #include "math/giac/GiacEngine.h"
 
@@ -496,11 +497,162 @@ void storedValues() {
           "a file without a mode is read in the current one");
     std::filesystem::remove_all(folder);
 }
+
+// The snapshot of the variables that a request takes with it.
+void snapshots() {
+    using vpam::AngleMode;
+    const auto DEG = AngleMode::DEG, RAD = AngleMode::RAD;
+    auto& calculation = CalculationEngine::instance();
+    const auto result = [](const char* text, AngleMode mode) {
+        CalculationEvaluation out;
+        const auto raw = engine().evaluateStructured(text, true, mode);
+        out.status = raw.base.status;
+        out.exactText = raw.base.exactText;
+        out.angle = mode;
+        out.reusePolicy = ResultReusePolicy::FullyRoundTrippable;
+        out.exactValValid = raw.hasTree && raw.tree.kind != K::Decimal &&
+                            CalculationEngine::resultTreeToExactVal(raw.tree, out.exactVal);
+        return out;
+    };
+    const auto in = [&](const VariableSnapshot& variables, char name) {
+        const auto& all = variables.values;
+        const auto at = std::find_if(all.begin(), all.end(),
+                                     [&](const VariableValue& value) { return value.name == name; });
+        return at == all.end() ? VariableValue{} : *at;
+    };
+    const auto accepted = [&](const VariableSnapshot& variables, AngleMode mode) {
+        auto request = ask(EvaluateOp{one()});
+        request.context.angle = mode;
+        request.context.variables = variables;
+        return validate(request) == MathErrorCode::None;
+    };
+    const auto ans = vpam::makeVariable(vpam::VAR_ANS);
+    const auto folder = std::filesystem::temp_directory_path() / "numos_giac_snapshot_test";
+    std::filesystem::create_directories(folder);
+    LittleFS.setRoot(folder.string().c_str());
+
+    enum Scalar { Exact, Approximate, None };
+    const struct {
+        const char* text;
+        Scalar scalar;
+        double number;   // in the mode of the text
+    } cases[] = {
+        {"7", Exact, 7}, {"-5/6", Exact, -5.0 / 6}, {"0", Exact, 0},
+        {"2^100", Approximate, 1267650600228229401496703205376.0},
+        {"-1/2^100", Approximate, -1 / 1267650600228229401496703205376.0},
+        {"9223372036854775807", Approximate, 9223372036854775807.0},
+        {"sqrt(2)", Approximate, 1.4142135623730951}, {"pi", Approximate, 3.141592653589793},
+        {"sqrt(2)+1/3", Approximate, 1.7475468957064285}, {"0.1", Approximate, 0.1},
+        {"exp(-60)", Approximate, 8.7565107626965204e-27},
+        {"asin(1/3)", Approximate, 19.471220634490692}, {"sin(20)", Approximate, 0.3420201433256687},
+        {"10^400", None, 0}, {"1+i", None, 0}, {"[[1,2],[3,4]]", None, 0}, {"x+1", None, 0},
+        {"sin(x)", None, 0}, {"-infinity", None, 0}};
+    for (const auto& c : cases) {
+        const auto value = result(c.text, DEG);
+        check(value.ok() && calculation.commitResultAns(value, value.exactValValid ? &value.exactVal : nullptr),
+              std::string("a result for the snapshot: ") + c.text);
+        for (const auto mode : {DEG, RAD}) {
+            const auto variables = calculation.snapshot(mode);
+            const auto got = in(variables, vpam::VAR_ANS);
+            const bool scalar = c.scalar == None ? !got.scalar.ok
+                : c.scalar == Exact ? got.scalarIsExact && got.scalar.toDouble() == c.number
+                : got.scalar.approximate && std::fabs(got.scalar.approxVal - c.number) <=
+                                                8 * std::fabs(c.number) * 2.220446049250313e-16;
+            check(accepted(variables, mode) && scalar && !got.quantity &&
+                      (mode == RAD || got.exactText == value.exactText),
+                  std::string("the snapshot of ") + c.text + ": " + got.exactText);
+            if (c.scalar != Approximate) continue;
+            const auto read = calculation.evaluate(ans.get(), mode, variables);
+            const double number = std::strtod((read.approximateText.empty() ? read.exactText
+                                                                            : read.approximateText).c_str(), nullptr);
+            check(read.ok() && std::fabs(number - c.number) <= 1e-9 * std::fabs(c.number),
+                  std::string("read back from the snapshot: ") + c.text + " = " + read.exactText);
+        }
+    }
+
+    // A change after the request does not reach it, and nothing stays in the engine.
+    const auto set = [&](const char* text) {
+        const auto value = result(text, RAD);
+        return calculation.commitResultAns(value, value.exactValValid ? &value.exactVal : nullptr) &&
+               calculation.storeAns('A');
+    };
+    const auto a = vpam::makeVariable('A');
+    check(set("sqrt(3)"), "A is stored");
+    const auto before = calculation.snapshot(RAD);
+    check(set("5"), "A is stored again");
+    check(calculation.evaluate(a.get(), RAD, before).exactText == "sqrt(3)" &&
+              calculation.evaluate(a.get(), RAD).exactText == "5" &&
+              calculation.evaluate(a.get(), RAD, before).exactText == "sqrt(3)",
+          "a request keeps the variables it was made with");
+    check(!calculation.evaluate(a.get(), RAD, VariableSnapshot{}).ok(),
+          "a variable that is not in the snapshot has no value");
+
+    // A quantity travels whole.
+    units::Atom metre;
+    for (const auto& definition : units::kDefinitions)
+        if (std::string(definition.key) == "metre") metre.unit = definition.id;
+    auto length = vpam::makeRow();
+    static_cast<vpam::NodeRow*>(length.get())->appendChild(vpam::makeNumber("5"));
+    static_cast<vpam::NodeRow*>(length.get())->appendChild(vpam::makeUnit(metre));
+    const auto five = calculation.evaluate(length.get(), RAD);
+    check(five.quantity && calculation.commitResultAns(five, nullptr), "a quantity is stored");
+    const auto withUnit = calculation.snapshot(RAD);
+    check(accepted(withUnit, RAD) && in(withUnit, vpam::VAR_ANS).quantity == five.quantity &&
+              !in(withUnit, vpam::VAR_ANS).scalar.ok && set("1") &&
+              calculation.evaluate(ans.get(), RAD, withUnit).quantity,
+          "a quantity in the snapshot");
+    // An application that reads A as a number must not see the value from before.
+    const auto twice = [&] {
+        calculation.syncVariables(RAD);
+        return engine().evaluateStructured("2*A", true, RAD).base;
+    };
+    const auto number = twice();
+    check(number.exactText == "2" && calculation.commitResultAns(five, nullptr) &&
+              calculation.storeAns('A') && !twice().ok() && set("4") && twice().exactText == "8",
+          "a quantity in A leaves no older number there");
+
+    // The engine is asked once for each text, and not at all for a rational one.
+    struct Reader final : ExactTextReader {
+        int asked = 0;
+        std::string inAngleMode(const std::string& text, AngleMode, AngleMode) override {
+            ++asked;
+            return "other " + text;
+        }
+        std::optional<double> realNumber(const std::string&, AngleMode) override {
+            ++asked;
+            return 0.25;
+        }
+    } reader;
+    auto& scalars = vpam::VariableManager::instance();
+    VariableStore store(scalars);
+    scalars.resetAll();
+    store.snapshot(RAD, reader);
+    const auto third = vpam::ExactVal::fromFrac(1, 3);
+    const bool rational = store.rotateAns({"1/3", RAD}, &third) && (store.snapshot(RAD, reader), !reader.asked);
+    const bool once = store.rotateAns({"sin(1/3)", RAD}, nullptr) &&
+                      (store.snapshot(RAD, reader), store.snapshot(RAD, reader), reader.asked == 1) &&
+                      (store.snapshot(DEG, reader), store.snapshot(DEG, reader), reader.asked == 2);
+    check(rational && once && in(store.snapshot(DEG, reader), vpam::VAR_ANS).exactText == "other sin(1/3)" &&
+              in(store.snapshot(RAD, reader), vpam::VAR_PREANS).exactText == "1/3" && reader.asked == 2,
+          "an answer about a text is kept");
+    // The scalar was changed by somebody else: the text beside it is not used.
+    scalars.setVariable(vpam::VAR_ANS, vpam::ExactVal::fromFrac(-6, 4));
+    check(in(store.snapshot(RAD, reader), vpam::VAR_ANS).exactText == "-3/2", "the scalar wins");
+    for (const auto& scalar : {vpam::ExactVal::fromRadical(2, 3), vpam::ExactVal::fromPi(1, 6),
+                               vpam::ExactVal::fromE(2, 3), vpam::ExactVal::makeError("Math ERROR"),
+                               vpam::ExactVal::fromDouble(1e300), vpam::ExactVal::fromDouble(0.125)}) {
+        scalars.setVariable('B', scalar);
+        check(accepted(store.snapshot(RAD, reader), RAD),
+              "a scalar alone: " + in(store.snapshot(RAD, reader), 'B').exactText);
+    }
+    std::filesystem::remove_all(folder);
+}
 } // namespace
 
 int main() {
     angles();
     storedValues();
+    snapshots();
     quantities();
     ask(vpam::AngleMode::RAD);
     evaluations();

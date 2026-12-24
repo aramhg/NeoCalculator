@@ -45,6 +45,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 #include "../AngleMode.h"
@@ -374,6 +375,10 @@ public:
     /// is 180/pi*asin(1/3). A text without trigonometry comes back as it is, and
     /// "undef" when it cannot be done.
     std::string inAngleMode(const std::string& exactText, vpam::AngleMode from, vpam::AngleMode to);
+
+    /// The value of a text without free names, right to a few units in the last place.
+    /// nullopt: not a real number, or too large for a double.
+    std::optional<double> realNumber(const std::string& exactText, vpam::AngleMode angle);
 
     /**
      * Parse + evaluate once for repeated numeric sampling in `variable`

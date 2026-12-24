@@ -2667,6 +2667,23 @@ std::string GiacEngine::inAngleMode(const std::string& exactText, vpam::AngleMod
     }
 }
 
+std::optional<double> GiacEngine::realNumber(const std::string& exactText, vpam::AngleMode angle) {
+    CallGuard guard(_inCall);
+    if (!guard.entered() || !begin()) return std::nullopt;
+    setContextAngle(_state->ctx, angle);
+    try {
+        DiagnosticCapture capture(_state->ctx);
+        // In doubles from the start: 2^(10^9) is not written out.
+        const giac::gen parsed(exactText, _state->ctx);
+        giac::gen value = withDoubles(parsed, _state->ctx);
+        if (value.type != giac::_DOUBLE_ && !exactNumberTooLarge(parsed, _state->ctx))
+            value = giac::evalf(parsed.eval(giac::eval_level(_state->ctx), _state->ctx), 1, _state->ctx);
+        if (value.type == giac::_DOUBLE_ && std::isfinite(value._DOUBLE_val)) return value._DOUBLE_val;
+    } catch (...) {
+    }
+    return std::nullopt;
+}
+
 MathEngineResult GiacEngine::assign(const char* name,
                                     const char* valueExpression, vpam::AngleMode angle) {
     MathEngineResult bad;
@@ -2695,7 +2712,19 @@ MathEngineResult GiacEngine::assign(const char* name,
         return r;
     }
     setContextAngle(_state->ctx, angle);
-    return runTextual(_state->ctx, stmt.c_str(), /*simplifyMode=*/false);
+    auto r = runTextual(_state->ctx, stmt.c_str(), /*simplifyMode=*/false);
+    if (r.ok()) return r;
+    // Giac refuses to store undef, and the name would keep its older value: 2*A would
+    // be a number of a value that is gone. So undef is put there directly.
+    try {
+        runTextual(_state->ctx, (std::string(name) + ":=0").c_str(), false);
+        auto* values = _state->ctx->tabptr;
+        if (!values) return r;
+        const auto at = values->find(name);
+        if (at != values->end()) at->second = giac::undef;
+    } catch (...) {
+    }
+    return r;
 }
 
 CompiledExpression GiacEngine::compileNumeric(const char* expression,
