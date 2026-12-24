@@ -2124,7 +2124,8 @@ namespace giac {
   }
 
   static void check_assume(vecteur & vzero,const vecteur & vassume,GIAC_CONTEXT){
-    for (unsigned i=0;i<vzero.size();++i){
+    // NumOS: there can be fewer of vassume, and the reading went on behind its end
+    for (unsigned i=0;i<vzero.size() && i<vassume.size();++i){
       gen assi=vassume[i];
       if (assi.type==_VECT && assi.subtype==_ASSUME__VECT && assi._VECTptr->size()==3){
 	if((*assi._VECTptr)[1].type==_VECT && !(*assi._VECTptr)[1]._VECTptr->empty()){

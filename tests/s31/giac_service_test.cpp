@@ -461,6 +461,15 @@ void nestedRootsEnd() {
               std::chrono::steady_clock::now() - start < std::chrono::seconds(3), "nested powers in a grid" + told(flat));
 }
 
+// GIAC-08: Giac read behind the end of an array here and crashed. Its own command is
+// used, so the case stays whatever the engine asks for.
+void nestedRootsCrash() {
+    const auto r = GiacEngine::instance().evaluate(
+        "evalf(simplify(1/(sqrt(2)*sqrt(1+sqrt(2)))+1/(sqrt(3)*sqrt(1+sqrt(3)))))", Angle::RAD);
+    check(r.ok() && std::fabs(std::strtod(r.exactText.c_str(), nullptr) - 0.804386966087) < 1e-9,
+          "fractions with nested roots: " + r.exactText + r.diagnostic);
+}
+
 void transforms() {
     const auto to = [](AlgebraTransform kind, const char* text) { return run(TransformOp{kind, ex(text)}); };
     values(to(AlgebraTransform::Expand, "(x+1)^2"), "x^2+2*x+1", nullptr, "expand");
@@ -869,6 +878,7 @@ int main() {
         sampledNames();
         nestedDeeply();
         smallNumbers();
+        nestedRootsCrash();
         nestedRootsEnd();
         transforms();
         equations();
