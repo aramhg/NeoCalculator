@@ -1332,6 +1332,31 @@ static void numberBounds() {
     const auto sine = call("sin", whole("355"));
     check(above && above->low > 0 && below && below->high < 0 && sine && sine->high < 0,
           "a small value keeps its sign");
+    // Every quarter of the circle, on both sides of 0, up to 10^9.
+    bool tight = true;
+    int met[2][4] = {};
+    const auto turned = [&](long long up, long long down) {
+        const double x = double(up) / double(down);
+        const int quarter = int((static_cast<long long>(std::floor(x / 1.5707963267948966 + 0.5)) % 4 + 4) % 4);
+        ++met[x < 0][quarter];
+        for (const char* name : {"sin", "cos"}) {
+            const double right = *name == 's' ? std::sin(x) : std::cos(x);
+            const auto got = call(name, down == 1 ? whole(std::to_string(up).c_str()) : fraction(up, down));
+            // x itself is rounded when it is a fraction.
+            const double error = 1e-15 * (1 + std::fabs(x));
+            tight = tight && got && got->low <= right + error && got->high >= right - error &&
+                    got->high - got->low < 20 * error;
+        }
+    };
+    for (long long n = 1; n <= 1000; ++n)
+        for (const long long sign : {-1, 1}) {
+            turned(sign * n, 1);
+            turned(sign * n, 97);
+            turned(sign * n * 999983, 1);
+        }
+    for (const auto& side : met)
+        for (const int count : side) tight = tight && count > 100;
+    check(tight, "sin and cos in every quarter, for negative and large arguments too");
     const auto big = realBounds(whole("-123456789012345678901234567890"));
     check(big && big->low < -1.2345678901234567e29 && big->high > -1.2345678901234568e29 &&
               big->high - big->low < 1e17,

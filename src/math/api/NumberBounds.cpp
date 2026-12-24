@@ -138,6 +138,7 @@ Maybe asinAt(double x) {
 // sin(x + quarters * pi/2)
 Maybe sine(const Maybe& x, int quarters) {
     if (!x || std::fabs(x->low) > 1e9 || std::fabs(x->high) > 1e9) return std::nullopt;
+    // low + high is 2x, so this is 2x/pi rounded: the quarter turns in x.
     const double turns = std::floor((x->low + x->high) / 3.141592653589793238 + 0.5);
     const Maybe r = x - Maybe(point(turns)) * pi() / point(2);
     if (!r || r->low < -1 || r->high > 1) return std::nullopt;
