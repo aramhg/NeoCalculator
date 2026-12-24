@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <map>
 #include <new>
 #include <random>
 #include <set>
@@ -2018,6 +2019,140 @@ static void serviceQueue() {
     check(!service.poll(last, result) && !service.busy(), "a client closed while its request runs gets nothing");
 }
 
+static void serviceStop() {
+    ScriptedEngine engine;
+    MathResult result;
+    const auto submit = [](MathService& service, ClientId client) {
+        auto request = thirdRequest();
+        request.client = client;
+        return service.submit(std::move(request));
+    };
+    {
+        // Waiting requests of two clients, one of them closed later, and one that runs.
+        MathService service({&engine});
+        const ClientId first = service.open(), second = service.open();
+        std::vector<RequestId> ids;
+        for (int i = 0; i < 6; ++i) ids.push_back(submit(service, i % 2 ? second : first));
+        RequestId refused = 1;
+        engine.answer = [&] {
+            service.stop();
+            refused = submit(service, first);
+            return success(Values{{exactAnswer("7")}});
+        };
+        service.work();
+        check(engine.evaluated == 1 && !refused && !service.busy() && !service.runOne(),
+              "after stop() nothing starts and nothing is accepted");
+        service.stop();
+        service.cancel(ids[4]);
+        service.close(second);
+        std::vector<RequestId> read;
+        bool right = true;
+        while (service.poll(first, result)) {
+            right = right && result.client == first &&
+                    result.status == (read.empty() ? MathStatus::Success : MathStatus::Cancelled) &&
+                    consistent(thirdRequest(), result);
+            read.push_back(result.id);
+        }
+        check(right && read == std::vector<RequestId>{ids[0], ids[2], ids[4]} && !service.poll(second, result),
+              "stop() leaves one result for every accepted request");
+        engine.answer = [] { return success(Values{{exactAnswer("7")}}); };
+    }
+    {
+        // Cancelled or closed while it runs, then stopped.
+        MathService service({&engine});
+        const ClientId first = service.open();
+        RequestId id = submit(service, first);
+        engine.answer = [&] { service.cancel(id); service.stop(); return success(Values{{exactAnswer("7")}}); };
+        service.work();
+        check(service.poll(first, result) && result.id == id && result.status == MathStatus::Cancelled &&
+                  !service.poll(first, result), "cancel() and stop() while it runs give one Cancelled");
+        MathService other({&engine});
+        const ClientId closed = other.open();
+        submit(other, closed);
+        submit(other, closed);
+        engine.answer = [&] { other.stop(); other.close(closed); return success(Values{{exactAnswer("7")}}); };
+        other.work();
+        check(!other.poll(closed, result) && !other.busy(), "stop() and close() while it runs give nothing");
+        engine.answer = [] { return success(Values{{exactAnswer("7")}}); };
+    }
+    {
+        bool enough = true;
+        MathService service({&engine});
+        const ClientId client = service.open();
+        const RequestId id = submit(service, client);
+        allocationsLeft = 0;
+        try { service.stop(); } catch (...) { enough = false; }
+        allocationsLeft = -1;
+        check(enough && service.poll(client, result) && result.id == id, "stop() needs no memory");
+    }
+    {
+        const auto lastRequest = std::numeric_limits<RequestId>::max();
+        const auto lastClient = std::numeric_limits<ClientId>::max();
+        MathService service({nullptr, &engine, nullptr}, lastRequest - 2, lastClient - 1);
+        const ClientId client = service.open();
+        service.close(client);
+        check(client == lastClient && !service.open(), "the numbers of clients end and do not start again");
+        MathService requests({nullptr, &engine, nullptr}, lastRequest - 2);
+        const ClientId one = requests.open();
+        const RequestId a = submit(requests, one), b = submit(requests, one);
+        check(a == lastRequest - 1 && b == lastRequest && !submit(requests, one) && !submit(requests, one),
+              "the numbers of requests end and do not start again");
+        engine.evaluated = 0;
+        while (requests.runOne()) {}
+        int read = 0;
+        while (requests.poll(one, result)) read += result.status == MathStatus::Success;
+        check(read == 2 && engine.evaluated == 2 && !submit(requests, one),
+              "a refused request is not in the queue, and a null engine is left out");
+    }
+
+    // stop() from a third task while the UI submits, cancels, polls and closes.
+    bool once = true, silent = true, known = true, ended = true;
+    int cancelled = 0, finished = 0, refused = 0;
+    for (int round = 0; round < 1500; ++round) {
+        EchoEngine echo;
+        MathService service({&echo});
+        const ClientId stays = service.open(), leaves = service.open();
+        std::thread worker([&] { service.work(); });
+        std::thread stopper([&] {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(round % 131);
+            while (std::chrono::steady_clock::now() < until) {}
+            service.stop();
+        });
+        std::map<RequestId, int> results;
+        const auto drain = [&] {
+            while (service.poll(stays, result)) {
+                known = known && results.count(result.id) && result.client == stays;
+                ++results[result.id];
+                if (result.status == MathStatus::Success) ++finished;
+                else if (result.status == MathStatus::Cancelled) ++cancelled;
+                else known = false;
+            }
+        };
+        for (int i = 0; i < 12; ++i) {
+            if (const RequestId id = submit(service, stays)) results[id];
+            else ++refused;
+            const RequestId gone = submit(service, leaves);
+            if (i % 3 == 0 && !results.empty()) service.cancel(results.rbegin()->first);
+            if (i % 4 == 0) service.cancel(gone);
+            if (i % 2) drain();
+            if (i == round % 12) {
+                service.close(leaves);
+                silent = silent && !service.poll(leaves, result);
+            }
+        }
+        stopper.join();
+        worker.join();
+        drain();
+        ended = ended && !service.busy() && !submit(service, stays);
+        silent = silent && !service.poll(leaves, result);
+        for (const auto& [id, count] : results) once = once && count == 1;
+    }
+    check(once && known, "stop() in a race: one result for every accepted request");
+    check(silent && ended, "stop() in a race: nothing after close, nothing left to run");
+    check(cancelled && finished && refused, "the race met stop() at different moments");
+    std::printf("stop: %d cancelled, %d finished, %d refused\n", cancelled, finished, refused);
+}
+
 static void serviceEngines() {
     ScriptedEngine first, second;
     MathService service({&first, &second});
@@ -2125,10 +2260,13 @@ static void localeTests() {
         bool ok = true;
         for (const std::string& text : {std::string("0.5"), std::string("-12.25"), std::string("1.5e-30"),
                                         std::string("1.7976931348623157e308"), std::string("0.017976931348623157E+310"),
-                                        std::string("17976931348623157.0e292"), std::string("1.5e-99999999999999999999"),
+                                        std::string("17976931348623157.0e292"), std::string("1.5e-99999999999999999999"), std::string("1.5e-999"),
+                                        std::string("1.5e00000000000000000000000000308"), std::string("1.5e-0000000000000000000000002"),
+                                        std::string("2.2250738585072014e-308"), std::string("4.9e-324"),
                                         small, small + "e400", large + ".5e-200", std::string("0.0e999")})
             ok = ok && decimal(text);
-        for (const std::string& text : {std::string("0,5"), std::string("1.8e308"), std::string("0.18e309"),
+        for (const std::string& text : {std::string("0,5"), std::string("1.8e308"), std::string("1.7976931348623159e308"),
+                                        std::string("1.5e00000000000000000000000000309"), std::string("0.18e309"),
                                         std::string("1.5e999"), std::string("1.5e99999999999999999999"),
                                         std::string(".5"), std::string("5."), std::string("1.5e"), std::string("+1.5"),
                                         std::string("1.5 "), std::string("0x1.8"), std::string("nan"), large + ".5"})
@@ -2166,6 +2304,7 @@ int main() {
     budgetTests();
     stepsTests();
     serviceQueue();
+    serviceStop();
     serviceEngines();
     {
         EchoEngine engine;

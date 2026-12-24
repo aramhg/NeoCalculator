@@ -104,6 +104,11 @@ bool MathService::opened(ClientId client) const {
     return client && std::find(clients_.begin(), clients_.end(), client) != clients_.end();
 }
 
+MathService::MathService(std::vector<IMathEngine*> engines, RequestId lastRequest, ClientId lastClient)
+    : engines_(std::move(engines)), lastClient_(lastClient), lastRequest_(lastRequest) {
+    engines_.erase(std::remove(engines_.begin(), engines_.end(), nullptr), engines_.end());
+}
+
 ClientId MathService::open() {
     const Lock lock(mutex_);
     const auto place = std::find(clients_.begin(), clients_.end(), 0u);
@@ -132,7 +137,7 @@ void MathService::close(ClientId client) {
 RequestId MathService::submit(EvaluationRequest request) {
     const Lock lock(mutex_);
     Slot* slot = opened(request.client) ? oldest(State::Free) : nullptr;
-    if (!slot) return 0;
+    if (!slot || stop_ || lastRequest_ == std::numeric_limits<RequestId>::max()) return 0;
     slot->id = ++lastRequest_;
     slot->client = request.client;
     std::swap(slot->request, request);
@@ -211,9 +216,22 @@ void MathService::work() {
 }
 
 void MathService::stop() {
-    const Lock lock(mutex_);
-    stop_ = true;
-    changed_.notify_all();
+    {
+        const Lock lock(mutex_);
+        stop_ = true;
+        for (auto& slot : slots_)
+            if (slot.state == State::Waiting) {
+                slot.result = cancelled();
+                slot.state = State::Ready;
+            }
+        changed_.notify_all();
+    }
+    // Nobody reads the requests any more: give their memory back.
+    for (auto& slot : slots_) {
+        EvaluationRequest request;
+        const Lock lock(mutex_);
+        std::swap(slot.request, request);
+    }
 }
 
 MathResult MathService::calculate(const EvaluationRequest& request) noexcept {

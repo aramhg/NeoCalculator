@@ -39,8 +39,11 @@ public:
     static constexpr size_t kMaxRequests = 8;
     static constexpr size_t kMaxClients = 8;
 
-    /// The engines in the order of preference. They must outlive the service.
-    explicit MathService(std::vector<IMathEngine*> engines) : engines_(std::move(engines)) {}
+    /// The engines in the order of preference; a null one is left out. They must outlive
+    /// the service. The numbers given out go on after lastRequest and lastClient: only a
+    /// test of their end sets these.
+    explicit MathService(std::vector<IMathEngine*> engines, RequestId lastRequest = 0,
+                         ClientId lastClient = 0);
 
     ClientId open() override;
     void close(ClientId client) override;
@@ -56,8 +59,11 @@ public:
     bool runOne();
     /// Worker only. Calculates requests as they come, until stop().
     void work();
-    /// From any task. Lets work() return after the calculation that runs now. The
-    /// service may be destroyed only after work() has returned.
+    /// From any task, for good. At one point in time every waiting request becomes
+    /// Cancelled, and submit() gives 0 from then on. A calculation that runs ends as
+    /// usual, its result too, and then work() returns. poll(), cancel() and close() go
+    /// on, so every accepted request still has its one result. The service may be
+    /// destroyed only after both stop() and work() have returned.
     void stop();
 
 private:
@@ -76,13 +82,13 @@ private:
     bool opened(ClientId client) const;               // under the lock
     MathResult calculate(const EvaluationRequest& request) noexcept;
 
-    const std::vector<IMathEngine*> engines_;
+    std::vector<IMathEngine*> engines_;   // never changed after the constructor
     std::mutex mutex_;   // over everything below, never held during a calculation
     std::condition_variable changed_;
     std::array<Slot, kMaxRequests> slots_;
     std::array<ClientId, kMaxClients> clients_{};     // 0: a free place
-    ClientId lastClient_ = 0;
-    RequestId lastRequest_ = 0;
+    ClientId lastClient_;
+    RequestId lastRequest_;
     bool calculating_ = false, stop_ = false;
 };
 
