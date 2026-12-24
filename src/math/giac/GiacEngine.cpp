@@ -1110,6 +1110,27 @@ static giac::gen withDoubles(const giac::gen& g, giac::context* ctx, int depth =
 
 constexpr char kNumberTooLarge[] = "number too large for an exact result";
 
+// Giac simplifies a range as one expression and then takes -infinity at its end for an
+// infinity without a sign. So the ends are simplified one by one, in a list too.
+giac::gen simplifiedParts(const giac::gen& g, giac::context* ctx, int depth = 0) {
+    const bool range = g.is_symb_of_sommet(giac::at_interval) &&
+                       g._SYMBptr->feuille.type == giac::_VECT;
+    const auto hasRange = [](const giac::gen& list) {
+        for (const auto& child : *list._VECTptr)
+            if (child.is_symb_of_sommet(giac::at_interval)) return true;
+        return false;
+    };
+    if (depth > enginecontract::kMaxTreeDepth ||
+        !(range || (g.type == giac::_VECT && hasRange(g))))
+        return giac::_simplify(g, ctx);
+    const giac::gen& parts = range ? g._SYMBptr->feuille : g;
+    giac::vecteur values;
+    values.reserve(parts._VECTptr->size());
+    for (const auto& child : *parts._VECTptr) values.push_back(simplifiedParts(child, ctx, depth + 1));
+    const giac::gen out(values, parts.subtype);
+    return range ? giac::symbolic(giac::at_interval, out) : out;
+}
+
 static MathEngineResult runTextual(giac::context* ctx, const char* expression,
                                    bool simplifyMode,
                                    EngineResultNode* outTree = nullptr,
@@ -1159,7 +1180,7 @@ static MathEngineResult runTextual(giac::context* ctx, const char* expression,
             (!calculationPolicy || (!symbolicDenominator(out, ctx) &&
                                     !skipOptionalSimplify(out)))) {
             try {
-                const auto simplified = giac::_simplify(out, ctx);
+                const auto simplified = simplifiedParts(out, ctx);
                 // Calculation's default is a compact exact answer. Do not expand
                 // asin(sin(x)) into a long floor/piecewise identity just to display
                 // it. Explicit Simplify elsewhere keeps its existing policy.
@@ -1577,7 +1598,7 @@ StructuredEngineResult GiacEngine::transformStructured(
         giac::gen exact;
         switch (operation) {
             case AlgebraTransform::Simplify:
-                exact = giac::_simplify(authored, _state->ctx);
+                exact = simplifiedParts(authored, _state->ctx);
                 break;
             case AlgebraTransform::Expand:
                 exact = giac::expand(authored, _state->ctx);

@@ -146,6 +146,23 @@ void evaluations() {
     check(evaluated("2^20000").tree.text.size() == 6021, "all 6021 digits of 2^20000 are kept");
     check(evaluated("2^20000").base.approximateText.empty(), "2^20000 is not about infinity");
     check(!evaluated("10^400*1.0").base.ok(), "a number too large for a double is no answer");
+    const auto ends = [](const char* text, K lower, K upper, const char* printed) {
+        const auto r = evaluated(text);
+        check(r.tree.kind == K::Interval && r.tree.children[0].kind == lower &&
+                  r.tree.children[1].kind == upper && r.base.exactText == printed,
+              std::string("the ends of ") + text + ": " + r.base.exactText);
+    };
+    ends("-inf..inf", K::MinusInfinity, K::PlusInfinity, "(-infinity) .. (+infinity)");
+    ends("-inf..1", K::MinusInfinity, K::Integer, "(-infinity) .. 1");
+    ends("1..inf", K::Integer, K::PlusInfinity, "1 .. (+infinity)");
+    ends("-3..1+1", K::Integer, K::Integer, "(-3) .. 2");
+    ends("sqrt(8)..x+x", K::Mul, K::Mul, "(2*sqrt(2)) .. (2*x)");
+    const auto inside = evaluated("[-inf..1,2]").tree;
+    check(inside.kind == K::List && inside.children[0].kind == K::Interval &&
+              inside.children[0].children[0].kind == K::MinusInfinity,
+          "an interval in a list keeps -infinity");
+    check(engine().transformStructured(AlgebraTransform::Simplify, "-inf..1", g_angle).base.exactText ==
+              "(-infinity) .. 1", "Simplify keeps -infinity");
     check(!equal(evaluated("f(1,2)").tree, evaluated("f([1,2])").tree),
           "two arguments are not one list");
     check(evaluated("1<2").tree.kind == K::Boolean, "true is not a number");
