@@ -219,3 +219,39 @@ Known limit: with another root R, `R*sin(t)^2+R*cos(t)^2-R+x` keeps its terms an
 
 Tests: `slopesInDegreesEnd()` and `rootsOfUnityEnd()` in `tests/s31/giac_service_test.cpp`.
 GPL-3.0-or-later provenance is unchanged.
+
+## Values whose parts exceed DBL_MAX (`kgen.cc`, `gen.h`, `ksubst.cc`, `kusual.cc`, `kifactor.cc`, `gmp_replacements.h`)
+
+`sqrt(10^400+1)/10^200` is 1 but was shown as `oo`: a part had no double.
+
+- `kgen.cc`, `gen.h`: `numos_evalf(g)` is `evalf` in which a value that came out as 0,
+  infinity, undefined or subnormal is calculated again as `m*2^e` (sums, differences,
+  products, quotients, powers, roots, `ln`, negation, complex numbers). One hook in
+  `gen::evalf`, active only under `numos_evalf()`: with these values in every `evalf` the
+  simplifier factored over algebraic extensions, `(22+pi+10^401)*sqrt(sqrt(3))/5` took 5 s
+  in place of 5 ms. Sums whose terms cancel over 12 bits are left alone, results below
+  `DBL_MIN/256` become 0, more than 4 nested repairs stop (each level doubled the time).
+- `ksubst.cc`, `branch_evalf()`: uses `numos_evalf()`. For `3*ln(10)*(ln(7*10^399)+6)` it
+  was nan, and `int(nan)` ended in a crash.
+- `kusual.cc`, `zint2simpldoublpos()`: a square that `pfacprem()` found with doubles is
+  dropped when the number has no double. `(10^309+1)^(1/3)` crashed.
+- `gmp_replacements.h`: `mpz_get_d()` takes 1024 bits, not 1023: `10^308` has 1024.
+- `kifactor.cc`, `pfacprem()`: from 2^1023 on no square is looked for, as before the
+  change above. Else `sqrt(27*10^313-5)/sqrt(25)` became a decimal and lost its root.
+- `src/math/giac/GiacEngine.cpp` uses these functions for approximations and real numbers.
+
+Known limits:
+
+- Giac chooses the sign of some roots with doubles (`r2sym()` in `ksym2poly.cc`), and
+  `simplify()` gave `-sqrt(10^400+3)/sqrt(29)` a positive result. The value compared there,
+  `theta^2-(a+b)`, cancels 199 digits, so it is not repaired in Giac. Instead
+  `simplifiedSafely()` in `GiacEngine.cpp` compares both forms with `numos_evalf()` where its
+  `measure()` has no number, and keeps the input form if they differ: such a result is not
+  simplified. With a free name, `(-sqrt(10^400+3)/sqrt(29))*x`, the sign is still lost.
+- Some calculations with such numbers take about 30 s in `simplify()`, where they crashed
+  before. Giac cannot be interrupted.
+- `1.5*10^400/10^399` is "too large", `e^1000/(10^400+1)` has no approximation.
+- Giac 2.1.0 has the same `evalf_FRAC()` and no fix for this.
+
+Tests: `longFractions()` in `tests/s31/giac_service_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.

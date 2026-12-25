@@ -148,7 +148,7 @@ inline int mpz_get_str(char * s,int base,const mpz_t &  z){
   return mp_to_radix((mp_int *)&z,s,size,nullptr,base);
 }
 inline double mpz_get_d(const mpz_t & z){ 
-  if (mp_count_bits((mp_int *)&z)>1023) {
+  if (mp_count_bits((mp_int *)&z)>1024) { // NumOS: 10^308 has 1024 bits
 #ifdef TICE
     return 1e38/1e-38;
 #else

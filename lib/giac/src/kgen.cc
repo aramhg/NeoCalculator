@@ -2585,6 +2585,7 @@ namespace giac {
   }
 
 
+  static int numos_level=0; // NumOS: above 0 under numos_evalf()
   gen gen::evalf(int level,const context * contextptr) const{
     // CERR << "evalf " << *this << " " << level << endl;
 #ifdef COMPILE_FOR_STABILITY
@@ -2598,7 +2599,7 @@ namespace giac {
       return *this;
     gen evaled;
     if (in_evalf(level,evaled,contextptr))
-      return evaled;
+      return numos_level?numos_rescaled(*this,evaled,contextptr):evaled;
     else
       return *this;
   }
@@ -2678,6 +2679,124 @@ namespace giac {
     if (tmp.type==_IDNT || tmp.type==_SYMB)
       return false;
     return has_evalf(tmp,res,0,contextptr);
+  }
+
+  // NumOS: a product, a fraction or a root can fit a double though its parts do not:
+  // sqrt(10^400+1)/10^200. Such a value is calculated as m*2^e, but only under
+  // numos_evalf(): with these values the simplifier takes roads that last seconds.
+  struct numos_deeper { numos_deeper(){ ++numos_level; } ~numos_deeper(){ --numos_level; } };
+  static bool numos_fits(double d){
+    return fabs(d)>=std::numeric_limits<double>::min() && fabs(d)<=std::numeric_limits<double>::max();
+  }
+
+  static bool numos_out_of_range(const gen & g){
+    if (g.type==_DOUBLE_)
+      return !numos_fits(g._DOUBLE_val);
+    if (g.type==_CPLX){ // one part may be 0
+      const gen & a=*g._CPLXptr,& b=*(g._CPLXptr+1);
+      return is_zero(a)?numos_out_of_range(b):numos_out_of_range(a) || (!is_zero(b) && numos_out_of_range(b));
+    }
+    return g.type!=_VECT && (is_zero(g) || is_inf(g) || is_undef(g));
+  }
+
+  static bool numos_normalize(gen & m,double & e){
+    double size=abs(gen2complex_d(m));
+    int shift;
+    if (size==0)
+      e=-1e300; // below every other
+    if (!numos_fits(size))
+      return size==0;
+    frexp(size,&shift);
+    m=m*gen(ldexp(1.0,-shift));
+    e += shift;
+    return true;
+  }
+
+  static bool numos_scaled_evalf(const gen & g,gen & m,double & e,GIAC_CONTEXT,bool whole=false){
+    e=0;
+    if (g.type==_ZINT && sizeinbase2(g)>1000){
+      e=sizeinbase2(g)-100;
+      m=evalf(iquo(g,pow(plus_two,int(e))),1,contextptr);
+      return numos_normalize(m,e);
+    }
+    const unary_function_ptr * f=g.type==_SYMB?&g._SYMBptr->sommet:0;
+    const gen arg=f?g._SYMBptr->feuille:gen(0);
+    const bool pair=arg.type==_VECT && arg._VECTptr->size()==2;
+    if (g.type==_FRAC || (f && *f==at_division && pair)){
+      const gen & n=f?arg._VECTptr->front():g._FRACptr->num,& d=f?arg._VECTptr->back():g._FRACptr->den;
+      return numos_scaled_evalf(symbolic(at_prod,makesequence(n,symbolic(at_inv,d))),m,e,contextptr);
+    }
+    if (f && *f==at_binary_minus && pair)
+      return numos_scaled_evalf(symbolic(at_plus,makesequence(arg._VECTptr->front(),symbolic(at_neg,arg._VECTptr->back()))),m,e,contextptr);
+    if (f && (*f==at_plus || *f==at_prod)){
+      vecteur v=gen2vecteur(arg);
+      bool sum=*f==at_plus;
+      gen t;
+      double te,largest=-1e300;
+      m=sum?0.0:1.0;
+      e=sum?-1e300:0;
+      for (unsigned i=0;i<v.size();++i){
+	if (!numos_scaled_evalf(v[i],t,te,contextptr))
+	  return false;
+	double up=sum?giacmax(e,te):e+te;
+	largest=giacmax(largest,te);
+	m=sum?m*gen(ldexp(1.0,int(giacmax(e-up,-200.0))))+t*gen(ldexp(1.0,int(giacmax(te-up,-200.0)))):m*t;
+	e=up;
+	if (!numos_normalize(m,e))
+	  return false;
+      }
+      // Terms that cancel leave only their rounding
+      return !sum || largest==-1e300 || e>largest-12;
+    }
+    if (f && *f==at_neg)
+      return numos_scaled_evalf(symbolic(at_prod,makesequence(minus_one,arg)),m,e,contextptr);
+    // Between these limits evalf is right
+    if (f && *f==at_ln && numos_scaled_evalf(arg,m,e,contextptr) && fabs(e)>1000){
+      m=ln(m,contextptr)+gen(e*M_LN2);
+      e=0;
+      return numos_normalize(m,e);
+    }
+    if (f && (*f==at_inv || *f==at_sqrt || (*f==at_pow && pair))){
+      const gen y=*f==at_inv?gen(-1):*f==at_sqrt?gen(0.5):arg._VECTptr->back();
+      const gen d=evalf(y,1,contextptr);
+      // Above 1000 the rounding of m reaches 12 digits
+      if (d.type!=_DOUBLE_ || is_zero(d) || !(fabs(d._DOUBLE_val)<=1000) || !numos_scaled_evalf(*f==at_pow?arg._VECTptr->front():arg,m,e,contextptr))
+	return false;
+      if (is_zero(m))
+	return d._DOUBLE_val>0;
+      double exponent=floor(e*d._DOUBLE_val);
+      m=pow(m*gen(std::pow(2.0,e-exponent/d._DOUBLE_val)),y.type==_INT_?y:d,contextptr);
+      e=exponent;
+      return numos_normalize(m,e);
+    }
+    if (whole) // evalf came from there
+      return false;
+    e=0;
+    m=evalf(g,1,contextptr);
+    if (g.type==_CPLX && numos_out_of_range(m))
+      return numos_scaled_evalf(symbolic(at_plus,makesequence(*g._CPLXptr,symbolic(at_prod,makesequence(*(g._CPLXptr+1),cst_i)))),m,e,contextptr);
+    return (m.type==_DOUBLE_ || (m.type==_CPLX && m._CPLXptr->type==_DOUBLE_ && (m._CPLXptr+1)->type==_DOUBLE_)) && numos_normalize(m,e);
+  }
+  // Below min()/256 a double has fewer than 13 digits, and a product would show them
+  static double numos_ldexp(double d,double e){
+    d=ldexp(d,int(giacmin(giacmax(e,-5000.0),5000.0)));
+    return fabs(d)<std::numeric_limits<double>::min()/256?0.0:d;
+  }
+  gen numos_rescaled(const gen & g,const gen & evaled,GIAC_CONTEXT){
+    // evalf of a part comes back here: sin(1+sin(1+...10^400)) doubled the time with each sin
+    numos_deeper inside;
+    gen m;
+    double e;
+    if (numos_level>4 || !numos_out_of_range(evaled) || !numos_scaled_evalf(g,m,e,contextptr,true) || (is_zero(m) && is_zero(evaled)))
+      return evaled;
+    complex<double> z=gen2complex_d(m);
+    gen real=numos_ldexp(z.real(),e);
+    return z.imag()==0?real:gen(real,numos_ldexp(z.imag(),e));
+  }
+
+  gen numos_evalf(const gen & g,GIAC_CONTEXT){
+    numos_deeper inside;
+    return evalf(g,1,contextptr);
   }
 
   bool has_evalf(const gen & g,gen & res,int level,GIAC_CONTEXT){

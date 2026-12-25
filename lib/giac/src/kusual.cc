@@ -1156,6 +1156,10 @@ double my_atan(double arg) {
       for (k=0;k<m/d;++k)
 	doubl = doubl*f;
     }
+    if (simpl.type==_DOUBLE_ && is_inf(evalf(e,1,contextptr))){ // NumOS: pfacprem() uses doubles, 10^309+1 has none
+      simpl=pos?e:-e;
+      doubl=1;
+    }
   }
 
   // simplified sqrt without taking care of sign

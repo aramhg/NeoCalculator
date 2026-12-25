@@ -1261,7 +1261,7 @@ static giac::gen withDoubles(const giac::gen& g, giac::context* ctx, int depth =
     if (depth > enginecontract::kMaxTreeDepth * 2) return giac::undef;
     switch (g.type) {
         case giac::_INT_: case giac::_ZINT: case giac::_FRAC: case giac::_IDNT:
-            return giac::evalf(g, 1, ctx);
+            return giac::numos_evalf(g, ctx);
         case giac::_VECT: {
             giac::vecteur values;
             values.reserve(g._VECTptr->size());
@@ -1278,7 +1278,7 @@ static giac::gen withDoubles(const giac::gen& g, giac::context* ctx, int depth =
                 if (exponent.type == giac::_INT_)
                     inner = giac::makesequence(inner._VECTptr->front(), exponent);
             }
-            return giac::symbolic(function, inner).eval(1, ctx);
+            return giac::numos_rescaled(g, giac::symbolic(function, inner).eval(1, ctx), ctx);
         }
         default: return g;
     }
@@ -1551,6 +1551,23 @@ bool internalForm(const giac::gen& g, int depth = 0) {
     return g.type == giac::_SYMB && internalForm(g._SYMBptr->feuille, depth + 1);
 }
 
+// measure() has no number when a part exceeds DBL_MAX, and there Giac chooses the signs of
+// roots by guessing. numos_evalf() still has both values.
+static bool sameRescaled(const giac::gen& g, const giac::gen& simple, giac::context* ctx) {
+    if (g.type == giac::_VECT && simple.type == giac::_VECT && g._VECTptr->size() == simple._VECTptr->size()) {
+        for (size_t i = 0; i < g._VECTptr->size(); ++i)
+            if (!measure((*g._VECTptr)[i], ctx).number && !sameRescaled((*g._VECTptr)[i], (*simple._VECTptr)[i], ctx))
+                return false;
+        return true;
+    }
+    const giac::vecteur names = giac::lidnt(g);
+    if (std::any_of(names.begin(), names.end(), [](const giac::gen& name) { return name != giac::cst_pi; })) return true;
+    std::complex<double> before, after;
+    return !complexValue(giac::numos_evalf(g, ctx), before, ctx) ||
+           !complexValue(giac::numos_evalf(simple, ctx), after, ctx) ||
+           std::abs(before - after) <= 1e-9 * std::abs(before);
+}
+
 // _simplify() can lose a part of a number: which one depends on the order of addresses in
 // memory, so the same input is right in one program and wrong in another. The number is
 // looked at before and after, and a simpler one with another value is not taken.
@@ -1568,11 +1585,12 @@ giac::gen simplifiedSafely(const giac::gen& g, giac::context* ctx) {
     // application can show it.
     if (!giac::lop(simple, giac::at_rootof).empty() && giac::lop(g, giac::at_rootof).empty()) return g;
     const Measured before = measure(g, ctx);
-    if (!before.number) return sameInPlaces(g, simple, ctx) ? simple : g;
+    if (!before.number) return sameInPlaces(g, simple, ctx) && sameRescaled(g, simple, ctx) ? simple : g;
     // sin(2*pi/5) is sqrt(10+2*sqrt(5))/4 and not a root of numbers with 85 digits.
     if (simple.print(ctx).size() > 2 * g.print(ctx).size() + 16) return g;
     const Measured after = measure(simple, ctx);
-    return !after.number || std::abs(before.value - after.value) <= 8 * (before.error + after.error) ? simple : g;
+    if (!after.number) return sameRescaled(g, simple, ctx) ? simple : g;
+    return std::abs(before.value - after.value) <= 8 * (before.error + after.error) ? simple : g;
 }
 
 // Giac simplifies a range as one expression and then takes -infinity at its end for an
@@ -1600,7 +1618,7 @@ giac::gen simplifiedParts(const giac::gen& g, giac::context* ctx, int depth = 0)
 static void approximateForm(const giac::gen& exact, giac::context* ctx, const std::string& exactText,
                             std::string& text, EngineResultNode* tree, bool* hasTree) {
     try {
-        const giac::gen approx = giac::evalf(exact, 1, ctx);
+        const giac::gen approx = giac::numos_evalf(exact, ctx);
         if (giac::is_undef(approx) || !finiteDoubles(approx)) return;
         const PrintDigits digits(ctx);
         std::string printed = approx.print(ctx);
@@ -3906,7 +3924,7 @@ std::optional<double> GiacEngine::realNumber(const std::string& exactText, vpam:
         const giac::gen parsed(exactText, _state->ctx);
         giac::gen value = withDoubles(parsed, _state->ctx);
         if (value.type != giac::_DOUBLE_ && !exactNumberTooLarge(parsed, _state->ctx))
-            value = giac::evalf(parsed.eval(giac::eval_level(_state->ctx), _state->ctx), 1, _state->ctx);
+            value = giac::numos_evalf(parsed.eval(giac::eval_level(_state->ctx), _state->ctx), _state->ctx);
         if (value.type == giac::_DOUBLE_ && std::isfinite(value._DOUBLE_val)) return value._DOUBLE_val;
     } catch (...) {
     }

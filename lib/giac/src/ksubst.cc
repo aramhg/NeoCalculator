@@ -1599,7 +1599,7 @@ namespace giac {
       }
 #endif
     }
-    return evalf(gg,1,contextptr);
+    return numos_evalf(gg,contextptr); // NumOS: for ln(7*10^399)+6 it was nan, and int(nan) ended in a crash
   }
   static gen expanded_ln(const gen & a_orig,const vecteur & primeargs,const vecteur & extargs,const vecteur & lnprimeargs,const vecteur & lnextargs,const vecteur & vars,GIAC_CONTEXT){
 #ifdef COMPILE_FOR_STABILITY
