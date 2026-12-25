@@ -671,6 +671,74 @@ void snapshots() {
         }
         if (std::getenv("NUMOS_SHOW")) std::printf("%s -> %s\n", text, in(calculation.snapshot(RAD), vpam::VAR_ANS).exactText.c_str());
     }
+    // A fraction whose parts no double can hold, though the fraction itself fits. When the
+    // snapshot is refused, every request after it is refused too, also after a restart.
+    const std::string power(309, '0');
+    const struct { const char* text; std::string stored; } fractions[] = {
+        {"10^308/(10^309+1)", "1" + power.substr(1) + "/1" + power.substr(1) + "1"},   // 0.1
+        {"1/10^309", "1/1" + power},
+        {"-7/10^310", "-7/1" + power + "0"},
+        {"1/10^400", "1/1" + std::string(400, '0')},
+        {"(10^309+1)/10^308", "1" + power.substr(1) + "1/1" + power.substr(1)}};
+    for (const auto& c : fractions) {
+        const auto value = result(c.text, RAD);
+        check(calculation.commitResultAns(value, value.exactValValid ? &value.exactVal : nullptr) &&
+                  in(calculation.snapshot(RAD), vpam::VAR_ANS).exactText == c.stored,
+              std::string("a long fraction is stored: ") + c.text);
+        VariableSnapshot alone;   // PreAns is the fraction before
+        alone.values = {in(calculation.snapshot(RAD), vpam::VAR_ANS)};
+        check(accepted(alone, RAD),
+              std::string("S1-T06: the store makes a snapshot that validate() refuses: ") + c.text);
+    }
+    // The edges of it: what is stored, and the number that goes with it. HUGE_VAL: none.
+    const auto ten = [](int zeros) { return "1" + std::string(zeros, '0'); };
+    const auto sevens = [](int digits) { return std::string(digits, '7'); };
+    char largest[400], above[400];
+    std::snprintf(largest, sizeof largest, "%.0f", DBL_MAX);
+    std::snprintf(above, sizeof above, "2%.308s", largest + 1);
+    const struct { std::string text; double number; } edges[] = {
+        {"1/" + ten(308), 1e-308}, {"1/" + ten(309), 1e-309}, {"-7/" + ten(310), -7e-310},
+        {"3/" + ten(323), 3e-323}, {"3/" + ten(324), 5e-324}, {"1/" + ten(324), 0.0}, {"-1/" + ten(400), 0.0},
+        {"1/" + ten(4000), 0.0}, {ten(400) + "/3", HUGE_VAL}, {"-" + ten(400) + "/3", HUGE_VAL}, {ten(309), HUGE_VAL},
+        {ten(309) + "/7", 1.4285714285714286e308}, {"-" + ten(309) + "/7", -1.4285714285714286e308},
+        {ten(309) + "/3", HUGE_VAL}, {ten(700) + "/" + sevens(350), HUGE_VAL}, {ten(700) + "/" + sevens(400), 1.2857142857142857e300},
+        {sevens(400) + "/" + ten(400), 0.7777777777777778}, {"-" + sevens(400) + "/" + ten(401), -0.07777777777777778},
+        {sevens(400) + "/" + ten(715), 7.777777777777778e-316}, {ten(1000) + "/" + ten(692), 1e308},
+        {largest, DBL_MAX}, {std::string("-") + largest, -DBL_MAX}, {above, HUGE_VAL},
+        {std::string(largest) + "/" + largest, 1.0}, {std::string(above) + "/" + above, 1.0},
+        {"1/" + std::string(largest), 5.56268464626800346e-309}, {"999999999999999999/" + ten(309), 1e-291},
+        {"1234567890123456789/3", 411522630041152256.0}, {"1/1234567890123456789", 8.100000072900001e-19}};
+    const auto goes = [&](const VariableValue& value, const std::string& text, double number) {
+        const auto& scalar = value.scalar;
+        VariableSnapshot alone;
+        alone.values = {value};
+        const double off = std::max(4 * DBL_EPSILON * std::fabs(number), number == 0 ? 0 : 5e-324);
+        return value.exactText == text && accepted(alone, RAD) && !value.scalarIsExact &&
+               (number == HUGE_VAL ? !scalar.ok
+                                   : scalar.ok && scalar.approximate && std::fabs(scalar.approxVal - number) <= off);
+    };
+    for (const auto& c : edges) {
+        const std::string what = c.text.substr(0, 12) + "... (" + std::to_string(c.text.size()) + ")";
+        reader.asked = 0;
+        const bool kept = store.rotateAns({c.text, RAD}, nullptr);
+        const auto value = in(store.snapshot(DEG, reader), vpam::VAR_ANS);
+        check(kept && goes(value, c.text, c.number) && !reader.asked,
+              "S1-T06: the number of " + what + ": " + std::to_string(value.scalar.ok) + " " +
+                  std::to_string(value.scalar.approxVal));
+        // A file from before the repair: the scalar beside the text is a wrong 0, or an
+        // older value. The text says what was stored.
+        vpam::ExactVal zero;
+        zero.approximate = true;
+        for (const auto& wrong : {zero, vpam::ExactVal::fromInt(0), vpam::ExactVal::fromFrac(2, 3)}) {
+            const bool saved = store.store('C', {c.text, RAD}, &wrong) && store.save() && scalars.saveToFlash();
+            scalars.setVariable('C', vpam::ExactVal::fromInt(9));
+            VariableStore restarted(scalars);
+            const bool loaded = scalars.loadFromFlash() && restarted.load(RAD);
+            check(saved && loaded && goes(in(restarted.snapshot(RAD, reader), 'C'), c.text, c.number) &&
+                      accepted(restarted.snapshot(RAD, reader), RAD),
+                  "S1-T06: after a restart, beside a wrong number: " + what);
+        }
+    }
     std::filesystem::remove_all(folder);
 }
 } // namespace

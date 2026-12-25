@@ -16,6 +16,7 @@
 // See VariableStore.h.
 
 #include "VariableStore.h"
+#include "api/FractionText.h"
 
 #include <algorithm>
 #include <cmath>
@@ -70,8 +71,8 @@ std::optional<ExactVal> rationalScalar(const std::string& text) {
     }
     ExactVal out;
     out.approximate = true;
-    out.approxVal = std::strtod(text.substr(0, bar).c_str(), nullptr) /
-                    std::strtod(parts[1].c_str(), nullptr);
+    const double size = api::fractionNumber(parts[0], parts[1]);
+    out.approxVal = sign ? -size : size;
     return std::isfinite(out.approxVal) ? out : ExactVal::makeError("");
 }
 

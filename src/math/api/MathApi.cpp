@@ -19,6 +19,7 @@
  */
 
 #include "MathApi.h"
+#include "FractionText.h"
 #include "MathNames.h"
 #include "NodeShape.h"
 #include "NumberBounds.h"
@@ -246,17 +247,8 @@ struct Fraction {
             return std::nullopt;
         return out;
     }
-    // Not finite only if no double can hold it: both parts are divided by the same power
-    // of ten first, for either may be too long for a double when the fraction isn't.
-    double number() const {
-        const std::string scale = "e-" + std::to_string((up.size() + down.size()) / 2);
-        return std::strtod((up + scale).c_str(), nullptr) / std::strtod((down + scale).c_str(), nullptr);
-    }
-    // An engine divides doubles, so without this it may have no number.
-    bool partsFit() const {
-        return std::isfinite(std::strtod(up.c_str(), nullptr)) &&
-               std::isfinite(std::strtod(down.c_str(), nullptr));
-    }
+    // Not finite only if no double can hold it.
+    double number() const { return fractionNumber(up, down); }
 };
 // Is the text one number and nothing else, right or not: 007, +5, 1/-2, 1e5? A sign after
 // a digit is a subtraction, and that is an expression.
@@ -321,7 +313,7 @@ bool repeats(const VariableValue& value) {
     // An engine would read the text in its own way, and the scalar says something else.
     if (!fraction && numeral(value.exactText) && !rounded(value.exactText)) return false;
     if (value.quantity) return !scalar.ok;
-    if (!scalar.ok) return !fraction || !fraction->partsFit() || !std::isfinite(fraction->number());
+    if (!scalar.ok) return !fraction || !std::isfinite(fraction->number());
     if (!scalar.approximate) return fraction ? scalar.isRational() && equal(scalar, *fraction)
                                              : !scalar.isRational();
     if (!fraction) return true;

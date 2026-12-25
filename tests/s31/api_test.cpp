@@ -1121,6 +1121,10 @@ static void scalarMatrix() {
     check(near(huge + "/" + ten(399), 10.0) && !near(huge + "/" + ten(399), 42.0) &&
               near("-" + huge + "/3" + std::string(400, '0'), -1.0 / 3) && near(ten(1000) + "/" + ten(700), 1e300),
           "NB-02: both parts are too large, the fraction is not");
+    const auto none = [](const std::string& text) { return requested(noScalar(text.c_str())); };
+    check(!none("1/" + ten(309)) && !none("1/" + huge) && !none(huge + "/" + ten(399)) && none(huge + "/3") &&
+              none("-" + huge + "/3") && none(ten(700) + "/" + ten(350)),
+          "S1-T06: no scalar is only for a fraction that no double can hold, whatever its parts are");
     check(requested(noScalar("2+3*i")) && requested(noScalar("[1,2]")) &&
               requested(noScalar(huge.c_str())) && !requested(noScalar("1/3")) && !requested(noScalar("7")),
           "API-03: a real number that a double can hold has a scalar");
