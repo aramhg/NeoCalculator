@@ -2708,7 +2708,14 @@ namespace giac {
 	tmparg=abs(tmparg,contextptr);
 	tmpd=abs(tmpd,contextptr);
       }
-      lout.push_back(pow(simpl*out,nover2,contextptr)*pow(doubl,expnum,contextptr)*pow(recursive_normal(r2e(s,lv,contextptr),contextptr),nover2,contextptr)*pow(tmpd,expnum,contextptr)*pow(tmparg,-expnum,contextptr));
+      // NumOS: only a positive factor goes out: sqrt(5-x*sqrt(5)) is not sqrt(-sqrt(5))*sqrt(x-sqrt(5)),
+      // which is i*i times it for x<sqrt(5)
+      gen outer=simpl*out,inner=recursive_normal(r2e(s,lv,contextptr),contextptr);
+      if (is_strictly_positive(-outer,contextptr)){
+	outer=-outer;
+	inner=recursive_normal(-inner,contextptr);
+      }
+      lout.push_back(pow(outer,nover2,contextptr)*pow(doubl,expnum,contextptr)*pow(inner,nover2,contextptr)*pow(tmpd,expnum,contextptr)*pow(tmparg,-expnum,contextptr));
     }
     return subst(e,lin,lout,false,contextptr);
   }

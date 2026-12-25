@@ -2074,6 +2074,18 @@ namespace giac {
 	  tmpu=tmpu._VECTptr->front();
 	  if (expo.type==_INT_){ 
 	    if (is_linear_wrt(tmpu,gen_x,a,b,contextptr)){
+	      if (expo.val>0 && expo.val%2==0){
+		// NumOS: the new variable is a root, so it is not negative. sqrt(t^2) left here
+		// became -t instead of t at the next change of variable.
+		identificateur root("t_root");
+		gen t(root);
+		giac_assume(symb_superieur_egal(t,0),contextptr);
+		fx=subst(fu,makevecteur(u,gen_x),makevecteur(t,rdiv(pow(t,expo,contextptr)-b,a,contextptr)),false,contextptr);
+		fx=normalize_sqrt(eval(fx,1,contextptr),contextptr);
+		purgenoassume(t,contextptr);
+		fx=quotesubst(fx,t,gen_x,contextptr);
+		return true;
+	      }
 	      fx=complex_subst(fu,gen_x,rdiv(pow(gen_x,expo,contextptr)-b,a,contextptr),contextptr);
 	      return true;
 	    }

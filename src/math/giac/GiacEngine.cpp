@@ -1888,6 +1888,40 @@ giac::gen withoutAbs(giac::gen g, const giac::gen& variable, const giac::gen& po
     return g;
 }
 
+// A guard, not a proof: is the slope of the antiderivative the function, wherever both have a
+// value at some places? Giac can take the wrong branch of a root and says nothing.
+bool looksLikeAntiderivative(const giac::gen& formula, const giac::gen& function, const giac::gen& variable,
+                             bool realOnly, giac::context* ctx) {
+    int budget = 4096;
+    std::string other;
+    // With a parameter there is no number to compare. A sum of an unknown integral neither.
+    if (scanIdents(function, {&variable}, 0, budget, other, ctx) != IdentScan::Valid ||
+        !giac::lop(formula, giac::at_integrate).empty() || !giac::lop(formula, giac::at_rootof).empty())
+        return true;
+    const giac::gen slope = giac::eval(giac::derive(formula, variable, ctx), giac::eval_level(ctx), ctx);
+    if (giac::is_undef(slope)) return true;
+    int real = 0, usable = 0;
+    for (const double x : {-7.3, -2.6, -1.3, -0.61, -0.23, 0.17, 0.41, 0.77, 1.43, 2.7, 5.3, 11.9}) {
+        const auto at = [&](const giac::gen& g) { return measure(giac::subst(g, variable, giac::gen(x), false, ctx), ctx); };
+        const auto usual = [](const Measured& m) {
+            return m.number && std::isfinite(std::abs(m.value)) && std::isfinite(m.error) &&
+                   m.error < 1e-4 * std::abs(m.value);
+        };
+        const auto onAxis = [](const Measured& m) { return std::fabs(m.value.imag()) <= 8 * m.error + 1e-9 * std::abs(m.value); };
+        const Measured wanted = at(function);
+        if (!usual(wanted) || !onAxis(wanted)) continue;
+        ++real;
+        const Measured got = at(slope), value = at(formula);
+        // erf() of a complex number has no value here, and no use for one who asked for reals.
+        if (realOnly && (value.number ? !onAxis(value) : giac::has_i(formula))) continue;
+        ++usable;
+        if (usual(got) && std::abs(got.value - wanted.value) >
+                              1e-6 * std::abs(wanted.value) + 8 * (got.error + wanted.error))
+            return false;
+    }
+    return real == 0 || usable > 0;
+}
+
 // undef where the function has no derivative.
 giac::gen derivativeAt(const giac::gen& function, const giac::gen& variable, const giac::gen& derivative,
                        const giac::gen& point, bool realOnly, giac::context* ctx) {
@@ -2075,6 +2109,10 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                     if (!numericArea(out)) throw;
                 }
             }
+            if ((!details || details->lower.empty()) && !giac::is_undef(out) &&
+                !looksLikeAntiderivative(out, giac::eval(authored, giac::eval_level(ctx), ctx), variable,
+                                         !details || details->realOnly, ctx))
+                out = giac::symbolic(giac::at_integrate, giac::makesequence(authored, variable));
             // With rootof() in it, the area has neither a tree nor a number.
             if (giac::gen number; !giac::lop(out, giac::at_rootof).empty() && numericArea(number) &&
                                   isNumber(number, ctx))

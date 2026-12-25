@@ -424,15 +424,23 @@ void rootsOfSquares() {
              Case{"frac(sqrt(x),sqrt(x+1-2*sqrt(x)))", [](double x) { return std::sqrt(x) / std::fabs(std::sqrt(x) - 1); }},
              // ln(0) in it before: the root under it is a square after x=(t^2-1)/2
              Case{"frac(1,sqrt(x+1+sqrt(2*x+1)))", [](double x) { return 1 / std::sqrt(x + 1 + std::sqrt(2 * x + 1)); }},
+             // GIAC-22: the wrong sign of a root, so the slope of another function
+             Case{"sqrt(5-x*sqrt(5))", [](double x) { return std::sqrt(5 - x * std::sqrt(5.0)); }},
+             Case{"sqrt(5-sqrt(2*x+1))", [](double x) { return std::sqrt(5 - std::sqrt(2 * x + 1)); }},
+             Case{"sqrt(5-sqrt(x+frac(1,2)))", [](double x) { return std::sqrt(5 - std::sqrt(x + 0.5)); }},
+             Case{"sqrt(4-x+sqrt(2*x+1))", [](double x) { return std::sqrt(4 - x + std::sqrt(2 * x + 1)); }},
+             Case{"frac(1,sqrt(4-x-sqrt(x+frac(1,2))))", [](double x) { return 1 / std::sqrt(4 - x - std::sqrt(x + 0.5)); }},
+             Case{"x*sqrt(x+sqrt(9-2*x))", [](double x) { return x * std::sqrt(x + std::sqrt(9 - 2 * x)); }},
              // with a constant i before
              Case{"x*sqrt(x+sqrt(2*x+1))", [](double x) { return x * std::sqrt(x + std::sqrt(2 * x + 1)); }},
              Case{"frac(x,sqrt(x+1-sqrt(2*x+1)))", [](double x) { return x / std::sqrt(x + 1 - std::sqrt(2 * x + 1)); }}}) {
         const auto r = run(IntegralOp{ex(c.f), "x", {}, {}});
         const auto* v = std::get_if<Values>(&r.payload);
         const std::string text = v ? v->items[0].exactText : "0";
-        const auto there = GiacEngine::instance().evaluate(("evalf(subst(" + text + ",x=2.4))").c_str(), Angle::RAD);
+        const auto there = GiacEngine::instance().evaluate(("evalf(subst(" + text + ",x=0.8))").c_str(), Angle::RAD);
         check(there.exactText.find('i') == std::string::npos, std::string("a real antiderivative of ") + c.f + ": " + there.exactText);
         for (const double x : {0.3, 0.8, 2.4, 6.1}) {
+            if (!std::isfinite(c.value(x))) continue;
             const std::string at = std::to_string(x);
             const auto difference = GiacEngine::instance().evaluate(
                 ("evalf(subst(" + text + ",x=" + at + "+0.001)-subst(" + text + ",x=" + at + "-0.001))").c_str(), Angle::RAD);
