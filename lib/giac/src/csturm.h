@@ -73,6 +73,10 @@ namespace giac {
   gen complexroot(const gen & g,bool complexe,GIAC_CONTEXT);
   gen _complexroot(const gen & g,GIAC_CONTEXT);
   gen _realroot(const gen & g,GIAC_CONTEXT);
+  // NumOS: the different real roots of a polynomial with rational coefficients,
+  // w[0]!=0. 1: all of them, proven. 0: too much work, or a root that is no double.
+  // -1: a coefficient is not rational.
+  int numos_real_roots(const modpoly & w,vecteur & res);
   vecteur crationalroot(polynome & p,bool complexe);
   gen _crationalroot(const gen & g,GIAC_CONTEXT);
   gen _rationalroot(const gen & g,GIAC_CONTEXT);

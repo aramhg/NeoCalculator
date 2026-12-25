@@ -19,6 +19,7 @@
  */
 using namespace std;
 #include <cmath>
+#include <climits>
 #include <stdexcept>
 #include <map>
 #include "gen.h"
@@ -200,6 +201,208 @@ namespace giac {
       tmp=res;
     }
     return tmp;
+  }
+
+  // NumOS: isolation of the real roots of a polynomial with whole coefficients. The method
+  // (Vincent, Akritas, Strzebonski) is VAS_positive_roots of csturm.cc, from KhiCAS for
+  // Casio 1.4.9-57 (zcsturm.cc of 2022-04-27) and Giac 2.1.0 (2026-12-15), GPL-3.0-or-later.
+  // Different here: bounds are counted in bits and not in doubles, which end at 2^1023; the
+  // precision is relative to the root; the work has a limit; an interval that is not
+  // resolved is a failure and is not left out.
+
+  // The exact length of a whole number: mpz_sizeinbase of gmp_replacements.h counts the
+  // sign and the end of the text too.
+  static int numos_bits(const gen & g){
+#ifdef USE_GMP_REPLACEMENTS
+    if (g.type==_ZINT)
+      return mp_count_bits((mp_int *)g._ZINTptr);
+#endif
+    return sizeinbase2(g);
+  }
+
+  // The number of changes of sign in f, f[0]!=0. If there are any, its positive roots are
+  // below 2^expo: the local maximum quadratic bound of Akritas.
+  static int numos_variations(const modpoly & f,int & expo){
+    const int n=int(f.size()),lead=fastsign(f[0],context0);
+    int res=0,previous=1;
+    vector<int> sign(n),bits(n),used(n,1);
+    for (int i=0;i<n;++i){
+      sign[i]=lead*fastsign(f[i],context0);
+      if (!sign[i])
+	continue;
+      bits[i]=numos_bits(f[i]);
+      if (sign[i]<0){
+	int least=INT_MAX;
+	for (int j=i-1;j>=0;--j){
+	  if (sign[j]>0){
+	    const int top=bits[i]-bits[j]+1+used[j]++,d=i-j;
+	    least=std::min(least,top>0?(top+d-1)/d:-(-top/d));
+	  }
+	}
+	expo=res?std::max(expo,least):least;
+      }
+      res+=sign[i]!=previous;
+      previous=sign[i];
+    }
+    return res;
+  }
+
+  // The sign of p at a fraction or a whole number.
+  static int numos_sign_at(const modpoly & p,const gen & x){
+    const bool frac=x.type==_FRAC;
+    const gen num=frac?x._FRACptr->num:x,den=frac?x._FRACptr->den:gen(1);
+    gen value=p[0],power=1;
+    for (unsigned i=1;i<p.size();++i){
+      power=power*den;
+      value=value*num+p[i]*power;
+    }
+    return fastsign(value,context0);
+  }
+
+  static gen numos_power2(int n){
+    const gen p=pow(plus_two,absint(n));
+    return n<0?inv(p,context0):p;
+  }
+
+  static int numos_expo(const gen & x){ // 2^(res-1) < x < 2^(res+1)
+    return x.type==_FRAC?numos_bits(x._FRACptr->num)-numos_bits(x._FRACptr->den):numos_bits(x);
+  }
+
+  // The root of p between a and b, 0<=a, all of them above 2^low. A root that is a
+  // fraction can stay one, any other one becomes the nearest number in double precision.
+  static bool numos_refine(const modpoly & p,gen a,gen b,int low,vecteur & res,double & work){
+    int s=numos_sign_at(p,a);
+    if (!s) // a is another root
+      s=numos_sign_at(derivative(p),a);
+    if (is_strictly_greater(numos_power2(low),a,context0))
+      a=numos_power2(low);
+    const double n=double(p.size()),size=6*n*(sizeinbase2(p)/28+n*(56+numos_bits(a.type==_FRAC?a._FRACptr->den:a))/28+20);
+    for (;;){
+      if ((work-=size)<0)
+	return false;
+      const int ea=numos_expo(a),eb=numos_expo(b);
+      const gen middle=eb-ea>4?numos_power2((ea+eb)/2):(a+b)/2;
+      if (is_strictly_greater(a,(b-a)*numos_power2(56),context0)){
+	const int shift=64-numos_expo(middle);
+	const gen big=middle*numos_power2(shift);
+	const double root=std::ldexp(evalf_double(big.type==_FRAC?iquo(big._FRACptr->num,big._FRACptr->den):big,1,context0)._DOUBLE_val,-shift);
+	res.push_back(root);
+	return root<1e300 && root>1e-300;
+      }
+      const int here=numos_sign_at(p,middle);
+      if (!here){
+	res.push_back(middle);
+	return true;
+      }
+      (here==s?a:b)=middle;
+    }
+  }
+
+  // x=(a*y+b)/(c*y+d) with y>0 is a root when y is one of f
+  struct numos_vas_t {
+    gen a,b,c,d;
+    modpoly f;
+  };
+
+  // The positive roots of p, which has no multiple root and not the root 0.
+  static bool numos_positive_roots(const modpoly & p,vecteur & res,double & work){
+    int high,low;
+    if (!numos_variations(p,high))
+      return true;
+    modpoly r(p);
+    reverse(r.begin(),r.end());
+    numos_variations(r,low);
+    low=-low;
+    const numos_vas_t start={1,0,0,1,p};
+    vector<numos_vas_t> todo(1,start);
+    while (!todo.empty()){
+      numos_vas_t t=todo.back();
+      todo.pop_back();
+      modpoly & f=t.f;
+      const int n=int(f.size());
+      int expo;
+      const int v=numos_variations(f,expo);
+      if (!v)
+	continue;
+      if (v==1){
+	const gen one=t.b/t.d,other=is_zero(t.c)?numos_power2(high):t.a/t.c;
+	const bool up=is_strictly_greater(other,one,context0);
+	if (!numos_refine(p,up?one:other,up?other:one,low,res,work))
+	  return false;
+	continue;
+      }
+      if ((work-=0.5*n*n*(sizeinbase2(f)/28+8))<0)
+	return false;
+      r=f;
+      reverse(r.begin(),r.end());
+      numos_variations(r,expo);
+      if (expo<=0){ // no root below 2^-expo: y=2^-expo*(y+1)
+	const gen by=numos_power2(-expo);
+	gen power=1;
+	for (int i=n-2;i>=0;--i){
+	  power=power*by;
+	  f[i]=f[i]*power;
+	}
+	t.a=t.a*by; t.c=t.c*by;
+      }
+      else { // y=1/(y+1), for the roots below 1
+	r=taylor(r,1);
+	if (is_zero(r.back())) // the root y=1 is found just below
+	  r.pop_back();
+	const numos_vas_t below={t.b,t.a+t.b,t.d,t.c+t.d,r};
+	if (numos_variations(r,expo)) // so there are never more waiting than roots
+	  todo.push_back(below);
+      }
+      f=taylor(f,1);
+      t.b=t.a+t.b; t.d=t.c+t.d;
+      if (is_zero(f.back())){
+	res.push_back(t.b/t.d);
+	f.pop_back();
+      }
+      todo.push_back(t);
+    }
+    return true;
+  }
+
+  static bool numos_less(const gen & a,const gen & b){
+    return is_strictly_greater(b,a,context0);
+  }
+
+  // The different real roots of p, from the least one. 1: all of them, proven. 0: given up.
+  // -1: a coefficient is not a whole number or a fraction.
+  int numos_real_roots(const modpoly & w,vecteur & res){
+    for (unsigned i=0;i<w.size();++i){
+      if (!is_integer(w[i]) && !(w[i].type==_FRAC && is_integer(w[i]._FRACptr->num) && is_integer(w[i]._FRACptr->den)))
+	return -1;
+    }
+    modpoly p(w);
+    gen den;
+    lcmdeno(p,den,context0);
+    vecteur positive,negative;
+    bool zero=false;
+    for (;is_zero(p.back());zero=true)
+      p.pop_back();
+    const modpoly g=gcd(p,derivative(p),0);
+    if (g.size()>1)
+      p=operator_div(p,g,0);
+    lcmdeno(p,den,context0);
+    p=divvecteur(p,lgcd(p));
+    double work=2e8; // about the additions of digits
+    if (!numos_positive_roots(p,positive,work))
+      return 0;
+    for (int i=int(p.size())-2;i>=0;i-=2)
+      p[i]=-p[i];
+    if (!numos_positive_roots(p,negative,work))
+      return 0;
+    sort(positive.begin(),positive.end(),numos_less);
+    sort(negative.begin(),negative.end(),numos_less);
+    res.clear();
+    for (int i=int(negative.size())-1;i>=0;--i)
+      res.push_back(-negative[i]);
+    if (zero)
+      res.push_back(0);
+    res=mergevecteur(res,positive);
+    return 1;
   }
 #ifndef NO_NAMESPACE_GIAC
 } // namespace giac

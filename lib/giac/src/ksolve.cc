@@ -670,7 +670,7 @@ namespace giac {
   // NumOS: proot stops at fixed limits, made for roots near 1, and lost those of
   // x^3-x=10^15. Then all roots are improved together (Aberth), from circles whose sizes
   // are the slopes of the upper hull of the logarithms of the coefficients.
-  static vecteur numos_proot(const vecteur & v,bool complexmode,GIAC_CONTEXT){
+  static vecteur numos_proot(const vecteur & v,bool complexmode,bool unsure,GIAC_CONTEXT){
     vecteur res=proot(v,epsilon(contextptr));
     if (is_undef(res))
       return res;
@@ -679,7 +679,7 @@ namespace giac {
     vector<complex_double> w,z;
     vector<double> l;
     double value,size;
-    bool known=true,unsure=false;
+    bool known=true;
     for (int i=0;known && i<=d+int(res.size());++i){
       const gen g=i<=d?v[i]:res[i-d-1];
       const gen x=evalf_double(re(g,contextptr),1,contextptr),y=evalf_double(im(g,contextptr),1,contextptr);
@@ -952,9 +952,11 @@ namespace giac {
 	for (int k=0;k<deg;++k)
 	  munitroot.push_back(exp((1+2*k)*cst_pi/deg*cst_i,contextptr));
       }
+      int negatives=0;
       const_iterateur it=vtmp.begin(),itend=vtmp.end();
       for (;it!=itend;++it){
 	bool negatif=is_strictly_positive(-*it,contextptr);
+	negatives+=negatif;
 	gen tmp;
 	if (deg==2) 
 	  tmp=sqrt((negatif?-*it:*it),contextptr);
@@ -984,6 +986,16 @@ namespace giac {
 	  }
 	}
       }
+      // NumOS: the sign of a-sqrt(b) above is that of a rounded number, and x^4-10^12*x^2+1
+      // lost two roots; and delta_x can cancel the digits of a rounded root.
+      vecteur isolated;
+      if (!complexmode && w_translated.size()>2 && numos_real_roots(w_translated,isolated)==1){
+	bool wrong=isolated.size()!=vtmp.size() || (!is_zero(delta_x,contextptr) && has_num_coeff(newv));
+	for (unsigned i=0;i<isolated.size();++i)
+	  negatives-=isolated[i].type==_DOUBLE_?isolated[i]._DOUBLE_val<0:is_strictly_positive(-isolated[i],context0);
+	if ((wrong || negatives) && numos_real_roots(w,isolated)==1)
+	  newv=isolated;
+      }
       solve_ckrange(x,newv,isolate_mode,contextptr);
       v=mergevecteur(v,newv);
       return;
@@ -1003,7 +1015,7 @@ namespace giac {
     }
     if (d>2){
       if (has_num_coeff(w)){
-	newv=numos_proot(w,complexmode,contextptr);
+	newv=numos_proot(w,complexmode,false,contextptr);
 	solve_ckrange(x,newv,isolate_mode,contextptr);
 	v=mergevecteur(v,newv);
 	return;
@@ -1012,20 +1024,19 @@ namespace giac {
       if (!n){
 	if (debug_infolevel) // abs_calc_mode(contextptr)!=38)
 	  *logptr(contextptr) << gettext("Warning! Algebraic extension not implemented yet for poly ") << r2sym(w,lv,contextptr) << "\n";
-	gen w_orig;
-	w=*evalf((w_orig=r2sym(w,lv,contextptr)),1,contextptr)._VECTptr;
+	// NumOS: before the coefficients are rounded. w_orig was only asked after that.
+	const int isolated=complexmode?-1:numos_real_roots(w,newv);
+	if (isolated==1){
+	  solve_ckrange(x,newv,isolate_mode,contextptr);
+	  v=mergevecteur(v,newv);
+	  return;
+	}
+	w=*evalf(r2sym(w,lv,contextptr),1,contextptr)._VECTptr;
 	if (has_num_coeff(w)){ // FIXME: test is always true...
 #ifndef NO_STDEXCEPT
 	  try {
 #endif
-	    if (complexmode)
-	      newv=numos_proot(w,true,contextptr);
-	    else {
-	      if (lidnt(w_orig).empty() && !has_num_coeff(w))
-		newv=gen2vecteur(_realroot(makesequence(w_orig,epsilon(contextptr),at_evalf),contextptr));
-	      else 
-		newv=numos_proot(w,false,contextptr);
-	    }
+	    newv=numos_proot(w,complexmode,isolated==0,contextptr);
 	    solve_ckrange(x,newv,isolate_mode,contextptr);
 	    v=mergevecteur(v,newv);
 #ifndef NO_STDEXCEPT
@@ -1093,6 +1104,10 @@ namespace giac {
       newv.push_back(rdiv(minus_b+delta,two_a,contextptr));
       newv.push_back(rdiv(minus_b-delta,two_a,contextptr));
     }
+    // NumOS: the root of a large whole number can be rounded, and then 10^-20 became 0
+    vecteur isolated;
+    if (has_num_coeff(newv) && numos_real_roots(w,isolated)==1 && isolated.size()==newv.size())
+      newv=isolated;
     solve_ckrange(x,newv,isolate_mode,contextptr);
     v=mergevecteur(v,newv);
   }
