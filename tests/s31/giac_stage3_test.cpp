@@ -25,6 +25,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <sys/mman.h>
@@ -635,6 +636,94 @@ void principalValues() {
     }
 }
 
+// ── Large numbers and small differences ─────────────────────────────────
+// Roots of polynomials by a sign change, the others by hand, with 60 digits.
+
+// How many roots a polynomial has with complex values. Only the count is known here, so
+// an answer that has as many can still have a wrong one.
+void complexCounts(const std::vector<std::tuple<const char*, const char*, size_t>>& all) {
+    for (const auto& [left, right, count] : all) {
+        const std::string text = std::string(left) + " = " + right + " with complex values";
+        inCopy(text, [&, left = left, right = right, count = count] {
+            auto with = context();
+            with.domain = SolveDomainPolicy::RealAndComplex;
+            const auto r = run(SolveOp{{{ex(left), ex(right)}}, {"x"}}, with);
+            const std::string got = text + ": " + shown(r);
+            if (g_verbose) std::printf("     %s\n", got.c_str());
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            if (!set || set->kind == SolutionSetKind::Unsupported) return;
+            check(set->kind == SolutionSetKind::Solutions, "there is a root: " + got);
+            if (r.completeness == Completeness::Complete)
+                check(set->groups.size() == count, std::to_string(count) + " roots: " + got);
+        });
+    }
+}
+
+// Far from 0 a candidate can have a large residual and be a root, or be none.
+void farAndNone() {
+    judge({{"sqrt(x^2+10^30)", "x", none()}, {"e^x+10^30", "10^30", none()},
+           {"sqrt(x)+10^20", "10^20-1", none()}, {"sqrt(x-10^20)", "sqrt(1-x)", none()},
+           {"abs(x-10^20)+abs(x+10^20)", "10^20", none()},
+           {"sqrt(x+1)-sqrt(x)", "10^(0-10)", only({2.5e19L})},
+           {"(e^(2*x+1)-10^30)*sqrt(34-x)", "0", only({34})},       // the other factor is 0 at 34.04
+           {"(e^x-10^30)*sqrt(69-x)", "0", only({69})},
+           {"frac(x^2-10^40,x-10^20)", "0", only({-1e20L})}, {"frac(x^2-10^40,x-10^20)", "2*10^20", none()}});
+    complexCounts({{"x^3-x", "10^15", 3}, {"x^5-x", "10^20", 5}, {"x^8+x", "10^40", 8}, {"x^4-10^10*x+1", "0", 4}});
+    judge({{"x+y", "3*10^18"}, {"x*y", "2*10^36"}}, {{1e18L, 2e18L}, {2e18L, 1e18L}});
+}
+
+// numos_only_rounding(): an inner part is 0 but for rounding, and the whole is not.
+void innerRounding() {
+    judge({{"sqrt(x^3-x-10^15)", "0-1", none()},
+           {"sqrt(x^3-x-10^6)", "0-10^(0-3)", none()},
+           {"sqrt(x^5-x-10^15)+1", "0", none()},
+           {"abs(x^3-x-10^15)", "0-frac(1,10)", none()},
+           {"abs(x^3+6*x-4*10^28)+2", "0", none()},
+           {"abs(e^(5*x)-8*10^16)", "0-1", none()},
+           {"abs(e^(2*x+1)-10^20)+1", "0", none()},
+           {"frac(x^3-x-10^15,(x^3-x-10^15)^2)", "0", none()},
+           {"frac(x^3-x-10^6,(x^3-x-10^6)*(x-1))", "0", none()},
+           {"frac(e^(2*x)-10^30,x-15*ln(10))", "0", none()},
+           {"(x^3+3*x-4*10^18)*sqrt(1587401-x)", "0", only({1587401})}});   // the cubic is 0 at 1587401.05
+}
+
+// numos_proot(): two numbers near a double root are called two real roots.
+void nearlyDoubleFar() {
+    judge({{"(x^3+x-10^6)^2+10^(0-6)", "0", none()}, {"(x^3+2*x-10^10)^2+10^(0-6)", "0", none()},
+           {"(x^5+6*x-81*10^12)^2+1", "0", none()}});
+}
+
+// solve_numeric_check(): beside pi or sqrt(2) a complex root is dropped for its residual.
+void complexBesideConstants() {
+    complexCounts({{"x^3-sqrt(2)*x", "10^12", 3}, {"x^3-ln(2)*x", "10^12", 3}, {"x^4+pi*x", "10^20", 4}});
+}
+
+// solve_cleaned(): of a*x^n+b*x^m the factor x is taken for the one with the root.
+void complexTwoTerms() {
+    complexCounts({{"x^5+x", "0", 5}, {"x^5-2*x", "0", 5}, {"x^6", "5*x^2", 5}, {"x^10-3*x", "0", 10}});
+}
+
+// sameRawGroup(): numbers nearer than 10^(-12) are taken for one.
+void rootsJoined() {
+    judge({{"x^3+x^2", "10^(0-26)", only({-1, -1e-13L, 1e-13L})},
+           {"pi*x^3+x^2", "10^(0-26)", only({-1 / kPi, -1e-13L, 1e-13L})},
+           {"x^3-10^6*x^2+10^(0-20)", "0", only({-1e-13L, 1e-13L, 1e6L})}});
+}
+
+// A root that rounding puts outside of the domain is dropped, and nothing says so.
+void besideDomainEnd() {
+    judge({{"ln(10*x-5)", "0-108", only({0.5})}, {"ln(18*x+20)", "0-240", only({-10 / 9.0L})},
+           {"sqrt(x^3+6*x-3*10^23)", "0", only({66943295.0082169223L})},
+           {"sqrt(x^5+5*x-7*10^15)", "0", only({1475.77316159424093979L})}});
+}
+
+// Still judged by a fixed residual, or by a power that is 0 as a double.
+void fixedLimits() {
+    judge({{"x+10^(0-6)*sqrt(x)", "0", only({0})}, {"x+10^20*sqrt(x)", "1", only({1e-40L})},
+           {"frac(2^(x+1)-10^30,(2^(x+1)-10^30)^2)", "0", none()},
+           {"2^x", "2^(x+1)", none(), Angle::DEG}});
+}
+
 // These stay whole and right, whatever is repaired above.
 void controls() {
     const Real third = kPi / 3;
@@ -818,6 +907,14 @@ int main(int argc, char** argv) {
     group("families of roots", families);
     group("other equations and systems", moreEquations);
     group("principal values of complex numbers", principalValues);
+    group("roots far from 0, and numbers there that are none", farAndNone);
+    group("rounding of an inner part taken for a root", innerRounding);
+    group("two real roots of a polynomial that has none, far from 0", nearlyDoubleFar);
+    group("complex roots lost beside pi, sqrt(2) or ln(2)", complexBesideConstants);
+    group("complex roots of an equation with two terms", complexTwoTerms);
+    group("two roots joined because they are near", rootsJoined);
+    group("a root beside the end of a domain", besideDomainEnd);
+    group("fixed limits that are left", fixedLimits);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("S3-T10 roots beside a break", besideBreaks);

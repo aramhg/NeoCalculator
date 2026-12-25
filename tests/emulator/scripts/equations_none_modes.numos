@@ -1,0 +1,77 @@
+# The words for an empty answer after a change of mode, language and equation.
+wait 200
+set_equations_complex_policy real
+open_app Equations
+wait 60
+key ENTER
+key ENTER
+key e
+key pow
+key x
+key RIGHT
+key =
+key 0
+key ENTER
+key DOWN
+key DOWN
+key ENTER
+wait 120
+assert_equations_status no_solution
+# With complex values Giac only searches.
+key home
+wait 120
+set_equations_complex_policy complex
+open_app Equations
+wait 60
+assert_equations state list
+assert_equations epochs invalid
+key ENTER
+key ENTER
+key e
+key pow
+key x
+key RIGHT
+key =
+key 0
+key ENTER
+key DOWN
+key DOWN
+key ENTER
+wait 120
+assert_equations_status none_found
+assert_equations locale es
+wait 20
+assert_equations_status none_found
+assert_equations layout
+assert_equations locale fr
+wait 20
+assert_equations layout
+assert_equations locale en
+key toolbox
+wait 60
+assert_equations state steps
+key back
+wait 60
+assert_equations state result
+assert_equations_status none_found
+key AC
+wait 30
+# Another equation in its place.
+key UP
+key UP
+key ENTER
+key AC
+key x
+key +
+key 1
+key =
+key x
+key +
+key 2
+key ENTER
+key DOWN
+key DOWN
+key ENTER
+wait 120
+assert_equations_status no_solution
+assert_equations layout
