@@ -649,6 +649,119 @@ namespace giac {
     return res;
   }
 
+  // NumOS: the polynomial w at x, how large its terms are there, and the step of Newton.
+  // Far from 0 it is w/x^d in 1/x, which cannot overflow.
+  static complex_double numos_newton(const vector<complex_double> & w,const complex_double & x,double & value,double & size){
+    const int d=int(w.size())-1;
+    const bool far=std::abs(x)>1;
+    const complex_double by=far?1.0/x:x;
+    complex_double p=0,dp=0;
+    size=0;
+    for (int j=0;j<=d;++j){
+      const complex_double & c=w[far?d-j:j];
+      dp=dp*by+p;
+      p=p*by+c;
+      size=size*std::abs(by)+std::abs(c);
+    }
+    value=std::abs(p);
+    return far?x*p/(double(d)*p-by*dp):p/dp;
+  }
+
+  // NumOS: proot stops at fixed limits, made for roots near 1, and lost those of
+  // x^3-x=10^15. Then all roots are improved together (Aberth), from circles whose sizes
+  // are the slopes of the upper hull of the logarithms of the coefficients.
+  static vecteur numos_proot(const vecteur & v,bool complexmode,GIAC_CONTEXT){
+    vecteur res=proot(v,epsilon(contextptr));
+    if (is_undef(res))
+      return res;
+    const int d=int(v.size())-1;
+    const double exact=1e-11; // of the size of the terms
+    vector<complex_double> w,z;
+    vector<double> l;
+    double value,size;
+    bool known=true,unsure=false;
+    for (int i=0;known && i<=d+int(res.size());++i){
+      const gen g=i<=d?v[i]:res[i-d-1];
+      const gen x=evalf_double(re(g,contextptr),1,contextptr),y=evalf_double(im(g,contextptr),1,contextptr);
+      known=x.type==_DOUBLE_ && y.type==_DOUBLE_;
+      if (known)
+	(i<=d?w:z).push_back(complex_double(x._DOUBLE_val,y._DOUBLE_val));
+      if (known && i<=d){
+	size=std::abs(w[i]);
+	known=size<1e280 && (i || size!=0);
+	l.push_back(size==0?-1e300:std::log(size));
+      }
+    }
+    int good=0;
+    for (unsigned i=0;known && i<z.size();++i){
+      numos_newton(w,z[i],value,size);
+      good+=value<=exact*size;
+    }
+    if (known && good<d){
+      z.clear();
+      for (int i=0,next;i<d;i=next){
+	double slope=-1e300;
+	next=d;
+	for (int j=i+1;j<=d;++j){
+	  if (l[j]!=-1e300 && (l[j]-l[i])/(j-i)>=slope){
+	    slope=(l[j]-l[i])/(j-i);
+	    next=j;
+	  }
+	}
+	for (int j=i;j<next;++j) // not symmetric, or conjugate points stay so
+	  z.push_back(slope==-1e300?complex_double(0,0):std::polar(std::exp(slope),0.7+i+2*M_PI*j/(next-i)));
+      }
+      bool moved=true;
+      for (int step=0;moved && step<200;++step){
+	moved=false;
+	for (int i=0;i<d;++i){
+	  const complex_double newton=numos_newton(w,z[i],value,size);
+	  if (value<=1e-16*size)
+	    continue;
+	  complex_double others=0;
+	  for (int j=0;j<d;++j){
+	    if (z[j]!=z[i])
+	      others+=1.0/(z[i]-z[j]);
+	  }
+	  const complex_double by=newton/(1.0-newton*others);
+	  if (!(std::abs(by)<1e300)) // a point where the slope is 0
+	    z[i]*=complex_double(1.01,0.01);
+	  else
+	    z[i]-=by;
+	  moved=moved || !(std::abs(by)<=1e-15*std::abs(z[i]));
+	}
+      }
+      good=0;
+      res.clear();
+      const bool isreal=is_zero(im(v,contextptr),contextptr);
+      for (int i=0;i<d;++i){
+	numos_newton(w,z[i],value,size);
+	if (!(value<=exact*size))
+	  continue;
+	++good;
+	// Of a polynomial with real coefficients a root that is not real has its conjugate.
+	bool pair=!isreal;
+	for (int j=0;j<d;++j)
+	  pair=pair || std::abs(z[j]-std::conj(z[i]))<std::abs(z[i]-std::conj(z[i]));
+	res.push_back(pair?gen(z[i].real(),z[i].imag()):gen(z[i].real()));
+	if (pair && !complexmode){
+	  numos_newton(w,z[i].real(),value,size);
+	  unsure=unsure || value<=1e-14*size; // two real roots or none, rounding hides it
+	}
+      }
+    }
+    if (good<d || unsure) // the answer must not be called complete
+      *logptr(contextptr) << gettext("Roots of a polynomial can be missing, switching to approx. solutions") << "\n";
+    if (complexmode)
+      return res;
+    vecteur real; // as real_proot, but is_real takes 10^-12*i for 0
+    for (unsigned i=0;i<res.size();++i){
+      if (is_real(res[i],contextptr) && !is_strictly_greater(abs(im(res[i],contextptr),contextptr),1e-6*abs(res[i],contextptr),contextptr))
+	real.push_back(res[i]);
+    }
+    return real;
+  }
+
   // inner solver
   void in_solve(const gen & e,const identificateur & x,vecteur &v,int isolate_mode,GIAC_CONTEXT){
     if (has_op(e,*at_equal) || has_op(e,*at_equal2)){
@@ -890,10 +1003,7 @@ namespace giac {
     }
     if (d>2){
       if (has_num_coeff(w)){
-	if (complexmode)
-	  newv=proot(w,epsilon(contextptr));
-	else
-	  newv=real_proot(w,epsilon(contextptr),contextptr);
+	newv=numos_proot(w,complexmode,contextptr);
 	solve_ckrange(x,newv,isolate_mode,contextptr);
 	v=mergevecteur(v,newv);
 	return;
@@ -909,12 +1019,12 @@ namespace giac {
 	  try {
 #endif
 	    if (complexmode)
-	      newv=proot(w,epsilon(contextptr));
+	      newv=numos_proot(w,true,contextptr);
 	    else {
 	      if (lidnt(w_orig).empty() && !has_num_coeff(w))
 		newv=gen2vecteur(_realroot(makesequence(w_orig,epsilon(contextptr),at_evalf),contextptr));
 	      else 
-		newv=real_proot(w,epsilon(contextptr),contextptr);
+		newv=numos_proot(w,false,contextptr);
 	    }
 	    solve_ckrange(x,newv,isolate_mode,contextptr);
 	    v=mergevecteur(v,newv);
@@ -1715,6 +1825,220 @@ namespace giac {
     return expr;
   }
 
+  // NumOS: the checks of the candidates below compared the residual with 1e-6 and
+  // 1e-8. In double precision that of a true root is only small beside the terms it
+  // is made of: e^(2*x+1)=10^30 lost its root. The three functions below tell rounding
+  // from a candidate that is not a root; they run only over the old limits.
+
+  // The value of a real expression of whole numbers and roots, each root to 2^-bits.
+  // False: something else is inside. undef: divided by 0.
+  static bool numos_algebraic_value(const gen & g,int bits,gen & value,int depth,GIAC_CONTEXT){
+    if (g.type==_INT_ || g.type==_ZINT || g.type==_FRAC){
+      value=g;
+      return g.type!=_FRAC || (is_integer(g._FRACptr->num) && is_integer(g._FRACptr->den));
+    }
+    if (g.type!=_SYMB || depth>32)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    if (u==at_plus || u==at_prod){
+      const vecteur v=gen2vecteur(f);
+      value=u==at_plus?0:1;
+      for (unsigned i=0;i<v.size();++i){
+	gen one;
+	if (!numos_algebraic_value(v[i],bits,one,depth+1,contextptr))
+	  return false;
+	value=u==at_plus?value+one:value*one;
+      }
+      return true;
+    }
+    if (u!=at_neg && u!=at_inv && u!=at_sqrt && u!=at_pow)
+      return false;
+    gen a=f,expo=u==at_sqrt?gen(fraction(1,2)):gen(u==at_inv?-1:1);
+    if (u==at_pow){
+      if (f.type!=_VECT || f._VECTptr->size()!=2)
+	return false;
+      a=f._VECTptr->front(); expo=f._VECTptr->back();
+    }
+    gen n=expo,d=1;
+    if (expo.type==_FRAC){
+      n=expo._FRACptr->num; d=expo._FRACptr->den;
+    }
+    if (n.type!=_INT_ || d.type!=_INT_ || absint(n.val)>32 || d.val<1 || d.val>16)
+      return false;
+    if (!numos_algebraic_value(a,bits,value,depth+1,contextptr))
+      return false;
+    if (is_undef(value))
+      return true;
+    // Whole numbers this long take too much time.
+    const gen top=value.type==_FRAC?value._FRACptr->num:value,bottom=value.type==_FRAC?value._FRACptr->den:gen(1);
+    if (absint(n.val)*(sizeinbase2(top)+sizeinbase2(bottom))>20000)
+      return false;
+    if (u==at_neg){
+      value=-value;
+      return true;
+    }
+    if (d.val>1){
+      if (!is_positive(value,contextptr))
+	return false;
+      gen scale=pow(plus_two,bits),num=iquo(top*pow(scale,d.val),bottom);
+      if (d.val==2)
+	num=isqrt(num);
+      else {
+	mpz_t root;
+	num.uncoerce();
+	mpz_init(root);
+	const bool ok=mp_root_n(num._ZINTptr,d.val,&root)==MP_OKAY;
+	num=gen(root);
+	mpz_clear(root);
+	if (!ok)
+	  return false;
+      }
+      value=num/scale;
+    }
+    if (n.val<0 && is_exactly_zero(value))
+      value=undef;
+    else
+      value=pow(value,n.val);
+    return true;
+  }
+
+  // A value in double precision and how far rounding can take it. False: not known,
+  // as beside a pole. x stands for a root found by a search, or is not inside.
+  static bool numos_rounding(const gen & g,const gen & x,const gen & root,gen & value,double & err,int depth,GIAC_CONTEXT){
+    err=0;
+    if (g==x && root.type==_DOUBLE_){
+      value=root; err=std::abs(root._DOUBLE_val)*epsilon(contextptr);
+      return true;
+    }
+    if (g.type==_INT_){ // stays whole, as the exponent of a negative number
+      value=g; err=0;
+      return true;
+    }
+    gen exact,better;
+    if (g.type==_SYMB && numos_algebraic_value(g,256,exact,0,contextptr) && numos_algebraic_value(g,512,better,0,contextptr)){
+      if (is_undef(better))
+	return false;
+      // Only what falls with the precision is left of 0.
+      if (is_strictly_greater(pow(plus_two,64)*abs(better-exact,contextptr),abs(better,contextptr),contextptr))
+	better=0;
+      value=evalf_double(better,1,contextptr);
+      if (value.type!=_DOUBLE_)
+	return false;
+      err=1e-15*std::abs(value._DOUBLE_val);
+      return err<1e285;
+    }
+    // The logarithm of a whole number too large for a double.
+    if (g.type==_SYMB && g._SYMBptr->sommet==at_ln && numos_algebraic_value(g._SYMBptr->feuille,256,exact,0,contextptr) &&
+	is_integer(exact) && is_strictly_positive(exact,contextptr) && sizeinbase2(exact)>1000){
+      const int shift=sizeinbase2(exact)-64;
+      const gen top=evalf_double(iquo(exact,pow(plus_two,shift)),1,contextptr);
+      if (top.type!=_DOUBLE_)
+	return false;
+      value=std::log(top._DOUBLE_val)+shift*std::log(2.0);
+      err=1e-15*value._DOUBLE_val;
+      return true;
+    }
+    vecteur v; vector<double> verr;
+    const bool isfunc=g.type==_SYMB;
+    bool several=false;
+    if (isfunc){
+      const gen & f=g._SYMBptr->feuille;
+      several=f.type==_VECT;
+      const vecteur args=several?*f._VECTptr:vecteur(1,f);
+      if (depth>32)
+	return false;
+      for (unsigned i=0;i<args.size();++i){
+	gen one; double onerr;
+	if (args[i].type==_VECT)
+	  return false;
+	if (!numos_rounding(args[i],x,root,one,onerr,depth+1,contextptr)){
+	  err=onerr;
+	  return false;
+	}
+	// A constant that may be 0, as ln(6)-ln(2)-ln(3): times a large x it proves nothing,
+	// in no other form either. err<0 tells so.
+	if (g._SYMBptr->sommet==at_prod && root.type==_DOUBLE_ && onerr>0 && !contains(args[i],x) &&
+	    !is_strictly_greater(abs(one,contextptr),8*onerr,contextptr)){
+	  err=-1;
+	  return false;
+	}
+	v.push_back(one); verr.push_back(onerr);
+      }
+    }
+    // Every i-th argument moved by its error; the first time none is.
+    double size=0;
+    for (int i=-1;i<int(v.size());++i){
+      if (i>=0 && verr[i]==0)
+	continue;
+      vecteur w(v);
+      if (i>=0)
+	w[i]+=gen(verr[i]);
+      const gen here=evalf_double(isfunc?symbolic(g._SYMBptr->sommet,several?gen(w,g._SYMBptr->feuille.subtype):w.front()):g,1,contextptr);
+      if (here.type!=_DOUBLE_ && here.type!=_CPLX)
+	return false;
+      if (i<0)
+	value=here;
+      const gen far=evalf_double(abs(i<0?here:here-value,contextptr),1,contextptr);
+      if (far.type!=_DOUBLE_ || !(far._DOUBLE_val<1e300))
+	return false;
+      if (i<0)
+	err=1e-15*(size=far._DOUBLE_val);
+      else
+	err+=far._DOUBLE_val;
+    }
+    if (!isfunc)
+      return true;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    if (u==at_plus || u==at_prod || u==at_neg)
+      return true;
+    const bool divides=u==at_inv || (u==at_pow && v.size()==2 && is_positive(-v[1],contextptr));
+    return 8*err<size || (size<=1 && !divides);
+  }
+
+  // Is the residual of e at x=sol only rounding? Then sol is a root.
+  static bool numos_only_rounding(const gen & e,const gen & x,const gen & sol,GIAC_CONTEXT){
+    gen first,second; double err;
+    const bool found=sol.type==_DOUBLE_;
+    if (!complex_mode(contextptr) && numos_rounding(sol,x,sol,first,err,0,contextptr) &&
+	is_strictly_greater(abs(im(first,contextptr),contextptr),8*err,contextptr))
+      return false;
+    const gen at=subst(e,x,sol,false,contextptr);
+    if (!found && numos_algebraic_value(at,256,first,0,contextptr) && numos_algebraic_value(at,512,second,0,contextptr)){
+      // The residual of a root falls with the precision, any other one stays.
+      if (is_undef(first) || is_undef(second))
+	return false;
+      return is_exactly_zero(first) || is_strictly_greater(abs(first,contextptr),pow(plus_two,64)*abs(second,contextptr),contextptr);
+    }
+    // Large terms can cancel and hide the rest, so a simpler form is asked too. Not with
+    // many roots inside: that can take hours.
+    bool known=false;
+    for (int i=0;i<2;++i){
+      if (i==1 && lvarfracpow(at).size()>6)
+	break;
+      gen value;
+      if (!numos_rounding(i==0?(found?e:at):(found?ratnormal(e,contextptr):recursive_normal(at,contextptr)),x,sol,value,err,0,contextptr)){
+	if (err<0)
+	  return false;
+	continue;
+      }
+      if (is_strictly_greater(abs(value,contextptr),8*err,contextptr))
+	return false;
+      known=true;
+    }
+    return known;
+  }
+
+  // evalf of sqrt(10^30+1)-10^15 is wrong, its terms cancel. Such a root becomes a number.
+  static gen numos_accurate(const gen & sol,const gen & x,GIAC_CONTEXT){
+    gen number; double err;
+    if (sol.type!=_SYMB || !numos_rounding(sol,x,sol,number,err,0,contextptr))
+      return sol;
+    const gen size=abs(number,contextptr);
+    const bool wrong=is_strictly_greater(abs(evalf_double(sol,1,contextptr)-number,contextptr),1e-9*size,contextptr);
+    return wrong && is_greater(1e-12*size,err,contextptr)?number:sol;
+  }
+
   static vecteur solve_numeric_check(const gen & e,const gen & x,const vecteur & sol,GIAC_CONTEXT){
     if (is_undef(sol))
       return sol;
@@ -1728,15 +2052,20 @@ namespace giac {
       tmp=_evalf(makesequence(tmp,100),contextptr);
 #endif
       tmp=evalf_double(tmp,1,contextptr);
+      gen one=sol[i];
       vecteur tmpid=lidnt(tmp); // find identifiers introduced by all_trig_sols=true
       for (unsigned j=0;j<tmpid.size();++j){
-	if (!equalposcomp(eid,tmpid[j]))
+	if (!equalposcomp(eid,tmpid[j])){
 	  tmp=subst(tmp,tmpid[j],0,false,contextptr);
+	  one=subst(one,tmpid[j],0,false,contextptr);
+	}
       }
       tmp=evalf_double(tmp,1,contextptr);
       // the following test accepts undef, otherwise we might miss some solutions
       if ((tmp.type>_CPLX ) || is_greater(1e-6,abs(tmp,contextptr),contextptr))
 	res.push_back(sol[i]);
+      else if (numos_only_rounding(e,x,one,contextptr))
+	res.push_back(one==sol[i]?numos_accurate(one,x,contextptr):sol[i]);
     }
     return res;
   }
@@ -1978,6 +2307,11 @@ namespace giac {
 		res.push_back(evalf(*it,1,contextptr));
 	      else
 		res.push_back(*it);
+	      continue;
+	    }
+	    if ((tmp.type==_DOUBLE_ || tmp.type==_CPLX || is_undef(tmp)) && !is_zero(tmp,contextptr) &&
+		numos_only_rounding(e_check,x,*it,contextptr)){
+	      res.push_back(numos_accurate(*it,x,contextptr));
 	      continue;
 	    }
 	    if (is_undef(tmp))
