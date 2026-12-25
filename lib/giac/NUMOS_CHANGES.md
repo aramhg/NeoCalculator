@@ -255,3 +255,19 @@ Known limits:
 
 Tests: `longFractions()` in `tests/s31/giac_service_test.cpp`.
 GPL-3.0-or-later provenance is unchanged.
+
+## The eighth of a turn in degrees (`kusual.cc`)
+
+`sqrt()` writes `sqrt(a+a*sin(u))` as `sqrt(2a)*|cos(u/2-pi/4)|`, and `atan()` writes
+`atan((1+tan(u))/(1-tan(u)))` as `atan(tan(pi/4+u))`. Both took `pi/4` in radians also in
+degrees: `sqrt(1+sin(20))` was 1.39596 in place of 1.15846. `numos_eighth_turn()` gives it
+in the unit of the angle mode. Radians are unchanged.
+
+Known and not changed here: in degrees Giac also mixes units when it goes between complex
+exponentials, hyperbolic functions, logarithms and `sin`/`cos`: `cosh(i*sqrt(2))`,
+`re(e^(i*sqrt(2)))`, `re((-2)^sqrt(2))` and `im(ln(1+i))` are wrong. Its commands
+`acos2atan`, `shift_phase` and `ataninv2atan`, which the calculator does not call, add
+`pi/2` in radians too.
+
+Tests: `halfAngleInDegrees()` in `tests/s31/giac_stage3_test.cpp` and `eighthTurns()` in
+`tests/s31/giac_service_test.cpp`. GPL-3.0-or-later provenance is unchanged.

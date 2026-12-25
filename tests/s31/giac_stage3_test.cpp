@@ -724,6 +724,51 @@ void fixedLimits() {
            {"2^x", "2^(x+1)", none(), Angle::DEG}});
 }
 
+// The value of an expression, with 9 digits, or its form if there is a name in it.
+struct Shown {
+    const char* text;
+    Real number;
+    const char* form = "";
+    Angle angle = Angle::RAD;
+    bool simplify = true;
+};
+void values(const std::vector<Shown>& all) {
+    for (const auto& one : all) {
+        const std::string text = std::string(one.text) + (one.angle == Angle::DEG ? " in degrees" : "");
+        inCopy(text, [&] {
+            const Operation op = one.simplify ? Operation(TransformOp{AlgebraTransform::Simplify, ex(one.text)})
+                                              : Operation(EvaluateOp{ex(one.text)});
+            const auto r = run(op, context(one.angle));
+            const auto* v = std::get_if<Values>(&r.payload);
+            if (!v) return check(false, text + told(r));
+            const auto& got = v->items[0];
+            if (*one.form) return check(got.exactText == one.form, text + ": " + got.exactText + ", not " + one.form);
+            const std::string& shown = got.approximateText.empty() ? got.exactText : got.approximateText;
+            if (one.number == one.number)
+                check(same(std::strtold(shown.c_str(), nullptr), one.number), text + ": " + got.exactText + " ~" + shown);
+        });
+    }
+}
+
+// sqrt(1+sin(t)) = sqrt(2)*|cos(t/2-pi/4)|: pi/4 is in radians there and t in degrees.
+// atan((1+tan(t))/(1-tan(t))) = atan(tan(pi/4+t)) has the same pi/4.
+void halfAngleInDegrees() {
+    values({{"sqrt(1+sin(20))", 1.15845593067913840822L, "", Angle::DEG, false},
+            {"sqrt(1-sin(20))", 0.81115957534527771051L, "", Angle::DEG, false},
+            {"sqrt(1+sin(20))", 1.15845593067913840822L, "", Angle::DEG},
+            {"sqrt(1+cos(60))", 1.22474487139158904910L, "", Angle::DEG, false},
+            {"sqrt(3-3*sin(200))", 2.00650453026636231L, "", Angle::DEG, false},
+            {"sqrt(1/2+sin(20)/2)", 0.81915204428899178L, "", Angle::DEG},
+            {"atan((1+tan(10))/(1-tan(10)))", 55.0L, "", Angle::DEG, false},
+            {"atan((tan(70)+1)/(tan(70)-1))", 65.0L, "", Angle::DEG, false},
+            {"atan((tan(10)-1)/(tan(10)+1))", -35.0L, "", Angle::DEG},
+            {"atan((1+tan(1/10))/(1-tan(1/10)))", 0.88539816339744831L, "", Angle::RAD, false},
+            {"sqrt(1+sin(1/3))", 1.15203936425634008982L, "", Angle::RAD, false}});
+    // With the unknown in the angle: sqrt(1+sin(x)) = 1 at x = 0 and 180.
+    judge({{"sqrt(1+sin(x))", "1", repeated({{0, 180}}), Angle::DEG},
+           {"atan((1+tan(x))/(1-tan(x)))", "55", repeated({{10, 180}}), Angle::DEG}});
+}
+
 // These stay whole and right, whatever is repaired above.
 void controls() {
     const Real third = kPi / 3;
@@ -915,6 +960,7 @@ int main(int argc, char** argv) {
     group("two roots joined because they are near", rootsJoined);
     group("a root beside the end of a domain", besideDomainEnd);
     group("fixed limits that are left", fixedLimits);
+    group("sqrt(1+sin(t)) in degrees", halfAngleInDegrees);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("S3-T10 roots beside a break", besideBreaks);

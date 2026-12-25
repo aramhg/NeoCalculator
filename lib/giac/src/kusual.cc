@@ -648,6 +648,12 @@ double my_atan(double arg) {
 }
 
   
+  // NumOS: pi/4 as an argument of sin or tan, in the unit of the angle mode
+  static gen numos_eighth_turn(GIAC_CONTEXT){
+    if (angle_radian(contextptr))
+      return cst_pi/4;
+    return angle_degree(contextptr)?45:50;
+  }
   gen atan(const gen & e0,GIAC_CONTEXT){
 #if 0
     if (e0.type==_FLOAT_){
@@ -833,15 +839,15 @@ double my_atan(double arg) {
       gen test=(1+t)/(1-t);
       test=ratnormal(e/test,contextptr);
       if (is_one(test))
-	return atan(symb_tan(cst_pi/4+atan(t,contextptr)),contextptr);
+	return atan(symb_tan(numos_eighth_turn(contextptr)+atan(t,contextptr)),contextptr);
       if (is_minus_one(test))
-	return -atan(symb_tan(cst_pi/4+atan(t,contextptr)),contextptr);
+	return -atan(symb_tan(numos_eighth_turn(contextptr)+atan(t,contextptr)),contextptr);
       test=(-1+t)/(1+t);
       test=ratnormal(e/test,contextptr);
       if (is_one(test))
-	return atan(symb_tan(-cst_pi/4+atan(t,contextptr)),contextptr);
+	return atan(symb_tan(-numos_eighth_turn(contextptr)+atan(t,contextptr)),contextptr);
       if (is_minus_one(test))
-	return -atan(symb_tan(-cst_pi/4+atan(t,contextptr)),contextptr);
+	return -atan(symb_tan(-numos_eighth_turn(contextptr)+atan(t,contextptr)),contextptr);
     }
     return symb_atan(e);
   }
@@ -1453,9 +1459,9 @@ double my_atan(double arg) {
 	  gen a,b;
 	  if (is_linear_wrt(e,vi,a,b,contextptr)){
 	    if (a==b)
-	      return sqrt(2*a,contextptr)*abs(cos(vi._SYMBptr->feuille/2-cst_pi/4,contextptr),contextptr);
+	      return sqrt(2*a,contextptr)*abs(cos(vi._SYMBptr->feuille/2-numos_eighth_turn(contextptr),contextptr),contextptr);
 	    if (a==-b)
-	      return sqrt(-2*a,contextptr)*abs(sin(vi._SYMBptr->feuille/2-cst_pi/4,contextptr),contextptr);
+	      return sqrt(-2*a,contextptr)*abs(sin(vi._SYMBptr->feuille/2-numos_eighth_turn(contextptr),contextptr),contextptr);
 	  }
 	}
       } // end loop on vars

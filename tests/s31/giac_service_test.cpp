@@ -2106,6 +2106,25 @@ void longFractions() {
     check(std::chrono::steady_clock::now() - start < std::chrono::seconds(1), "a nested number over the range ends");
 }
 
+// The pi/4 in two rules of Giac is an angle: 45 in degrees.
+void eighthTurns() {
+    const auto exact = [](const char* text, Angle angle) {
+        const auto result = run(EvaluateOp{ex(text)}, context(angle));
+        const auto* values = std::get_if<Values>(&result.payload);
+        return values ? values->items[0].exactText : told(result);
+    };
+    for (const auto& [text, expected] : std::vector<std::pair<const char*, const char*>>{
+             {"sqrt(1+sin(20))", "sqrt(2)*cos(35)"},
+             {"sqrt(1-sin(20))", "sqrt(2)*sin(35)"},
+             {"atan((1+tan(10))/(1-tan(10)))", "55"},
+             {"atan((tan(10)-1)/(tan(10)+1))", "-35"}}) {
+        const std::string got = exact(text, Angle::DEG);
+        check(got == expected, std::string("in degrees ") + text + " is " + expected + ", not " + got);
+    }
+    const std::string radians = exact("sqrt(1+sin(20))", Angle::RAD);
+    check(radians == "-sqrt(2)*cos(10-pi/4)", "radians stay: " + radians);   // the cosine is negative
+}
+
 }  // namespace
 
 int main() {
@@ -2118,6 +2137,7 @@ int main() {
         evaluation();
         variables();
         longFractions();
+        eighthTurns();
         lostValues();
         sampledNames();
         nestedDeeply();
