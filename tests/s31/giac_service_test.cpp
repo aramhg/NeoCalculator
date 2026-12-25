@@ -1372,7 +1372,9 @@ void rootsAreChecked() {
     for (const auto& [left, right] : {std::pair("e^x", "1"), std::pair("e^x", "0-1"), std::pair("2^x", "8"),
                                       std::pair("e^(2*x)-3*e^x+2", "0"), std::pair("x*(e^x-1)", "0"),
                                       std::pair("re(x)", "2"), std::pair("im(x)", "2"), std::pair("arg(x)", "1"),
-                                      std::pair("x*conj(x)", "1"), std::pair("x^i", "2")}) {
+                                      std::pair("x*conj(x)", "1"), std::pair("x^i", "2"),
+                                      std::pair("x^(frac(3,2))", "0-1"), std::pair("x^(frac(3,2))", "i"),
+                                      std::pair("x^(frac(3,2))", "0-i"), std::pair("sqrt(x^3)", "i")}) {
         const auto found = roots({{left, right}}, {"x"}, complex);
         check(found.result.completeness != Completeness::Complete,
               std::string("S3-07: not all complex roots of ") + left + " = " + right + ": " + found.all);
@@ -1392,6 +1394,60 @@ void rootsAreChecked() {
                 const std::string text = std::string("S3-07: ") + one.f + ", " + one.g + ": " + found.all + told(found.result);
                 check(found.all.find(one.lost) != std::string::npos, text);
                 if (one.count) check(found.set && found.set->groups.size() == one.count, text);
+            }
+    }
+    // Systems, against roots known without Giac. No root may be wrong, "complete" may not lose
+    // one, and "no roots" may not be said where there are some. Among them the ones that
+    // were broken: written out, gsolve() had "no roots" where a root is only a number.
+    {
+        const auto judge = [&](const std::string& f, const std::string& g, const std::vector<std::pair<double, double>>& real,
+                               bool all) {
+            for (const bool swapped : {false, true}) {
+                const auto found = roots({{swapped ? g.c_str() : f.c_str(), "0"}, {swapped ? f.c_str() : g.c_str(), "0"}},
+                                         {"x", "y"});
+                std::vector<std::pair<double, double>> got;
+                if (found.set && found.set->kind == S::Solutions)
+                    for (const auto& group : found.set->groups) {
+                        const auto number = [](const auto& v) {
+                            return v.hasApproximateReal ? v.approximateReal : std::strtod(v.exactText.c_str(), nullptr);
+                        };
+                        got.emplace_back(number(group.values[0]), number(group.values[1]));
+                    }
+                const auto has = [](const auto& list, const auto& pair) {
+                    return std::any_of(list.begin(), list.end(), [&](const auto& other) {
+                        return std::fabs(other.first - pair.first) + std::fabs(other.second - pair.second) < 1e-6;
+                    });
+                };
+                const std::string text = "S3-07: " + f + " = 0, " + g + " = 0: " + found.all + told(found.result);
+                for (const auto& pair : got) check(has(real, pair), "a wrong root, " + text);
+                const bool complete = found.result.completeness == Completeness::Complete;
+                const bool none = found.set && found.set->kind == S::NoSolution;
+                for (const auto& pair : real) {
+                    if (complete || none) check(has(got, pair), "a root lost, " + text);
+                    if (all) check(has(got, pair), "a root not found, " + text);
+                }
+            }
+        };
+        const auto three = roots({{"z+y^2-3*y", "0"}, {"y*z-1", "0"}, {"(z+2)*(x-1)", "0"}}, {"x", "y", "z"});
+        check(three.result.completeness != Completeness::Complete && (!three.set || three.set->kind != S::NoSolution),
+              "S3-07: three unknowns, not proven" + told(three.result));
+        const double p = 1.3247179572447460, q = 1.1673039782614187;
+        judge("x^3-x-1", "x*y-1", {{p, 1 / p}}, true);
+        judge("x^3-x-1", "x*y+5*y-1", {{p, 1 / (p + 5)}}, true);
+        judge("x^3-x-1", "(y-1)*(x+5)", {{p, 1}}, true);
+        judge("x^5-x-1", "(y-1)*(x+3)", {{q, 1}}, true);
+        judge("(x-1)*(y-1)", "y^3-y-1", {{1, p}}, false);
+        judge("x^3-x-1", "x*y+2", {{p, -2 / p}}, false);
+        judge("x^4-x-1", "x*y-3", {{1.2207440846057595, 3 / 1.2207440846057595}, {-0.72449195900051562, -3 / 0.72449195900051562}}, false);
+        judge("(x-1)*(y+1)", "y+2*x^2+2*x+1", {{1, -5}, {0, -1}, {-1, -1}}, true);
+        // Generated: a line and a parabola through known points, written as a product and not.
+        for (int a = -3; a <= 3; ++a)
+            for (int b = a + 1; b <= 3; b += 2) {
+                const auto n = [](int v) { return "(" + (v < 0 ? "0-" + std::to_string(-v) : std::to_string(v)) + ")"; };
+                const std::string line = "y-(x+1)";
+                judge("y-(x^2-x*" + n(a + b - 1) + "+" + n(a * b + 1) + ")", line, {{a, a + 1}, {b, b + 1}}, true);
+                judge("(x-" + n(a) + ")*(x-" + n(b) + ")", line, {{a, a + 1}, {b, b + 1}}, true);
+                judge("(x-" + n(a) + ")*(y-" + n(b) + ")", line, {{a, a + 1}, {b - 1, b}}, a != b - 1);
             }
     }
     // A steep root is a root.

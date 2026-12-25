@@ -2850,6 +2850,58 @@ bool isPolynomial(const giac::gen& g, int depth = 0) {
     return two && function == giac::at_pow && inner._VECTptr->back().type == giac::_INT_ && inner._VECTptr->back().val >= 0 && all(1);
 }
 
+// A principal root of more than a line, or a power p/q of it, loses roots on the way:
+// x^(3/2) = -1 has two beside the positive axis, and Giac gives none.
+bool branchedRoot(const giac::gen& g, const std::vector<giac::gen>& variables, giac::context* ctx) {
+    if (g.type != giac::_SYMB || !isRoot(g) && !g.is_symb_of_sommet(giac::at_pow)) return false;
+    const giac::gen& inner = g._SYMBptr->feuille;
+    const bool two = inner.type == giac::_VECT && inner._VECTptr->size() == 2;
+    const giac::gen base = two ? inner._VECTptr->front() : inner;
+    int budget = kSolveWalkBudget;
+    if (!containsAnyVariable(base, variables, 0, budget)) return false;
+    if (g.is_symb_of_sommet(giac::at_pow) && two) {
+        const giac::gen power = giac::eval(inner._VECTptr->back(), 1, ctx);
+        if (power.type == giac::_INT_) return false;
+        if (power.type != giac::_FRAC || !giac::is_one(power._FRACptr->num)) return true;
+    }
+    if (!isPolynomial(base)) return true;
+    for (const auto& variable : variables) {
+        budget = kSolveWalkBudget;
+        if (containsAnyVariable(giac::ratnormal(giac::eval(giac::derive(base, variable, ctx), 1, ctx), ctx), variables, 0, budget))
+            return true;
+    }
+    return false;
+}
+
+// Among complex numbers e^x = 1 has the roots 2*k*pi*i, and Giac gives 0. So do the other
+// functions that are made of e^x: cosh(x) = 2, 2^x = 8, x^x = 2. re(x) = 2 is true on a
+// whole line, and x*conj(x) = 1 on a circle.
+bool repeatsInComplex(const giac::gen& g, const std::vector<giac::gen>& variables, giac::context* ctx, int depth = 0) {
+    if (depth > kWalkMaxDepth) return true;
+    if (g.type == giac::_VECT)
+        return std::any_of(g._VECTptr->begin(), g._VECTptr->end(), [&](const giac::gen& child) {
+            return repeatsInComplex(child, variables, ctx, depth + 1);
+        });
+    if (g.type != giac::_SYMB) return false;
+    const auto& function = g._SYMBptr->sommet;
+    const giac::gen& inner = g._SYMBptr->feuille;
+    int budget = kSolveWalkBudget;
+    if ((function == giac::at_exp || function == giac::at_sinh || function == giac::at_cosh || function == giac::at_tanh ||
+         function == giac::at_re || function == giac::at_im || function == giac::at_conj || function == giac::at_arg ||
+         function == giac::at_abs || function == giac::at_sign) &&
+        containsAnyVariable(inner, variables, 0, budget))
+        return true;
+    if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
+        containsAnyVariable(inner._VECTptr->back(), variables, 0, budget))
+        return true;
+    // x^i = 2 as well.
+    if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
+        giac::has_i(inner._VECTptr->back()) && containsAnyVariable(inner._VECTptr->front(), variables, 0, budget))
+        return true;
+    return branchedRoot(g, variables, ctx) || repeatsInComplex(inner, variables, ctx, depth + 1);
+}
+
+
 // Giac solves for a general value of the other names: 1/a for a*x = 1, sqrt(a) for x^2 = a,
 // and no root for |x| = a. One answer is true for every value of them only if they are
 // nowhere but in the constant part of linear equations: x+a = 3.
@@ -2865,7 +2917,7 @@ bool dependsOnNames(const giac::vecteur& equations, const std::vector<giac::gen>
             continue;
         if (!isPolynomial(left) || !isPolynomial(right)) return true;
         for (const auto& variable : variables)
-            if (hasNames(giac::ratnormal(giac::derive(difference, variable, ctx), ctx))) return true;
+            if (hasNames(giac::ratnormal(giac::eval(giac::derive(difference, variable, ctx), 1, ctx), ctx))) return true;
     }
     return false;
 }
@@ -2924,34 +2976,6 @@ bool farBeside(const giac::gen& lhs, const giac::gen& rhs, const giac::vecteur& 
     return far && !together;
 }
 
-// Among complex numbers e^x = 1 has the roots 2*k*pi*i, and Giac gives 0. So do the other
-// functions that are made of e^x: cosh(x) = 2, 2^x = 8, x^x = 2. re(x) = 2 is true on a
-// whole line, and x*conj(x) = 1 on a circle.
-bool repeatsInComplex(const giac::gen& g, const std::vector<giac::gen>& variables, int depth = 0) {
-    if (depth > kWalkMaxDepth) return true;
-    if (g.type == giac::_VECT)
-        return std::any_of(g._VECTptr->begin(), g._VECTptr->end(), [&](const giac::gen& child) {
-            return repeatsInComplex(child, variables, depth + 1);
-        });
-    if (g.type != giac::_SYMB) return false;
-    const auto& function = g._SYMBptr->sommet;
-    const giac::gen& inner = g._SYMBptr->feuille;
-    int budget = kSolveWalkBudget;
-    if ((function == giac::at_exp || function == giac::at_sinh || function == giac::at_cosh || function == giac::at_tanh ||
-         function == giac::at_re || function == giac::at_im || function == giac::at_conj || function == giac::at_arg ||
-         function == giac::at_abs || function == giac::at_sign) &&
-        containsAnyVariable(inner, variables, 0, budget))
-        return true;
-    if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
-        containsAnyVariable(inner._VECTptr->back(), variables, 0, budget))
-        return true;
-    // x^i = 2 as well.
-    if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
-        giac::has_i(inner._VECTptr->back()) && containsAnyVariable(inner._VECTptr->front(), variables, 0, budget))
-        return true;
-    return repeatsInComplex(inner, variables, depth + 1);
-}
-
 struct RawSolutionGroup {
     std::vector<giac::gen> values;
     std::vector<double> realOrder;
@@ -2972,6 +2996,61 @@ bool unwrapSingleValue(const giac::gen& raw, const giac::gen& variable,
     if (!splitEquality(value, lhs, rhs)) return true;
     if (lhs == variable) { value = rhs; return true; }
     if (rhs == variable) { value = lhs; return true; }
+    return false;
+}
+
+// ratnormal() leaves (x-y)-1 as it is until it is evaluated.
+giac::gen reduced(const giac::gen& g, giac::context* ctx) {
+    return giac::ratnormal(giac::eval(g, 1, ctx), ctx);
+}
+
+bool isLinearSystem(const giac::vecteur& equations, const std::vector<giac::gen>& variables, giac::context* ctx) {
+    for (const auto& equation : equations) {
+        giac::gen left, right;
+        splitEquality(equation, left, right);
+        if (!isPolynomial(left) || !isPolynomial(right)) return false;
+        for (const auto& variable : variables) {
+            const giac::gen factor = reduced(giac::derive(left - right, variable, ctx), ctx);
+            int budget = kSolveWalkBudget;
+            if (containsAnyVariable(factor, variables, 0, budget)) return false;
+        }
+    }
+    return true;
+}
+
+// Two polynomial equations of which one gives an unknown outright: y in y+3*x^2+x+3 = 0.
+// Put into the other, it leaves one polynomial in one unknown, whose roots are all there
+// are. added: the pairs. False: the system has no such shape.
+bool solveByElimination(const giac::vecteur& equations, const std::vector<giac::gen>& variables, bool complex,
+                        giac::vecteur& added, giac::context* ctx) {
+    if (equations.size() != 2 || variables.size() != 2) return false;
+    giac::vecteur differences;
+    for (const auto& equation : equations) {
+        giac::gen left, right;
+        splitEquality(equation, left, right);
+        if (!isPolynomial(left) || !isPolynomial(right)) return false;
+        differences.push_back(reduced(left - right, ctx));
+    }
+    for (int i = 0; i < 2; ++i)
+        for (int v = 0; v < 2; ++v) {
+            const giac::gen factor = reduced(giac::derive(differences[i], variables[v], ctx), ctx);
+            if (hasNames(factor) || giac::is_zero(factor)) continue;
+            const giac::gen &out = variables[v], &kept = variables[1 - v];
+            const giac::gen value = reduced(out - differences[i] / factor, ctx);
+            const giac::gen one = reduced(giac::subst(differences[1 - i], out, value, false, ctx), ctx);
+            int budget = kSolveWalkBudget;
+            if (!containsAnyVariable(one, {kept}, 0, budget)) return !giac::is_zero(one);   // no roots, or a line of them
+            const giac::vecteur roots = giac::solve(one, kept, complex ? 1 : 0, ctx);
+            for (const auto& found : roots) {
+                giac::gen root;
+                if (!unwrapSingleValue(found, kept, root)) return false;
+                giac::vecteur pair(2);
+                pair[1 - v] = root;
+                pair[v] = reduced(giac::subst(value, kept, root, false, ctx), ctx);
+                added.push_back(giac::gen(pair, giac::_LIST__VECT));
+            }
+            return true;
+        }
     return false;
 }
 
@@ -3284,7 +3363,7 @@ StructuredSolveResult runStructuredSolve(
 
         if(containsTrig || (policy==SolveDomainPolicy::RealAndComplex &&
                             std::any_of(equationGens.begin(),equationGens.end(),
-                                        [&](const giac::gen& e){return repeatsInComplex(e,variables);})))
+                                        [&](const giac::gen& e){return repeatsInComplex(e,variables,ctx);})))
             result.coverage=SolveCoverage::Representatives;
         if(containsTrig && equations.size()==1 && variables.size()==1 && policy==SolveDomainPolicy::RealOnly &&
            tryPeriodicSolve(ctx,authoredLeft,authoredRight,variables.front(),authoredInDegrees,generation,result))return result;
@@ -3331,16 +3410,25 @@ StructuredSolveResult runStructuredSolve(
                 // expressions. Fed raw equalities, nonlinear systems lost roots
                 // (y=x^2,y=3x -> only (0,0)) or produced relations. Authored
                 // equalities in equationGens stay untouched for verification.
-                giac::vecteur differences;
-                differences.reserve(equationGens.size());
-                // Written out: gsolve() loses a factor of a product, in one order of
-                // the equations. (x-3)*(y+2) = 0, y+3*x^2+x+3 = 0 had "no roots".
-                for (const auto& equation : equationGens)
-                    differences.push_back(giac::expand(giac::equal2diff(equation), ctx));
-                raw = giac::gsolve(
-                    differences, giac::vecteur(variables.begin(), variables.end()),
-                    policy == SolveDomainPolicy::RealAndComplex,
-                    /*evalf_after=*/0, ctx);
+                // gsolve() loses roots: of a product in one order of the equations, and of
+                // written out ones where a root is only a number. So it is asked both ways,
+                // and the roots of both are checked in the equations as they were written.
+                giac::vecteur differences, expanded;
+                for (const auto& equation : equationGens) {
+                    differences.push_back(giac::equal2diff(equation));
+                    expanded.push_back(giac::expand(differences.back(), ctx));
+                }
+                const giac::vecteur names(variables.begin(), variables.end());
+                const bool complex = policy == SolveDomainPolicy::RealAndComplex;
+                raw = giac::gsolve(differences, names, complex, /*evalf_after=*/0, ctx);
+                if (!isLinearSystem(equationGens, variables, ctx)) {
+                    const giac::vecteur other = giac::gsolve(expanded, names, complex, /*evalf_after=*/0, ctx);
+                    raw.insert(raw.end(), other.begin(), other.end());
+                    giac::vecteur outright;
+                    // Nothing else says that no root of a system was lost.
+                    if (solveByElimination(equationGens, variables, complex, outright, ctx)) raw = outright;
+                    else searched = true;
+                }
             }
         } catch (...) {
             giac::complex_mode(oldComplex, ctx);
