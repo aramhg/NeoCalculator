@@ -28,6 +28,7 @@
 #include <stdexcept>
 #include <sstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <chrono>
 #include <array>
@@ -194,17 +195,63 @@ struct CallGuard {
     bool entered() const { return ok; }
 };
 
+// An exception leaves Giac in the middle of its work: with complex_mode() on, or with a value
+// for a name of its own whose text is already freed. Both would spoil the next request.
+class ContextKeeper {
+public:
+    explicit ContextKeeper(giac::context* ctx)
+        : _ctx(ctx), _exceptions(std::uncaught_exceptions()) {
+        for (size_t i = 0; i < std::size(kSwitches); ++i) _switches[i] = ctx->globalptr->*kSwitches[i];
+        for (size_t i = 0; i < std::size(kNumbers); ++i) _numbers[i] = ctx->globalptr->*kNumbers[i];
+        if (!ctx->tabptr) return;
+        for (const auto& entry : *ctx->tabptr) _names.push_back(entry.first);
+    }
+    ~ContextKeeper() {
+        if (std::uncaught_exceptions() <= _exceptions) return;
+        for (size_t i = 0; i < std::size(kSwitches); ++i) _ctx->globalptr->*kSwitches[i] = _switches[i];
+        for (size_t i = 0; i < std::size(kNumbers); ++i) _ctx->globalptr->*kNumbers[i] = _numbers[i];
+        if (!_ctx->tabptr) return;
+        // By the address: a name can be freed, so it is not compared with others.
+        for (auto it = _ctx->tabptr->begin(); it != _ctx->tabptr->end();)
+            it = std::find(_names.begin(), _names.end(), it->first) == _names.end() ? _ctx->tabptr->erase(it)
+                                                                                     : std::next(it);
+    }
+    ContextKeeper(const ContextKeeper&) = delete;
+    ContextKeeper& operator=(const ContextKeeper&) = delete;
+
+private:
+    using G = giac::global;
+    // What the algorithms of Giac change for a while and set back at their end.
+    static constexpr bool G::*kSwitches[] = {
+        &G::_expand_re_im_, &G::_do_lnabs_, &G::_eval_abs_, &G::_eval_equaltosto_, &G::_integer_mode_,
+        &G::_complex_mode_, &G::_escape_real_, &G::_complex_variables_, &G::_increasing_power_, &G::_approx_mode_,
+        &G::_local_eval_, &G::_withsqrt_, &G::_all_trig_sol_, &G::_atan_tan_no_floor_, &G::_keep_acosh_asinh_,
+        &G::_keep_algext_};
+    static constexpr int G::*kNumbers[] = {
+        &G::_xcas_mode_, &G::_calc_mode_, &G::_decimal_digits_, &G::_scientific_format_, &G::_angle_mode_,
+        &G::_series_flags_, &G::_step_infolevel_, &G::_prog_eval_level_val, &G::_eval_level, &G::_max_sum_sqrt_,
+        &G::_max_sum_add_};
+
+    giac::context* _ctx;
+    bool _switches[std::size(kSwitches)];
+    int _numbers[std::size(kNumbers)];
+    std::vector<const char*> _names;
+    int _exceptions;
+};
+
 // Captures cout/cerr/logptr during parse+eval so parser and engine
 // messages become MathEngineResult::diagnostic instead of leaking to the
 // console (the legacy bridge does the same for [STEP_OUTPUT]).
 struct DiagnosticCapture {
     giac::context* ctx;
+    ContextKeeper keeper;   // the last to go, so it finds everything else put back
     std::ostringstream buf;
     std::streambuf* oldCout;
     std::streambuf* oldCerr;
     std::ostream* oldLog;
     explicit DiagnosticCapture(giac::context* c)
         : ctx(c),
+          keeper(c),
           oldCout(std::cout.rdbuf(buf.rdbuf())),
           oldCerr(std::cerr.rdbuf(buf.rdbuf())),
           oldLog(giac::logptr(c)) {
@@ -1947,6 +1994,7 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                 }
             } else {
                 try {
+                    const ContextKeeper keeper(ctx);
                     out = details && !details->lower.empty()
                               ? compactNumber(giac::_integrate(giac::makesequence(authored, variable, places[1],
                                                                                   places[2]), ctx), ctx)

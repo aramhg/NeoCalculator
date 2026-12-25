@@ -641,6 +641,11 @@ void realIntegrands(const Integral& integral) {
             const auto r = run(IntegralOp{ex(f), "x", ex("0-1"), ex("1")}, complexAllowed);
             check(r.payload.index() == 1 || r.diagnostics.code != MathErrorCode::None, std::string("it ends: ") + f);
         }
+        // Giac was left in the middle of it, with complex values on.
+        const auto after = run(EvaluateOp{ex("abs(x)")});
+        const auto* v = std::get_if<Values>(&after.payload);
+        check(v && v->items[0].exactText == "abs(x)", "and it leaves nothing behind: " +
+              (v ? v->items[0].exactText : std::string()));
     }
 
     const auto complex = [&](const char* f, const char* a, const char* b) {
