@@ -18,6 +18,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 using namespace numos;
@@ -1358,9 +1359,29 @@ void rootsAreChecked() {
         check(!found.set || found.set->kind != S::NoSolution,
               std::string("S3-07: not \"no roots\" for ") + f + told(found.result));
     }
+    // A steep root is a root.
+    for (const auto& [left, right, near] :
+         {std::tuple("(x-20)*e^x", "1", 20.000000002), std::tuple("(x-3)*e^(5*x)", "1", 3.0000003059),
+          std::tuple("(x-4)*e^(5*x)", "1", 4.00000000206), std::tuple("(x-1)*e^(20*x)", "3", 1.00000000618),
+          std::tuple("e^(x^2)*(x-5)", "1", 5.0000000000139)}) {
+        const auto found = roots({{left, right}}, {"x"});
+        bool there = false;
+        if (found.set)
+            for (const auto& group : found.set->groups) {
+                const auto& r = group.values[0];
+                const double n = std::strtod((r.approximateText.empty() ? r.exactText : r.approximateText).c_str(), nullptr);
+                there = there || std::fabs(n - near) < 1e-8;
+            }
+        check(there, std::string("S3-07: a steep root of ") + left + " = " + right + ": " + found.all + told(found.result));
+    }
+    {
+        const auto waves = roots({{"e^x*sin(x)", "1"}}, {"x"});
+        check(waves.set && waves.set->groups.size() >= 7, "S3-07: e^x*sin(x) = 1: " + waves.all);
+    }
     // 3 is 0/0, however a number beside it rounds.
     for (const auto& [left, right] : {std::pair("frac(ln(4-x),x-3)", "5"), std::pair("frac(ln(4-x),sin(x-3))", "0-2"),
-                                      std::pair("frac(ln(4-x),sin(x-3))", "100"), std::pair("frac(sin(x-3),ln(4-x))", "5")}) {
+                                      std::pair("frac(ln(4-x),sin(x-3))", "100"), std::pair("frac(sin(x-3),ln(4-x))", "5"),
+                                      std::pair("frac(ln(4-x),(x-3)^2)", "5")}) {
         const auto found = roots({{left, right}}, {"x"});
         bool three = false;
         if (found.set)

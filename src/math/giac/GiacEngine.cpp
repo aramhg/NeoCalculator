@@ -2895,24 +2895,33 @@ bool hasOtherNames(const giac::gen& value, const giac::vecteur& known) {
 }
 
 // Whether a number found by a search is no root: on both sides of it the two sides are far
-// apart. ln(4-x)/(x-3) = 5 gives 3, where 0/0 is written with rounded numbers and the
-// sides differ by 6 on either side.
+// apart, and do not come together on the way to it. ln(4-x)/(x-3) = 5 gives 3, where 0/0 is
+// written with rounded numbers and the sides differ by 6 however near one comes. Beside a
+// steep root, x*e^x = 20*e^x+1, they differ as much but a tenth as much ten times nearer.
 bool farBeside(const giac::gen& lhs, const giac::gen& rhs, const giac::vecteur& variables,
                const giac::vecteur& values, giac::context* ctx) {
+    bool far = true, together = true;
     for (const double side : {-1.0, 1.0}) {
-        giac::vecteur at;
-        for (const auto& value : values) {
-            const giac::gen number = giac::evalf_double(value, 1, ctx);
-            if (number.type != giac::_DOUBLE_) return false;
-            at.push_back(giac::gen(number._DOUBLE_val + side * 1e-7 * (1 + std::fabs(number._DOUBLE_val))));
+        double apart[2], size = 1;
+        for (const int near : {0, 1}) {
+            giac::vecteur at;
+            for (const auto& value : values) {
+                const giac::gen number = giac::evalf_double(value, 1, ctx);
+                if (number.type != giac::_DOUBLE_) return false;
+                const double step = (near ? 1e-8 : 1e-7) * (1 + std::fabs(number._DOUBLE_val));
+                at.push_back(giac::gen(number._DOUBLE_val + side * step));
+            }
+            std::complex<double> left, right;
+            if (!complexValue(giac::eval(giac::subst(lhs, variables, at, false, ctx), 1, ctx), left, ctx) ||
+                !complexValue(giac::eval(giac::subst(rhs, variables, at, false, ctx), 1, ctx), right, ctx))
+                return false;
+            apart[near] = std::abs(left - right);
+            if (!near) size += std::abs(left) + std::abs(right);
         }
-        std::complex<double> left, right;
-        if (!complexValue(giac::eval(giac::subst(lhs, variables, at, false, ctx), 1, ctx), left, ctx) ||
-            !complexValue(giac::eval(giac::subst(rhs, variables, at, false, ctx), 1, ctx), right, ctx) ||
-            std::abs(left - right) <= 0.01 * (1 + std::abs(left) + std::abs(right)))
-            return false;
+        far = far && apart[0] > 0.01 * size;
+        together = together && apart[1] < 0.5 * apart[0];
     }
-    return true;
+    return far && !together;
 }
 
 struct RawSolutionGroup {
