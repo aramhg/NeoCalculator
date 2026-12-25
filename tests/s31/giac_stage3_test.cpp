@@ -724,6 +724,78 @@ void fixedLimits() {
            {"2^x", "2^(x+1)", none(), Angle::DEG}});
 }
 
+// A true root r is put back into the equation, and where a power of it is over the largest double
+// the two sides are infinite: the root is dropped, and the answer is still called proven.
+// The first four said Partial before the roots were proven, the others were wrong then too.
+void droppedByOverflow() {
+    judge({{"x^5+x", "10^309", only({6.3095734448019324943e61L})}, {"x^3+x", "10^309", only({1e103L})},
+           {"x^5+x", "10^309", only({6.3095734448019324943e61L}), Angle::DEG},
+           {"x^6", "10^309+x", only({-3.1622776601683793320e51L, 3.1622776601683793320e51L})},
+           {"x^7", "6*10^45*x^6+2", only({6e45L})}, {"x^3", "10^155*x^2+1", only({1e155L})},
+           {"x^20", "6*10^15*x^19+2", only({-0.15325500648158459017L, 6e15L})}});
+}
+
+// Real roots that were wrong or incomplete before they were isolated in whole numbers. The
+// roots are from an exact Sturm sequence.
+void provenRoots() {
+    for (const Case& one : std::initializer_list<Case>{
+             {"x^5-2*(1000*x-1)^2", "0", only({0.000999999977639321475L, 0.001000000022360681025L, 125.991438318411148L})},
+             {"x^3-3*x+2+10^(0-60)", "0", only({-2})}, {"(x-10^9)^3-x", "0", only({1000001000.000333333L})},
+             {"x^5+x", "10^300", only({1e60L})}, {"x^20+x", "10^300", only({-1e15L, 1e15L})}})
+        judge(one, true);
+}
+
+// The value of an expression, with 9 digits, or its form if there is a name in it.
+struct Shown {
+    const char* text;
+    Real number;
+    const char* form = "";
+    Angle angle = Angle::RAD;
+    bool simplify = true;
+};
+void values(const std::vector<Shown>& all) {
+    for (const auto& one : all) {
+        const std::string text = std::string(one.text) + (one.angle == Angle::DEG ? " in degrees" : "");
+        inCopy(text, [&] {
+            const Operation op = one.simplify ? Operation(TransformOp{AlgebraTransform::Simplify, ex(one.text)})
+                                              : Operation(EvaluateOp{ex(one.text)});
+            const auto r = run(op, context(one.angle));
+            const auto* v = std::get_if<Values>(&r.payload);
+            if (!v) return check(false, text + told(r));
+            const auto& got = v->items[0];
+            if (*one.form) return check(got.exactText == one.form, text + ": " + got.exactText + ", not " + one.form);
+            const std::string& shown = got.approximateText.empty() ? got.exactText : got.approximateText;
+            if (one.number == one.number)
+                check(same(std::strtold(shown.c_str(), nullptr), one.number), text + ": " + got.exactText + " ~" + shown);
+        });
+    }
+}
+
+// simplify_parts(): it came with the numbers of one cyclotomic field. Each part is simplified
+// alone, and equal parts are not taken together after it.
+void partsLeftApart() {
+    values({{"sqrt(x+1)*(sin(frac(2*pi,9))^2+cos(frac(2*pi,9))^2)-sqrt(x+1)", NAN, "0"},
+            {"sqrt(x+1)*(sin(frac(pi,7))^2+cos(frac(pi,7))^2)-sqrt(x+1)", NAN, "0"},
+            {"x*(tan(frac(2*pi,17))-frac(sin(frac(2*pi,17)),cos(frac(2*pi,17))))", NAN, "0"},
+            {"x*(tan(frac(7*pi,45))-frac(sin(frac(7*pi,45)),cos(frac(7*pi,45))))", NAN, "0"}});
+}
+
+// simplify() with a square root beside sines of parts of pi. The first two ended before, or
+// were refused; the last one stops the program by its stack.
+void simplifyWithoutEnd() {
+    values({{"x*frac(tan(frac(5*pi,18))+sqrt(2),sin(frac(7*pi,36))-sqrt(3))", NAN},
+            {"x*frac(tan(frac(13*pi,36))+1,cos(frac(pi,9))-sqrt(3))", NAN},
+            {"(cos(frac(pi,10))+pi)^4", 280.555037179585602L}});
+}
+
+// sqrt(1+sin(t)) = sqrt(2)*|cos(t/2-pi/4)|: pi/4 is in radians there and t in degrees.
+void halfAngleInDegrees() {
+    values({{"sqrt(1+sin(20))", 1.15845593067913840822L, "", Angle::DEG, false},
+            {"sqrt(1-sin(20))", 0.81115957534527771051L, "", Angle::DEG, false},
+            {"sqrt(1+sin(20))", 1.15845593067913840822L, "", Angle::DEG},
+            {"sqrt(1+cos(60))", 1.22474487139158904910L, "", Angle::DEG, false}});
+}
+
 // These stay whole and right, whatever is repaired above.
 void controls() {
     const Real third = kPi / 3;
@@ -915,6 +987,11 @@ int main(int argc, char** argv) {
     group("two roots joined because they are near", rootsJoined);
     group("a root beside the end of a domain", besideDomainEnd);
     group("fixed limits that are left", fixedLimits);
+    group("a proven root dropped where its power is over the largest double", droppedByOverflow);
+    group("equal parts that simplify() leaves apart", partsLeftApart);
+    group("simplify() without an end beside sines of parts of pi", simplifyWithoutEnd);
+    group("sqrt(1+sin(t)) in degrees", halfAngleInDegrees);
+    group("real roots proven in whole numbers", provenRoots);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("S3-T10 roots beside a break", besideBreaks);
