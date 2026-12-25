@@ -545,6 +545,37 @@ void equations() {
     expect(roots({{"x+y", "1"}, {"x+y", "2"}}, {"x", "y"}), S::NoSolution, C::Complete, "", "parallel lines");
     const auto transcendental = roots({{"e^x", "y"}, {"y", "2"}}, {"x", "y"});
     check(!transcendental.set || transcendental.result.completeness != C::Complete, "a system with e^x is not proven complete");
+    // GIAC-14: 0 is a root by its exact value, and a number found beside it is 0 only if no
+    // other root is there.
+    const auto beside = [](const char* left, const char* right, std::vector<double> wanted) {
+        const auto found = roots({{left, right}}, {"x"});
+        std::vector<double> near;
+        if (found.set)
+            for (const auto& group : found.set->groups) {
+                const auto& root = group.values[0];
+                const double number = std::strtod((root.approximateText.empty() ? root.exactText : root.approximateText).c_str(), nullptr);
+                if (std::fabs(number) < 0.1) near.push_back(number);
+            }
+        std::sort(near.begin(), near.end());
+        bool same = near.size() == wanted.size();
+        for (size_t i = 0; same && i < near.size(); ++i) same = std::fabs(near[i] - wanted[i]) <= 1e-5 * std::fabs(wanted[i]);
+        std::string all;
+        for (const double number : near) {
+            char one[40];
+            std::snprintf(one, sizeof one, "%.12g ", number);
+            all += one;
+        }
+        check(same, std::string("the roots beside 0 of ") + left + " = " + right + ": " + all);
+    };
+    beside("sin(x)", "10^(0-10)*x", {0});
+    beside("sin(x)", "0.0000000001*x", {0});
+    beside("sin(x)", "3*10^(0-20)*x", {0});
+    beside("sin(x)", "10^(0-7)*x", {0});
+    beside("tan(x)", "10^(0-10)*x", {0});
+    beside("sin(x)", "x", {0});
+    beside("e^x", "1+x", {0});
+    beside("sin(x)", "10^(0-10)*x+10^(0-13)", {1.0000000001e-13});   // not 0, however small
+    beside("sin(x)", "10^(0-10)*x+10^(0-20)", {1.0000000001e-20});
     const auto searched = roots({{"cos(x)", "x"}}, {"x"});
     expect(searched, S::Solutions, C::Partial, "~0.739085133215 ", "found by a search");
     refused(roots({{"cos(x)", "x"}}, {"x"}, context(Angle::RAD, AnswerMode::Exact)).result,

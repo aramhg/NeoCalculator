@@ -2682,6 +2682,10 @@ bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
         const auto y = giac::evalf_double(giac::subst(expression, variable, giac::gen(x), false, ctx), 1, ctx);
         return y.type == giac::_DOUBLE_ ? y._DOUBLE_val : std::nan("");
     };
+    // A number found beside 0 stands for the root 0 only if no other root is there.
+    const auto isZero = [&](double root) {
+        return std::fabs(root) < 1e-6 && onlyRootIsZero(expression, variable, 2 * std::fabs(root) + 1e-300, ctx);
+    };
     std::vector<double> known;
     bool approximate = raw.empty();
     const size_t found = raw.size();
@@ -2693,10 +2697,8 @@ bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
         if (number.type != giac::_DOUBLE_) continue;   // a complex root
         if (value.type == giac::_DOUBLE_ || value.type == giac::_REAL) {
             approximate = true;
-            // 5.6e-16 found for sin(x) = x. But 1e-10 can be a root of its own beside 0:
-            // then the function is not 0 between them.
-            if (std::fabs(number._DOUBLE_val) < 1e-9 && valueAt(0.0) == 0.0 &&
-                valueAt(number._DOUBLE_val / 2) == 0.0) {
+            // 5.6e-16 found for sin(x) = x. But 1e-10 can be a root of its own beside 0.
+            if (isZero(number._DOUBLE_val)) {
                 item = giac::gen(0);
                 known.push_back(0.0);
                 continue;
@@ -2708,11 +2710,12 @@ bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
     if (!approximate) return false;   // exact roots are the whole answer
 
     const auto add = [&](double root) {
-        if (std::fabs(root) < 1e-12 && valueAt(0.0) == 0.0) root = 0.0;
+        const bool zero = isZero(root);
+        if (zero) root = 0.0;
         for (const double other : known)
             if (std::fabs(other - root) <= 1e-6 * (1.0 + std::fabs(root))) return;
         known.push_back(root);
-        raw.push_back(giac::gen(root));
+        raw.push_back(zero ? giac::gen(0) : giac::gen(root));
     };
     // The step is not a round number: the grid does not hit poles or zeros.
     const double step = 2.0 * limit / (kSamples - 0.37);
@@ -2724,7 +2727,7 @@ bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
             add(right);
         if (std::isfinite(leftValue) && std::isfinite(rightValue) && leftValue * rightValue < 0.0) {
             double a = left, b = right, fa = leftValue;
-            for (int k = 0; k < 60 && b - a > 1e-15 * (std::fabs(a) + std::fabs(b)); ++k) {
+            for (int k = 0; k < 200 && b - a > 1e-15 * (std::fabs(a) + std::fabs(b)); ++k) {
                 const double middle = a + (b - a) / 2.0, fm = valueAt(middle);
                 if (!std::isfinite(fm)) break;
                 if (fm == 0.0) { a = b = middle; break; }

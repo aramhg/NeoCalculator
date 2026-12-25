@@ -785,3 +785,29 @@ RealDomainCheck checkRealDomain(const giac::gen& function, const giac::gen& vari
     }
     return RealDomainCheck::Unknown;   // a bound with a parameter
 }
+
+// Is 0 a root of the function, and the only one from -reach to reach? Proven, not from
+// values: f and its first derivatives are exactly 0 there, up to one that does not change
+// its sign in the whole interval. false: not proven.
+bool onlyRootIsZero(const giac::gen& function, const giac::gen& variable, double reach, giac::context* ctx) {
+    constexpr int kMostDerivatives = 4;
+    const giac::gen part(giac::identificateur("numos_part"));
+    const giac::gen place = giac::gen(reach) * (giac::gen(2) * part - giac::gen(1));
+    giac::gen f = function;
+    for (int i = 0; i <= kMostDerivatives; ++i) {
+        int budget = kCalculusInputNodeBudget;
+        if (giac::is_undef(f) || !smooth(f, 0, budget)) return false;
+        if (i > 0) {
+            const auto range = realdomain::Function(f, variable, place, part, ctx).over(0, 1);
+            if (range.state != RealDomainCheck::Real || range.pole) return false;
+            if (range.lo > 0 || range.hi < 0) return true;
+            // It may touch 0, as cos(x)-1 does, but not be 0 all along.
+            if ((range.lo == 0 || range.hi == 0) && !giac::is_zero(giac::ratnormal(f, ctx), ctx)) return true;
+        }
+        const giac::gen atZero = giac::eval(giac::subst(f, variable, giac::gen(0), false, ctx),
+                                            giac::eval_level(ctx), ctx);
+        if (!giac::is_exactly_zero(giac::ratnormal(atZero, ctx))) return false;
+        f = giac::eval(giac::derive(f, variable, ctx), giac::eval_level(ctx), ctx);
+    }
+    return false;
+}
