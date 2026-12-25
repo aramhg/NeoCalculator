@@ -89,6 +89,8 @@ namespace giac {
 
   extern const unary_function_ptr * const  at_sturmab ;
   int sturmsign(const gen & a,bool strict,GIAC_CONTEXT);
+  // NumOS: more than one root with a variable in it, so sturmsign() does not know the sign
+  bool several_roots(const gen & g);
   // find extremals values of g, return type of g (0 nothing assumed, 1 real, 2 integer)
   int find_range(const gen & g,vecteur & a,GIAC_CONTEXT);
   // minmax=-1 min 0 both 1 max

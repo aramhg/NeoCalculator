@@ -725,6 +725,31 @@ void calculus() {
     check(!area || area->items[0].exactText.find("infinity") != std::string::npos ||
               area->items[0].exactText == "undefined", "1/x^2 over 0 has no finite area: " +
               (area ? area->items[0].exactText : std::string()));
+    // GIAC-13: antiderivatives that did not end. Each one is compared with its function.
+    for (const auto& [f, slope] : {std::pair("sqrt(x+sqrt(x))", 1.98725774), std::pair("sqrt(x+sqrt(x+1))", 2.06007497),
+                                   std::pair("sqrt(x+3)*sqrt(3*x)", 6.23538291),
+                                   std::pair("sqrt(1+sqrt(x))+sqrt(2+sqrt(x))", 3.48054964)}) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto r = integral(f);
+        const auto* v = std::get_if<Values>(&r.payload);
+        const std::string text = v ? v->items[0].exactText : "0";
+        const auto difference = GiacEngine::instance().evaluate(
+            ("evalf(subst(" + text + ",x=2.401)-subst(" + text + ",x=2.399))").c_str(), Angle::RAD);
+        const auto& number = difference.approximateText.empty() ? difference.exactText : difference.approximateText;
+        check(v && r.completeness != Completeness::Unevaluated &&   // one is too deep for a tree
+                  std::fabs(std::strtod(number.c_str(), nullptr) / 0.002 - slope) < 1e-5,
+              std::string("the antiderivative of ") + f + " has its slope: " + text + ": " + number + ", completeness " + std::to_string(int(r.completeness)) + told(r));
+        check(std::chrono::steady_clock::now() - start < std::chrono::seconds(20), std::string("it ends: ") + f);
+    }
+    // Products of nested roots would take for ever, so Giac is not asked.
+    for (const char* f : {"sqrt(1+sqrt(x))*sqrt(2+sqrt(x+1))", "frac(sqrt(x+sqrt(x+3)),sqrt(3*x*sqrt(x+3)))",
+                          "frac(sqrt(x+sqrt(5)),(x+1)^(frac(1,3)))",
+                          "sqrt(x^2+sqrt(2*x+1))*(x^2+sqrt(x+1))^(frac(1,3))"}) {
+        const auto start = std::chrono::steady_clock::now();
+        refused(integral(f), MathErrorCode::InputTooLarge, std::string("no antiderivative of ") + f);
+        check(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), std::string("refused at once: ") + f);
+        check(std::holds_alternative<Values>(integral(f, "1", "2").payload), std::string("but an area: ") + f);
+    }
     const auto open = integral("e^(sin(x))");
     check(open.completeness == Completeness::Unevaluated, "an integral without a formula");
     const auto number = integral("e^(0-x^2)*sin(x)", "0", "1");

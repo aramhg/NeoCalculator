@@ -1369,6 +1369,18 @@ double rootOrder(const giac::gen& root) {
     const giac::gen& exponent = root._SYMBptr->feuille._VECTptr->back();
     return exponent.type == giac::_FRAC && exponent._FRACptr->den.type == giac::_INT_ ? exponent._FRACptr->den.val : 9;
 }
+bool algebraic(const giac::gen& g, int depth = 0) {
+    if (depth > kWalkMaxDepth) return false;
+    if (g.type == giac::_VECT)
+        return std::all_of(g._VECTptr->begin(), g._VECTptr->end(),
+                           [&](const giac::gen& child) { return algebraic(child, depth + 1); });
+    if (g.type != giac::_SYMB) return true;
+    const auto& function = g._SYMBptr->sommet;
+    const bool known = isRoot(g) || function == giac::at_plus || function == giac::at_neg ||
+                       function == giac::at_prod || function == giac::at_inv || function == giac::at_pow ||
+                       function == giac::at_division || function == giac::at_binary_minus;
+    return known && algebraic(g._SYMBptr->feuille, depth + 1);
+}
 // The degree of that polynomial grows also with every nested root beside another. With a
 // free name sqrt(1+sqrt(x))+sqrt(2+sqrt(x)) never ends. Of numbers, three square roots
 // are quick: sqrt(2+sqrt(3))+sqrt(2-sqrt(3)) is sqrt(6). Three cube roots take seconds.
@@ -1380,10 +1392,23 @@ bool rootsTooMany(const giac::gen& g, giac::context* ctx) {
     double degree = 1;
     for (const auto& root : roots) degree *= rootOrder(root);
     if (degree > 8) return true;
+    // In a logarithm even three square roots of numbers do not end.
+    if (degree == 8 && !algebraic(g)) return true;
     int budget = 4096;
     std::string name;
     // sqrt(1+x)*sqrt(1+sqrt(4+x)) has degree 8 too.
     return (nested > 1 || degree == 8) && scanIdents(g, {}, 0, budget, name, ctx) != IdentScan::Valid;
+}
+
+// The same for an integral, which Giac takes of each term of a sum: each root is brought
+// into one form with the others of its term. sqrt(1+sqrt(x))+sqrt(2+sqrt(x)) is quick, the
+// product of the two can take for ever.
+bool integralTooHard(const giac::gen& g, giac::context* ctx) {
+    if (g.is_symb_of_sommet(giac::at_plus) && g._SYMBptr->feuille.type == giac::_VECT)
+        return std::any_of(g._SYMBptr->feuille._VECTptr->begin(), g._SYMBptr->feuille._VECTptr->end(),
+                           [&](const giac::gen& term) { return integralTooHard(term, ctx); });
+    if (g.is_symb_of_sommet(giac::at_neg)) return integralTooHard(g._SYMBptr->feuille, ctx);
+    return rootsTooDeep(g) || rootsTooMany(g, ctx);
 }
 
 // _simplify() can lose a part of a number: which one depends on the order of addresses in
@@ -1914,9 +1939,8 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                 area = giac::evalf_double(area, 1, ctx);
                 return true;
             };
-            if (rootsTooDeep(authored)) {
-                // No antiderivative in a reasonable time, see rootsTooDeep(). An area is
-                // still a number.
+            if (integralTooHard(giac::eval(authored, giac::eval_level(ctx), ctx), ctx)) {
+                // No antiderivative in a reasonable time. An area is still a number.
                 if (!numericArea(out)) {
                     diagnostic = kInputTooComplex;
                     return MathEngineStatus::Unsupported;

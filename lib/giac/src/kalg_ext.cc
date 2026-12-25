@@ -1834,9 +1834,41 @@ namespace giac {
     //eval_abs(absb,contextptr);
   }
 
+  // NumOS: the different roots of an expression, without those of numbers. rootof() stands
+  // for nested ones.
+  static void different_roots(const gen & g,vecteur & res){
+    if (g.type==_VECT){
+      for (size_t i=0;i<g._VECTptr->size();++i)
+	different_roots((*g._VECTptr)[i],res);
+    }
+    if (g.type!=_SYMB)
+      return;
+    const gen & f=g._SYMBptr->feuille;
+    if (g._SYMBptr->sommet==at_sqrt || (g._SYMBptr->sommet==at_pow && f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->back().type!=_INT_)){
+      if (!lidnt(g).empty() && !equalposcomp(res,g))
+	res.push_back(g);
+    }
+    if (g._SYMBptr->sommet==at_rootof && !lidnt(g).empty()){
+      res.push_back(g);
+      res.push_back(g);
+      return;
+    }
+    different_roots(f,res);
+  }
+
+  bool several_roots(const gen & g){
+    vecteur roots;
+    different_roots(g,roots);
+    return roots.size()>1;
+  }
+
   int sturmsign(const gen & g0,bool strict,GIAC_CONTEXT){
     int fs=fastsign(g0,contextptr);
     if (fs) return fs;
+    // NumOS: with two of them, nested or not, the Sturm sequence does not end in any
+    // useful time. 0 is an unknown sign.
+    if (several_roots(g0))
+      return 0;
     gen g=simplifier(g0,contextptr);
     // first check some operators inv, *, exp, sqrt
     int tmp;

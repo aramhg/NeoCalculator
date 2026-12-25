@@ -3958,7 +3958,8 @@ namespace giac {
       nested(){ ++depth; }
       ~nested(){ --depth; }
     } count;
-    if (depth>2)
+    // and the real part of nested roots becomes a rootof() of another branch
+    if (depth>2 || several_roots(s))
       return (symb_abs(s));
     gen r,i;
     reim(s,r,i,contextptr);
