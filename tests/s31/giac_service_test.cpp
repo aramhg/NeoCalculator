@@ -384,6 +384,11 @@ Roots roots(std::vector<std::pair<const char*, const char*>> equations, std::vec
 
 // GIAC-05: a very small number is not 0, and 0 is not a very small number.
 void smallNumbers() {
+    // GIAC-15: abs() took it for 0.
+    const auto absolute = run(EvaluateOp{ex("abs(frac(sqrt(2),10^13)-frac(1,10^14))")});
+    const auto* a = std::get_if<Values>(&absolute.payload);
+    check(a && std::fabs(std::strtod(a->items[0].approximateText.c_str(), nullptr) - 1.31421356237e-13) < 1e-22,
+          "the absolute value of a small number: " + (a ? a->items[0].exactText : std::string()));
     const auto near = [](const MathResult& r, double wanted, const std::string& what) {
         const auto* v = std::get_if<Values>(&r.payload);
         const std::string text = !v ? "" : v->items[0].approximateText.empty() ? v->items[0].exactText

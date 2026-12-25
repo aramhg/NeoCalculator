@@ -3935,7 +3935,10 @@ namespace giac {
 	  return -s;
 	}
 #else
-	return 0;
+	// NumOS: a small number is not 0, such as sqrt(2)/10^13
+	if (is_zero(recursive_normal(s,contextptr),contextptr))
+	  return 0;
+	return symb_abs(s);
 #endif
       }	
     }
