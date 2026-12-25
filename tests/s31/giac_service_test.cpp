@@ -1378,6 +1378,20 @@ void rootsAreChecked() {
     for (const auto& [left, right] : {std::pair("x^3", "1"), std::pair("ln(x)", "1"), std::pair("sqrt(x)", "2")})
         check(roots({{left, right}}, {"x"}, complex).result.completeness == Completeness::Complete,
               std::string("S3-07: these are all complex roots of ") + left);
+    // Systems written as products, in both orders: Giac lost roots and called the rest all.
+    {
+        const struct { const char *f, *g, *lost; size_t count; } all[] = {
+            {"(x-1)*(y+1)", "y+2*x^2+2*x+1", "1 -5 ", 0}, {"(x-3)*(y+2)", "y+3*x^2+x+3", "3 -33 ", 0},
+            {"(y+3)*(y-3)", "0-2*x+3*y+1", "5 3 ", 2}, {"(x-1)*(x+y+3)", "y+3*x^2+3*x+2", "1 -8 ", 0},
+            {"(x+0)*(y-4)", "x+y+3", "-7 4 ", 2}, {"(x-0)*(y+1)", "y+1*x^2+2*x+2", "0 -2 ", 0}};
+        for (const auto& one : all)
+            for (const bool swapped : {false, true}) {
+                const auto found = roots({{swapped ? one.g : one.f, "0"}, {swapped ? one.f : one.g, "0"}}, {"x", "y"});
+                const std::string text = std::string("S3-07: ") + one.f + ", " + one.g + ": " + found.all + told(found.result);
+                check(found.all.find(one.lost) != std::string::npos, text);
+                if (one.count) check(found.set && found.set->groups.size() == one.count, text);
+            }
+    }
     // A steep root is a root.
     for (const auto& [left, right, near] :
          {std::tuple("(x-20)*e^x", "1", 20.000000002), std::tuple("(x-3)*e^(5*x)", "1", 3.0000003059),

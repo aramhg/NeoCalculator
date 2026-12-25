@@ -3326,8 +3326,10 @@ StructuredSolveResult runStructuredSolve(
                 // equalities in equationGens stay untouched for verification.
                 giac::vecteur differences;
                 differences.reserve(equationGens.size());
+                // Written out: gsolve() loses a factor of a product, in one order of
+                // the equations. (x-3)*(y+2) = 0, y+3*x^2+x+3 = 0 had "no roots".
                 for (const auto& equation : equationGens)
-                    differences.push_back(giac::equal2diff(equation));
+                    differences.push_back(giac::expand(giac::equal2diff(equation), ctx));
                 raw = giac::gsolve(
                     differences, giac::vecteur(variables.begin(), variables.end()),
                     policy == SolveDomainPolicy::RealAndComplex,
