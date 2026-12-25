@@ -3025,11 +3025,15 @@ bool isLinearSystem(const giac::vecteur& equations, const std::vector<giac::gen>
     return true;
 }
 
+StructuredSolveResult runStructuredSolve(giac::context* ctx, const std::vector<SolveEquation>& equations,
+                                         const std::vector<std::string>& variableNames, SolveDomainPolicy policy,
+                                         uint32_t generation);
+
 // Two polynomial equations of which one gives an unknown outright: y in y+3*x^2+x+3 = 0.
 // Put into the other, it leaves one polynomial in one unknown, whose roots are all there
 // are. added: the pairs. False: the system has no such shape.
 bool solveByElimination(const giac::vecteur& equations, const std::vector<giac::gen>& variables, bool complex,
-                        giac::vecteur& added, giac::context* ctx) {
+                        giac::vecteur& added, uint32_t generation, giac::context* ctx) {
     if (equations.size() != 2 || variables.size() != 2) return false;
     giac::vecteur differences;
     for (const auto& equation : equations) {
@@ -3047,10 +3051,15 @@ bool solveByElimination(const giac::vecteur& equations, const std::vector<giac::
             const giac::gen one = reduced(giac::subst(differences[1 - i], out, value, false, ctx), ctx);
             int budget = kSolveWalkBudget;
             if (!containsAnyVariable(one, {kept}, 0, budget)) return !giac::is_zero(one);   // no roots, or a line of them
-            const giac::vecteur roots = giac::solve(one, kept, complex ? 1 : 0, ctx);
-            for (const auto& found : roots) {
-                giac::gen root;
-                if (!unwrapSingleValue(found, kept, root)) return false;
+            // Solved as an equation of its own, with all that is checked there.
+            const StructuredSolveResult alone = runStructuredSolve(
+                ctx, {{one.print(ctx), "0"}}, {kept.print(ctx)},
+                complex ? SolveDomainPolicy::RealAndComplex : SolveDomainPolicy::RealOnly, generation);
+            if (!alone.ok() || alone.coverage != SolveCoverage::Finite ||
+                (alone.setKind != SolutionSetKind::Solutions && alone.setKind != SolutionSetKind::NoSolution))
+                return false;
+            for (const auto& group : alone.groups) {
+                const giac::gen root = giac::gen(group.values.front().exactText, ctx).eval(1, ctx);
                 giac::vecteur pair(2);
                 pair[1 - v] = root;
                 pair[v] = reduced(giac::subst(value, kept, root, false, ctx), ctx);
@@ -3433,7 +3442,7 @@ StructuredSolveResult runStructuredSolve(
                     raw.insert(raw.end(), other.begin(), other.end());
                     giac::vecteur outright;
                     // Nothing else says that no root of a system was lost.
-                    if (solveByElimination(equationGens, variables, complex, outright, ctx)) raw = outright;
+                    if (solveByElimination(equationGens, variables, complex, outright, generation, ctx)) raw = outright;
                     else searched = true;
                 }
             }

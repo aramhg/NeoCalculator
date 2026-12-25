@@ -1440,6 +1440,15 @@ void rootsAreChecked() {
         judge("x^3-x-1", "x*y+2", {{p, -2 / p}}, false);
         judge("x^4-x-1", "x*y-3", {{1.2207440846057595, 3 / 1.2207440846057595}, {-0.72449195900051562, -3 / 0.72449195900051562}}, false);
         judge("(x-1)*(y+1)", "y+2*x^2+2*x+1", {{1, -5}, {0, -1}, {-1, -1}}, true);
+        const double up = (1 + std::sqrt(10.0)) / 3, down = (1 - std::sqrt(10.0)) / 3;
+        judge("(y-2*x-3)*(2*y+2)", "3*x^2-y", {{down, 3 * down * down}, {up, 3 * up * up}}, true);
+        judge("(y-2*x-3)*(y+1)", "y-3*x^2", {{down, 3 * down * down}, {up, 3 * up * up}}, true);
+        {
+            const double pi = std::acos(-1.0);
+            std::vector<std::pair<double, double>> three;
+            for (const int k : {2, 4, 8}) three.emplace_back(2 * std::cos(k * pi / 9), 3 / std::cos(k * pi / 9));
+            judge("x^3-3*x+1", "x*y-6", three, false);
+        }
         // Generated: a line and a parabola through known points, written as a product and not.
         for (int a = -3; a <= 3; ++a)
             for (int b = a + 1; b <= 3; b += 2) {
