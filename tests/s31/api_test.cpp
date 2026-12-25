@@ -1096,6 +1096,19 @@ static void scalarMatrix() {
               !requested(nearly("1/3", -1.0 / 3)) && !requested(nearly("0", 1e-12)) &&
               !requested(nearly("sqrt(2)", INFINITY)) && !requested(nearly("sqrt(2)", NAN)),
           "API-03: a rounded scalar is the nearest double");
+    // NB-02: parts that no double can hold
+    const auto ten = [](int power) { return "1" + std::string(power, '0'); };
+    const auto near = [](const std::string& text, double value) { return requested(nearly(text.c_str(), value)); };
+    check(!near(huge, 42.0) && !near("-" + huge, 42.0) && !near(huge + "/3", 42.0) && !near(huge, 0.0) &&
+              !near(huge, INFINITY) && !near(huge, DBL_MAX),
+          "NB-02: a number too large for a double has no rounded scalar");
+    check(near(ten(308) + "/" + ten(310), 0.01) && !near(ten(308) + "/" + ten(310), 0.0) &&
+              near("3/" + ten(310), 3e-310) && !near("3/" + ten(310), 0.0) &&
+              near("1/" + huge, 0.0) && !near("1/" + huge, 42.0),
+          "NB-02: only the denominator is too large");
+    check(near(huge + "/" + ten(399), 10.0) && !near(huge + "/" + ten(399), 42.0) &&
+              near("-" + huge + "/3" + std::string(400, '0'), -1.0 / 3) && near(ten(1000) + "/" + ten(700), 1e300),
+          "NB-02: both parts are too large, the fraction is not");
     check(requested(noScalar("2+3*i")) && requested(noScalar("[1,2]")) &&
               requested(noScalar(huge.c_str())) && !requested(noScalar("1/3")) && !requested(noScalar("7")),
           "API-03: a real number that a double can hold has a scalar");

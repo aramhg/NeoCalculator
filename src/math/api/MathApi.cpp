@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <new>
 #include <numeric>
 #include <optional>
@@ -245,8 +246,17 @@ struct Fraction {
             return std::nullopt;
         return out;
     }
-    // Not finite: no double can hold it, or its parts are too long to tell here.
-    double number() const { return std::strtod(up.c_str(), nullptr) / std::strtod(down.c_str(), nullptr); }
+    // Not finite only if no double can hold it: both parts are divided by the same power
+    // of ten first, for either may be too long for a double when the fraction isn't.
+    double number() const {
+        const std::string scale = "e-" + std::to_string((up.size() + down.size()) / 2);
+        return std::strtod((up + scale).c_str(), nullptr) / std::strtod((down + scale).c_str(), nullptr);
+    }
+    // An engine divides doubles, so without this it may have no number.
+    bool partsFit() const {
+        return std::isfinite(std::strtod(up.c_str(), nullptr)) &&
+               std::isfinite(std::strtod(down.c_str(), nullptr));
+    }
 };
 bool whole(const std::string& text, int64_t& out) {
     errno = 0;
@@ -274,12 +284,16 @@ bool repeats(const VariableValue& value) {
     const auto& scalar = value.scalar;
     if (value.quantity) return !scalar.ok;
     const auto fraction = Fraction::read(value.exactText);
-    if (!scalar.ok) return !fraction || !std::isfinite(fraction->number());
+    if (!scalar.ok) return !fraction || !fraction->partsFit() || !std::isfinite(fraction->number());
     if (!scalar.approximate) return fraction ? scalar.isRational() && equal(scalar, *fraction)
                                              : !scalar.isRational();
     if (!fraction) return true;
     const double number = fraction->number();   // three roundings at most
-    return std::fabs(scalar.approxVal - number) <= 2 * DBL_EPSILON * std::fabs(number);
+    // An infinite tolerance would let every value pass.
+    if (!std::isfinite(number)) return false;
+    // Below DBL_MIN a rounding is a step of its own size.
+    const double step = number == 0 ? 0 : std::numeric_limits<double>::denorm_min();
+    return std::fabs(scalar.approxVal - number) <= std::max(2 * DBL_EPSILON * std::fabs(number), step);
 }
 
 bool valid(const VariableSnapshot& snapshot) {
