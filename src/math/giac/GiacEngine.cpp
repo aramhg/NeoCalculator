@@ -2894,6 +2894,27 @@ bool hasOtherNames(const giac::gen& value, const giac::vecteur& known) {
     });
 }
 
+// Whether a number found by a search is no root: on both sides of it the two sides are far
+// apart. ln(4-x)/(x-3) = 5 gives 3, where 0/0 is written with rounded numbers and the
+// sides differ by 6 on either side.
+bool farBeside(const giac::gen& lhs, const giac::gen& rhs, const giac::vecteur& variables,
+               const giac::vecteur& values, giac::context* ctx) {
+    for (const double side : {-1.0, 1.0}) {
+        giac::vecteur at;
+        for (const auto& value : values) {
+            const giac::gen number = giac::evalf_double(value, 1, ctx);
+            if (number.type != giac::_DOUBLE_) return false;
+            at.push_back(giac::gen(number._DOUBLE_val + side * 1e-7 * (1 + std::fabs(number._DOUBLE_val))));
+        }
+        std::complex<double> left, right;
+        if (!complexValue(giac::eval(giac::subst(lhs, variables, at, false, ctx), 1, ctx), left, ctx) ||
+            !complexValue(giac::eval(giac::subst(rhs, variables, at, false, ctx), 1, ctx), right, ctx) ||
+            std::abs(left - right) <= 0.01 * (1 + std::abs(left) + std::abs(right)))
+            return false;
+    }
+    return true;
+}
+
 struct RawSolutionGroup {
     std::vector<giac::gen> values;
     std::vector<double> realOrder;
@@ -3050,6 +3071,17 @@ bool variableOutsideTrig(const giac::gen& g, const giac::gen& variable, int dept
     return variableOutsideTrig(g._SYMBptr->feuille, variable, depth + 1, budget);
 }
 
+// How often the unknown is written, counted up to 2.
+int written(const giac::gen& g, const giac::gen& variable, int depth = 0) {
+    if (depth > kWalkMaxDepth) return 2;
+    if (g == variable) return 1;
+    if (g.type == giac::_SYMB) return written(g._SYMBptr->feuille, variable, depth + 1);
+    if (g.type != giac::_VECT) return 0;
+    int out = 0;
+    for (const auto& child : *g._VECTptr) out = std::min(2, out + written(child, variable, depth + 1));
+    return out;
+}
+
 // True when the roots were searched for numerically, so others can be missing:
 // x^2*exp(-x) = 10^-6 has three, and two of them are closer than a step.
 bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, bool degrees,
@@ -3139,7 +3171,9 @@ bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
         leftValue = rightValue;
     }
     // e^x = 0.5 is solved exactly for x, only its number is a decimal.
-    return proven || raw.size() > found || (!raw.empty() && !giac::has_num_coeff(expression));
+    // e^x = -1 is solved by undoing e^x. With the unknown in two places it is a search, and
+    // one that finds nothing is no proof: ln(abs(x-50)) = -sqrt(x) has two roots beside 50.
+    return proven || raw.size() > found || (raw.empty() ? written(expression, variable) > 1 : !giac::has_num_coeff(expression));
 }
 
 StructuredSolveResult runStructuredSolve(
@@ -3385,6 +3419,13 @@ StructuredSolveResult runStructuredSolve(
                     int domainBudget=kSolveWalkBudget;
                     if(!familyCandidate && policy==SolveDomainPolicy::RealOnly &&
                        (leavesTheReals(lhs,vars,vals,0,domainBudget,ctx)||leavesTheReals(rhs,vars,vals,0,domainBudget,ctx))) {
+                        excludedCandidate=true;
+                        break;
+                    }
+                    if(!familyCandidate &&
+                       std::any_of(vals.begin(),vals.end(),[](const giac::gen& v){return giac::has_num_coeff(v);}) &&
+                       farBeside(lhs,rhs,vars,vals,ctx)) {
+                        if(result.coverage==SolveCoverage::Finite) result.coverage=SolveCoverage::Searched;
                         excludedCandidate=true;
                         break;
                     }

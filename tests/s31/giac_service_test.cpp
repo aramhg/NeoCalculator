@@ -1352,6 +1352,25 @@ void rootsAreChecked() {
     }
     const auto own = roots({{"sin(x)", "sqrt(1-cos(x)^2)"}}, {"x"});
     check(own.result.diagnostics.code != MathErrorCode::None && own.all.empty(), "S3-07: no parameter of Giac: " + own.all);
+    // Finding nothing by a search is no proof that there is nothing.
+    for (const char* f : {"ln(abs(x-50))", "ln(abs(x-30))"}) {
+        const auto found = roots({{f, "0-sqrt(abs(x))"}}, {"x"});
+        check(!found.set || found.set->kind != S::NoSolution,
+              std::string("S3-07: not \"no roots\" for ") + f + told(found.result));
+    }
+    // 3 is 0/0, however a number beside it rounds.
+    for (const auto& [left, right] : {std::pair("frac(ln(4-x),x-3)", "5"), std::pair("frac(ln(4-x),sin(x-3))", "0-2"),
+                                      std::pair("frac(ln(4-x),sin(x-3))", "100"), std::pair("frac(sin(x-3),ln(4-x))", "5")}) {
+        const auto found = roots({{left, right}}, {"x"});
+        bool three = false;
+        if (found.set)
+            for (const auto& group : found.set->groups) {
+                const auto& r = group.values[0];
+                const double n = std::strtod((r.approximateText.empty() ? r.exactText : r.approximateText).c_str(), nullptr);
+                three = three || std::fabs(n - 3) < 1e-6;
+            }
+        check(!three && found.result.completeness != Completeness::Complete, std::string("S3-07: 3 is no root of ") + left);
+    }
     // One answer is not the one for every a, so it is never complete, and "none" is not said.
     const struct { const char *left, *right, *roots; } general[] = {
         {"a*x", "1", "1/a "}, {"x^2", "a", "-sqrt(a) sqrt(a) "}, {"sqrt(x)", "a", "a^2 "}, {"ln(a*x)", "0", "1/a "},
