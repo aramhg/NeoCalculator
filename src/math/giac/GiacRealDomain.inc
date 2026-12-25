@@ -351,6 +351,7 @@ enum class Op : uint8_t {
     Constant, Part, Free, Unknown, Add, Multiply, Negate, Inverse, Power, Root, OddRoot, Exp, Ln, Sqrt,
     Sin, Cos, SinTurns, CosTurns, Asin, Acos, Atan, Sinh, Cosh, Tanh, Asinh, Acosh, Atanh,
     Abs, Sign, Floor, Ceil, Round, Min, Max,
+    Real,  // real for each real number, and nothing more is known
     Both   // two forms of the same value
 };
 
@@ -541,6 +542,7 @@ private:
                    : is(giac::at_floor) ? Op::Floor
                    : is(giac::at_ceil)  ? Op::Ceil
                    : is(giac::at_round) ? Op::Round
+                   : is(giac::at_erf) || is(giac::at_erfi) ? Op::Real
                                         : Op::Unknown;
         }();
         if (real != Op::Unknown) return node(real, {inside(a)});

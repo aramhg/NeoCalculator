@@ -26,6 +26,7 @@
 #include "GiacEngine.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <new>
@@ -239,6 +240,27 @@ MathResult values(std::vector<Found> items, const EvaluationContext& context) {
 
 Found evaluated(const std::string& text, vpam::AngleMode angle) {
     return found(GiacEngine::instance().evaluateStructured(text.c_str(), true, angle));
+}
+
+// Does i stand in a text of Giac, not as a letter of a name?
+bool writtenWithI(const std::string& text) {
+    const auto part = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    for (size_t at = text.find('i'); at != std::string::npos; at = text.find('i', at + 1))
+        if ((at == 0 || !part(text[at - 1])) && (at + 1 == text.size() || !part(text[at + 1]))) return true;
+    return false;
+}
+// The domain decides about the answer, not about the steps: with RealOnly im(2+3*i) is 3,
+// but sqrt(-1) has no value.
+Found allowed(Found value, const EvaluationContext& context) {
+    if (context.domain != SolveDomainPolicy::RealOnly) return value;
+    if (writtenWithI(value.approximateText)) refuse(MathErrorCode::InvalidDomain, "the value is not real");
+    if (writtenWithI(value.exactText)) {
+        // The third roots of 1+i and 1-i together are real, but Giac cannot write them so.
+        const bool real = !value.approximateText.empty() || GiacEngine::instance().realNumber(value.exactText, context.angle);
+        refuse(real ? MathErrorCode::UnsupportedOperation : MathErrorCode::InvalidDomain,
+               real ? "the value is real, but has no form without i" : "the value is not real");
+    }
+    return value;
 }
 
 Found withUnit(const vpam::MathNode* root, const EvaluationContext& context) {
@@ -683,7 +705,7 @@ MathResult calculus(CalculusOperation operation, const MathExpression& expressio
     if (r.hasApproximateTree) value.approximateTree = std::move(r.approximateTree);
     else value.approximateTree.fallbackReason = EngineFallbackReason::UnsupportedType;
     std::vector<Found> items;
-    items.push_back(std::move(value));
+    items.push_back(allowed(std::move(value), context));
     return values(std::move(items), context);
 }
 
@@ -699,7 +721,7 @@ MathResult GiacMathEngine::evaluate(const EvaluateOp& op, const EvaluationContex
             return values(std::move(items), context);
         }
         if (!pair) {
-            items.push_back(evaluated(written(op.expression.get(), context), context.angle));
+            items.push_back(allowed(evaluated(written(op.expression.get(), context), context.angle), context));
             return values(std::move(items), context);
         }
         // The plane has real coordinates.
@@ -725,7 +747,8 @@ MathResult GiacMathEngine::transform(const TransformOp& op, const EvaluationCont
         const auto text = plain(op.expression, context);
         prepare(context, {&op.expression});
         std::vector<Found> items;
-        items.push_back(found(GiacEngine::instance().transformStructured(op.transform, text.c_str(), context.angle)));
+        items.push_back(allowed(found(GiacEngine::instance().transformStructured(op.transform, text.c_str(),
+                                                                                 context.angle)), context));
         return values(std::move(items), context);
     });
 }

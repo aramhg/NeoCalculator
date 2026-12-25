@@ -393,7 +393,9 @@ void rootsOfNumbers() {
              std::pair("sqrt(3+sqrt(2))*sqrt(3-sqrt(2))", "sqrt(7)"), std::pair("sqrt(3+2*sqrt(2))+sqrt(5)", "sqrt(2)+sqrt(5)+1"),
              std::pair("sqrt(3+sqrt(5))*(sqrt(10)-sqrt(2))", "4"), std::pair("sin(frac(2*pi,5))", "")}) {
         const auto start = std::chrono::steady_clock::now();
-        const auto r = run(TransformOp{AlgebraTransform::Simplify, ex(f)});
+        auto with = context();
+        with.domain = SolveDomainPolicy::RealAndComplex;   // sqrt(5-3*sqrt(5)) is not real
+        const auto r = run(TransformOp{AlgebraTransform::Simplify, ex(f)}, with);
         const auto* v = std::get_if<Values>(&r.payload);
         const std::string text = v ? v->items[0].exactText : "";
         check(v && (*form ? text == form : text.size() < 60), std::string("simplified ") + f + ": " + text + told(r));
@@ -1210,6 +1212,58 @@ void namesInside() {
     check(plain() == before, "S3-03: an answer after others");
 }
 
+// S3-04
+void erfiAsked() {
+    auto both = context();
+    both.domain = SolveDomainPolicy::RealAndComplex;
+    const auto number = [](const MathResult& r) {
+        const auto* v = std::get_if<Values>(&r.payload);
+        if (!v) return double(NAN);
+        const auto& text = v->items[0].approximateText.empty() ? v->items[0].exactText : v->items[0].approximateText;
+        char* end = nullptr;
+        const double out = std::strtod(text.c_str(), &end);
+        return end != text.c_str() && !*end ? out : double(NAN);
+    };
+    const auto near = [&](const MathResult& r, double wanted, const std::string& what) {
+        check(std::fabs(number(r) - wanted) <= 1e-10 * std::fabs(wanted), "S3-04: " + what + ": " + std::to_string(number(r)) + told(r));
+    };
+    values(run(EvaluateOp{ex("erfi(0)")}), "0", nullptr, "erfi(0)");
+    near(run(EvaluateOp{ex("erfi(1)")}), 1.6504257587975429, "erfi(1)");
+    near(run(EvaluateOp{ex("erfi(0-1)")}), -1.6504257587975429, "erfi(-1)");
+    near(run(EvaluateOp{ex("erfi(sqrt(4))")}), 18.564802414575553, "erfi(sqrt(4))");
+    near(run(EvaluateOp{ex("erf(1)")}), 0.84270079294971487, "erf(1)");
+    values(run(EvaluateOp{ex("erfi(x)")}), "erfi(x)", nullptr, "erfi(x)");
+    values(run(EvaluateOp{ex("erfi(sqrt(x))")}), "erfi(sqrt(x))", nullptr, "erfi(sqrt(x))");
+    values(run(EvaluateOp{ex("frac(erfi(x),erfi(x))")}), "1", nullptr, "erfi(x)/erfi(x)");
+    near(run(DerivativeOp{ex("erfi(x)"), "x", ex("1")}), 2 * std::exp(1.0) / std::sqrt(M_PI), "the slope in 1");
+    near(run(DerivativeOp{ex("erfi(sqrt(x))"), "x", ex("4")}), std::exp(4.0) / std::sqrt(M_PI) / 2, "the slope of erfi(sqrt(x)) in 4");
+    const auto slope = run(DerivativeOp{ex("erfi(x)"), "x", {}});
+    const auto* s = std::get_if<Values>(&slope.payload);
+    check(s && s->items[0].exactText.find("exp(x^2)") != std::string::npos, "S3-04: the slope" + told(slope));
+    const auto whole = run(IntegralOp{ex("erfi(x)"), "x"});
+    check(whole.status == MathStatus::Success || whole.diagnostics.code != MathErrorCode::None, "S3-04: the integral ends");
+    // x*erfi(x)-e^(x^2)/sqrt(pi) from 0 to 1
+    near(run(IntegralOp{ex("erfi(x)"), "x", ex("0"), ex("1")}), 1.6504257587975429 - (std::exp(1.0) - 1) / std::sqrt(M_PI), "its area");
+    near(run(IntegralOp{ex("e^(x^2)"), "x", ex("0"), ex("1")}), 1.4626517459071816, "the area of e^(x^2)");
+    refused(run(EvaluateOp{ex("erfi(i)")}), MathErrorCode::InvalidDomain, "S3-04: erfi(i) for reals");
+    const auto complex = run(EvaluateOp{ex("erfi(i)")}, both);   // i*erf(1)
+    const auto* c = std::get_if<Values>(&complex.payload);
+    check(c && (c->items[0].approximateText + c->items[0].exactText).find("0.84270079") != std::string::npos,
+          "S3-04: erfi(i) is i*erf(1): " + (c ? c->items[0].exactText + " " + c->items[0].approximateText : told(complex)));
+    for (const char* f : {"erfi(100)", "erfi(0-100)", "erfi(frac(1,0))", "erfi(frac(0,0))", "erfi(10^400)"}) {
+        const auto r = run(EvaluateOp{ex(f)});
+        check(r.status != MathStatus::InternalError && !std::isfinite(number(r)), std::string("S3-04: no number for ") + f);
+    }
+    // For reals no answer has i in it, but a step can.
+    for (const char* f : {"sqrt(0-1)", "ln(0-1)", "asin(2)", "(0-8)^(frac(1,3))", "i*x", "2+3*i"}) {
+        refused(run(EvaluateOp{ex(f)}), MathErrorCode::InvalidDomain, std::string("for reals: ") + f);
+        check(run(EvaluateOp{ex(f)}, both).status == MathStatus::Success, std::string("with complex values: ") + f);
+    }
+    values(run(EvaluateOp{ex("im(2+3*i)")}), "3", nullptr, "im(2+3*i)");
+    values(run(EvaluateOp{ex("i^2")}), "-1", nullptr, "i^2");
+    values(run(EvaluateOp{ex("sqrt(0-1)^2")}), "-1", nullptr, "sqrt(-1)^2");
+}
+
 // Every operation with every kind of expression. The service publishes InternalFailure
 // in place of a result that breaks the contract, so there must be none.
 void everything() {
@@ -1407,6 +1461,7 @@ int main() {
         withUnits();
         everything();
         namesInside();
+        erfiAsked();
         cancelled();
         twoTasks();
     }
