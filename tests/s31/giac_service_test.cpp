@@ -1264,6 +1264,27 @@ void erfiAsked() {
     values(run(EvaluateOp{ex("sqrt(0-1)^2")}), "-1", nullptr, "sqrt(-1)^2");
 }
 
+// S3-05, S3-06: the two limits that Giac does not keep. This writes down what it does, it is
+// not a wish: the answer is right, and not called Timeout or OutOfMemory afterwards.
+void limitsOfGiac() {
+    auto hurry = context();
+    hurry.limits.timeMs = 1;
+    values(run(IntegralOp{ex("e^x*cos(x)*x^3"), "x", ex("0"), ex("1")}, hurry),
+           std::get<Values>(run(IntegralOp{ex("e^x*cos(x)*x^3"), "x", ex("0"), ex("1")}).payload).items[0].exactText.c_str(),
+           nullptr, "S3-05: an integral has no steps where the time is looked at");
+    refused(run(SampleOp{ex("sin(x)^3+cos(x)"), "x", {0, 1, 20000}}, hurry), MathErrorCode::Timeout, "S3-05: a curve has them");
+    values(run(EvaluateOp{ex("2+2")}), "4", "", "S3-05: the worker is free after it");
+    auto poor = context();
+    poor.limits.engineBytes = 1;
+    const auto wide = run(TransformOp{AlgebraTransform::Expand, ex("(x+1)^40")}, poor);
+    check(!static_cast<IMathEngine&>(g_giac).keepsMemoryBudget() && wide.status == MathStatus::Success,
+          "S3-06: Giac says that it doesn't keep engineBytes" + told(wide));
+    auto narrow = context();
+    narrow.limits.resultBytes = 200;
+    const auto cut = run(TransformOp{AlgebraTransform::Expand, ex("(x+1)^40")}, narrow);
+    refused(cut, MathErrorCode::ResultTooLarge, "S3-06: resultBytes is kept");
+}
+
 // S3-07: a root is one of the equation as it was written.
 void rootsAreChecked() {
     using S = SolutionSetKind;
@@ -1544,6 +1565,7 @@ int main() {
         everything();
         namesInside();
         erfiAsked();
+        limitsOfGiac();
         rootsAreChecked();
         cancelled();
         twoTasks();

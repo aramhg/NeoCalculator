@@ -57,7 +57,8 @@ public:
     bool poll(ClientId client, MathResult& out) override;
 
     /// From any task. A request waits or runs, also one that was cancelled and has not
-    /// stopped yet: the calculator must not go to sleep.
+    /// stopped yet: the calculator must not go to sleep. A result that nobody has read
+    /// is no work: with nothing else it is false.
     bool busy();
 
     /// Worker only. Calculates the oldest waiting request; false when there is none.

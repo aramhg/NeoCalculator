@@ -106,6 +106,11 @@ struct EvaluationLimits {
     uint16_t resultNodes = limits::kMaxResultNodes;  // of one result tree
     uint16_t resultDepth = limits::kMaxResultDepth;
     uint32_t samplePoints = 320 * 240;   // size of a curve or a grid, not a budget
+
+    // A budget, not a guarantee: looked at between the steps of a calculation, such as
+    // the points of a curve. An engine may have no such steps, and then the calculation
+    // goes on to its end and its answer is Success, not Timeout. The header of each
+    // engine says what it does.
     uint32_t timeMs = 10000;
 
     // Guaranteed for every engine: no larger result is ever published. This is

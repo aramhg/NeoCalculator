@@ -2255,6 +2255,225 @@ static void serviceEnd() {
     }
 }
 
+// The acceptance of the service, with a worker that is held inside an engine.
+struct Held {
+    std::mutex mutex;
+    std::condition_variable changed;
+    static constexpr int kAll = std::numeric_limits<int>::max();
+    int inside = 0, allowed = 0;
+    ScriptedEngine engine;
+    std::unique_ptr<MathService> service;
+    std::thread worker;
+    ClientId client = 0;
+
+    Held() {
+        engine.answer = [this] {
+            std::unique_lock<std::mutex> lock(mutex);
+            const int number = ++inside;
+            changed.notify_all();
+            changed.wait(lock, [&] { return allowed >= number; });
+            return success(Values{{exactAnswer("7")}});
+        };
+        service = std::make_unique<MathService>(std::vector<IMathEngine*>{&engine});
+        client = service->open();
+        worker = std::thread([this] { service->work(); });
+    }
+    ~Held() {
+        go(kAll);
+        service->stop();
+        if (worker.joinable()) worker.join();
+    }
+    RequestId submit() {
+        auto request = thirdRequest();
+        request.client = client;
+        return service->submit(std::move(request));
+    }
+    void started(int number) {
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait(lock, [&] { return inside >= number; });
+    }
+    void go(int number) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        allowed = number;
+        changed.notify_all();
+    }
+    void idle() { while (service->busy()) std::this_thread::yield(); }
+    // The next result; the worker must have given it already.
+    bool next(RequestId id, MathStatus status) {
+        MathResult result;
+        return service->poll(client, result) && result.id == id && result.status == status &&
+               (status == MathStatus::Success) == (result.payload.index() != 0);
+    }
+    bool nothing() { MathResult result; return !service->poll(client, result); }
+};
+
+static void serviceAcceptance() {
+    {   // S2-01: busy()
+        ScriptedEngine engine;
+        MathService service({&engine});
+        const ClientId client = service.open();
+        auto request = thirdRequest();
+        request.client = client;
+        bool right = !service.busy();
+        service.submit(request);
+        right = right && service.busy();
+        service.runOne();
+        right = right && !service.busy();
+        MathResult result;
+        right = right && service.poll(client, result) && !service.busy();
+        check(right, "S2-01: busy() while a request waits, not with an unread result or without one");
+
+        Held held;
+        const RequestId a = held.submit();
+        held.started(1);
+        check(held.service->busy(), "S2-01: busy() while a request runs");
+        held.go(1);
+        held.idle();
+        const RequestId b = held.submit();
+        held.started(2);
+        check(held.service->busy(), "S2-01: busy() with an unread result and a request that runs");
+        held.go(2);
+        held.idle();
+        check(held.next(a, MathStatus::Success) && held.next(b, MathStatus::Success), "S2-01: both results are there");
+    }
+    {   // S2-02: cancelled while it waits
+        Held held;
+        const RequestId a = held.submit(), b = (held.started(1), held.submit());
+        held.service->cancel(b);
+        check(held.next(b, MathStatus::Cancelled) && held.nothing(), "S2-02: the waiting request is Cancelled at once");
+        held.go(1);
+        held.idle();
+        check(held.next(a, MathStatus::Success) && held.nothing() && held.engine.evaluated == 1,
+              "S2-02: the other one ends as usual, the engine never saw the cancelled one");
+        held.go(2);
+        const RequestId c = held.submit();
+        held.idle();
+        check(c && held.next(c, MathStatus::Success), "S2-02: the service goes on");
+    }
+    {   // S2-03: cancelled while it runs
+        Held held;
+        const RequestId a = held.submit();
+        held.started(1);
+        held.service->cancel(a);
+        check(held.service->busy(), "S2-03: the worker is still busy with it");
+        held.go(1);
+        held.idle();
+        check(held.next(a, MathStatus::Cancelled) && held.nothing(), "S2-03: Cancelled, not the answer that came late");
+        held.go(2);
+        const RequestId b = held.submit();
+        held.idle();
+        check(held.next(b, MathStatus::Success) && !held.service->busy(), "S2-03: the next request is calculated");
+    }
+    {   // S2-04: cancelled again, late, for nothing, and at the moment it ends
+        Held held;
+        const RequestId a = held.submit();
+        held.started(1);
+        held.service->cancel(a);
+        held.service->cancel(a);
+        held.go(Held::kAll);
+        held.idle();
+        check(held.next(a, MathStatus::Cancelled) && held.nothing(), "S2-04: cancelled twice, one result");
+        held.service->cancel(a);
+        held.service->cancel(987654321);
+        held.service->cancel(0);
+        check(held.nothing() && !held.service->busy(), "S2-04: nothing after it was read, nothing for an unknown number");
+        int success = 0, cancelled = 0, wrong = 0;
+        for (int round = 0; round < 3000; ++round) {
+            const RequestId id = held.submit();
+            for (int wait = 0; wait < round % 97; ++wait) std::atomic_signal_fence(std::memory_order_seq_cst);
+            if (round % 3 == 0) while (held.service->busy()) {}
+            held.service->cancel(id);
+            held.idle();
+            MathResult result;
+            if (!held.service->poll(held.client, result) || result.id != id || !held.nothing()) ++wrong;
+            else if (result.status == MathStatus::Success && result.payload.index() != 0) ++success;
+            else if (result.status == MathStatus::Cancelled && result.payload.index() == 0) ++cancelled;
+            else ++wrong;
+        }
+        check(!wrong && cancelled, "S2-04: cancel() at the end of a calculation: always one result");
+        std::printf("cancel: %d finished, %d cancelled\n", success, cancelled);
+        const RequestId last = held.submit();
+        held.service->close(held.client);
+        held.service->cancel(last);
+        held.idle();
+        check(held.nothing(), "S2-04: cancel() after close()");
+    }
+    {   // S2-05: the size of the queue. Waiting, running and unread requests share it.
+        Held held;
+        std::vector<RequestId> ids{held.submit()};
+        held.started(1);
+        while (ids.size() + 1 < MathService::kMaxRequests) ids.push_back(held.submit());
+        check(ids.back() != 0, "S2-05: one place less than all");
+        ids.push_back(held.submit());
+        check(ids.back() != 0 && !held.submit() && !held.submit(), "S2-05: the last place, and none after it");
+        held.go(Held::kAll);
+        held.idle();
+        check(!held.submit(), "S2-05: unread results keep their places");
+        bool all = true;
+        for (const RequestId id : ids) all = all && held.next(id, MathStatus::Success);
+        check(all && held.nothing() && held.engine.evaluated == int(MathService::kMaxRequests), "S2-05: no accepted request is lost");
+        bool again = true;
+        for (size_t i = 0; i < MathService::kMaxRequests; ++i) again = again && held.submit();
+        check(again, "S2-05: there is room again");
+    }
+    {   // S2-06: stopped while the worker is held
+        Held held;
+        const RequestId a = held.submit();
+        held.started(1);
+        const RequestId b = held.submit(), c = held.submit();
+        held.service->stop();
+        check(held.service->busy() && !held.submit(), "S2-06: stop() comes back while the worker is held, and accepts nothing");
+        check(held.next(b, MathStatus::Cancelled) && held.next(c, MathStatus::Cancelled) && held.nothing(),
+              "S2-06: waiting requests are Cancelled");
+        std::atomic<bool> ended{false};
+        std::thread end([&] { held.worker.join(); ended = true; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        check(!ended, "S2-06: the worker has not left the engine");
+        held.go(1);
+        end.join();
+        check(held.next(a, MathStatus::Success) && held.nothing() && !held.service->busy() && held.engine.evaluated == 1,
+              "S2-06: the running request has its result, no other one started");
+        held.service.reset();
+        held.service = std::make_unique<MathService>(std::vector<IMathEngine*>{&held.engine});   // for ~Held()
+    }
+    {   // The same with close(): the client is gone at once, the worker goes on.
+        Held held;
+        held.submit();
+        held.started(1);
+        held.submit();
+        held.service->close(held.client);
+        check(held.nothing(), "S2-06: nothing after close()");
+        held.client = held.service->open();
+        const RequestId next = held.submit();
+        held.go(Held::kAll);
+        held.idle();
+        check(held.next(next, MathStatus::Success) && held.nothing() && held.engine.evaluated == 2,
+              "S2-06: the next client is served, the closed one gets nothing");
+    }
+    {   // S3-05: what a limit of time means. An engine with steps stops, one without goes on.
+        ScriptedEngine engine;
+        MathService service({&engine});
+        const ClientId client = service.open();
+        auto request = thirdRequest();
+        request.client = client;
+        request.context.limits.timeMs = 1;
+        MathResult result;
+        engine.answer = [] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return success(Values{{exactAnswer("7")}});
+        };
+        service.submit(request);
+        service.runOne();
+        check(service.poll(client, result) && result.status == MathStatus::Success,
+              "S3-05: the service makes no Timeout of an answer that came late");
+        engine.answer = [] { return refusal(MathErrorCode::Timeout); };
+        service.submit(request);
+        service.runOne();
+        check(service.poll(client, result) && result.diagnostics.code == MathErrorCode::Timeout && !service.busy(),
+              "S3-05: an engine that stops itself gives Timeout, and the worker is free");
+    }
+}
+
 static void serviceEngines() {
     ScriptedEngine first, second;
     MathService service({&first, &second});
@@ -2416,6 +2635,7 @@ int main() {
     serviceQueue();
     serviceStop();
     serviceEnd();
+    serviceAcceptance();
     serviceEngines();
     {
         EchoEngine engine;
