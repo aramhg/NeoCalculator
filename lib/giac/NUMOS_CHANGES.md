@@ -271,3 +271,14 @@ exponentials, hyperbolic functions, logarithms and `sin`/`cos`: `cosh(i*sqrt(2))
 
 Tests: `halfAngleInDegrees()` in `tests/s31/giac_stage3_test.cpp` and `eighthTurns()` in
 `tests/s31/giac_service_test.cpp`. GPL-3.0-or-later provenance is unchanged.
+
+## Truncating an empty series (`kseries.cc`)
+
+`ptruncate()` read the first term of a series that had none: its test was "truncation is
+on, or the series is empty". A series is empty when its terms cancel to exactly 0, and
+its square or higher power ended the program with a null pointer: `limit((floor(x)-1)^2,
+x,1,1)`, and in radians `simplify()`, `int()` and `solve()` of
+`sqrt(1-1/(1+atan((1+x)/(1-x))^2))`. Giac 2.1.0 has the same repair; 1.4.9 does not.
+
+Test: `emptySeries()` in `tests/s31/giac_contract_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.

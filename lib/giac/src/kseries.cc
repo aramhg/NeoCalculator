@@ -229,7 +229,8 @@ namespace giac {
 
 
   bool ptruncate(sparse_poly1 & p,const gen & ordre,GIAC_CONTEXT){
-    if ( (series_flags(contextptr) & 0x2) || p.empty() ){
+    // NumOS: a series that cancels to nothing has no first term to read (as in Giac 2.1.0)
+    if ( (series_flags(contextptr) & 0x2) && !p.empty() ){
       sparse_poly1::iterator it=p.begin(),itend=p.end();
       gen first=it->exponent;
       for (;it!=itend;++it){

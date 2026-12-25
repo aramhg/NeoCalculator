@@ -741,6 +741,24 @@ void snapshots() {
     }
     std::filesystem::remove_all(folder);
 }
+// A series that cancels to nothing was read as if it had a first term: the program ended.
+void emptySeries() {
+    auto& e = engine();
+    check(e.evaluate("limit((floor(x)-1)^2,x,1,1)", vpam::AngleMode::RAD).exactText == "0",
+          "the limit of a power of an empty series");
+    const std::string text = "sqrt(1-1/(1+atan((1+x)/(1-x))^2))";
+    std::string simple = e.simplify(text.c_str(), vpam::AngleMode::RAD).exactText;
+    for (size_t at = simple.find('x'); at != std::string::npos; at = simple.find('x', at + 6))
+        simple.replace(at, 1, "(3/10)");
+    const auto value = e.realNumber(simple, vpam::AngleMode::RAD);
+    check(value && std::abs(*value - 0.73277202907) < 1e-9, "simplify() of an atan beside a root");
+    // Integral and solver took the same way, the solver in degrees too.
+    for (const auto angle : {vpam::AngleMode::RAD, vpam::AngleMode::DEG}) {
+        e.calculus({CalculusOperation::IntegrateIndefinite, text, "x"}, {}, angle);
+        const auto roots = e.solveStructured({text, "1/2"}, "x", SolveDomainPolicy::RealOnly, angle);
+        check(roots.setKind != SolutionSetKind::NoSolution, "solving it has roots or no answer");
+    }
+}
 } // namespace
 
 int main() {
@@ -752,6 +770,7 @@ int main() {
     evaluations();
     sets();
     polynomials();
+    emptySeries();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     std::fflush(stdout);
     std::_Exit(g_failed != 0);
