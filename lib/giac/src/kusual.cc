@@ -2412,6 +2412,12 @@ double my_tan(double arg){
     gen edg=evalf_double(e,1,contextptr);
     if (edg.type==_DOUBLE_){
       double ed=edg._DOUBLE_val;
+      // NumOS: sqrt(2)*1/sqrt(2) is 1. As a number it can be greater, and the result
+      // got an imaginary part of 1e-8
+      if (absdouble(absdouble(ed)-1)<1e-9 && is_exactly_zero(normal(e*e-1,contextptr))){
+	gen quarter=angle_radian(contextptr)?cst_pi_over_2:gen(angle_degree(contextptr)?90:100);
+	return ed>0?quarter:-quarter;
+      }
       // detect if asin is a multiples of pi/10
       gen edh=horner(makevecteur(256,-512,336,-80,5),edg*edg);
       if (absdouble(edh._DOUBLE_val)<1e-9 &&

@@ -826,6 +826,11 @@ void calculus() {
     check(!area || area->items[0].exactText.find("infinity") != std::string::npos ||
               area->items[0].exactText == "undefined", "1/x^2 over 0 has no finite area: " +
               (area ? area->items[0].exactText : std::string()));
+    // GIAC-19: asin(-sqrt(2)/sqrt(2)) was a number beside -pi/2, with a part i.
+    values(integral("sqrt(2-x^2)", "0-sqrt(2)", "sqrt(2)"), "pi", nullptr, "a half circle");
+    values(integral("sqrt(3-x^2)", "0-sqrt(3)", "sqrt(3)"), "3*pi/2", nullptr, "a greater one");
+    values(integral("sqrt(2-x^2)", "0-sqrt(2)", "0"), "pi/2", nullptr, "a quarter");
+    values(integral("frac(1,sqrt(5-x^2))", "0-sqrt(5)", "sqrt(5)"), "pi", nullptr, "with poles at its ends");
     // GIAC-13: antiderivatives that did not end. Each one is compared with its function.
     for (const auto& [f, slope] : {std::pair("sqrt(x+sqrt(x))", 1.98725774), std::pair("sqrt(x+sqrt(x+1))", 2.06007497),
                                    std::pair("sqrt(x+3)*sqrt(3*x)", 6.23538291),
