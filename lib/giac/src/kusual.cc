@@ -1426,6 +1426,9 @@ double my_atan(double arg) {
 	  if (is_positive(d,contextptr)){
 	    d=sqrt(d,contextptr);
 	    if (is_integer(d) || d.type==_FRAC){
+	      // NumOS: both halves are negative with a, and i*i would change the sign of the second one
+	      if (is_strictly_positive(-a,contextptr))
+		return cst_i*(sqrt((d-a)/2,contextptr)-sign(b,contextptr)*sqrt((-a-d)/2,contextptr));
 	      return sqrt((a+d)/2,contextptr)+sign(b,contextptr)*sqrt((a-d)/2,contextptr);
 	    }
 	  }

@@ -3964,6 +3964,9 @@ namespace giac {
     // and the real part of nested roots becomes a rootof() of another branch
     if (depth>2 || several_roots(s))
       return (symb_abs(s));
+    // nor is there use for the parts of sqrt(x)-1 while it is exp(ln(x)/2)-1
+    if (!lop(s,at_exp).empty() && !lop(s,at_ln).empty())
+      return (symb_abs(s));
     gen r,i;
     reim(s,r,i,contextptr);
     if (is_zero(i,contextptr))

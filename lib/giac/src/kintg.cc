@@ -1201,6 +1201,16 @@ namespace giac {
 	if (is_quadratic_wrt(argument,gen_x,a,b,c,contextptr)){
 	  if (!is_positive(-a,contextptr)){
 	    gen sqrta(sqrt(a,contextptr));
+	    if (is_zero(ratnormal(b*b-gen(4)*a*c,contextptr),contextptr)){
+	      // The square of L=x+b/2a, whose m below would be a constant:
+	      // sqrt(y)=sqrt(a)*sign(L)*L, and the sign is constant between the poles
+	      gen L=gen_x+rdiv(b,plus_two*a,contextptr),coeff=sqrta*sign(L,contextptr);
+	      tmpe=ratnormal(rdiv(e*sqrt(argument,contextptr),L,contextptr),contextptr);
+	      tmpres=linear_integrate_nostep(tmpe,gen_x,tmprem,intmode | 2,contextptr);
+	      remains_to_integrate=remains_to_integrate+rdiv(tmprem,coeff,contextptr);
+	      res=alpha+rdiv(tmpres,coeff,contextptr);
+	      return true;
+	    }
 	    identificateur id_m(" m");
 	    gen m(id_m);
 	    tmpe=eval(rdiv(complex_subst(e*sqrt(argument,contextptr),argument,pow(m+sqrta*gen_x,2),contextptr),b-plus_two*sqrta*m,contextptr),1,contextptr);
@@ -2194,7 +2204,10 @@ namespace giac {
 	  l5[j]=-1;
 	  gen liminf=dolim?limit(res,*l3.front()._IDNTptr,l5.front(),0,contextptr):subst(res,l3,l5,false,contextptr);
 #endif
-	  gen tmp=ratnormal((limit(liminf,id_x,r,-1,contextptr)-limit(limsup,id_x,r,1,contextptr))/2,contextptr)*val;
+	  gen step=ratnormal((limit(liminf,id_x,r,-1,contextptr)-limit(limsup,id_x,r,1,contextptr))/2,contextptr),tmp=step*val;
+	  // NumOS: r is outside of the domain, there is no step to cancel and no use for i
+	  if (!complex_mode(contextptr) && !has_i(e) && (has_i(step) || evalf_double(step,1,contextptr).type==_CPLX))
+	    continue;
 	  if (is_undef(tmp) || is_inf(tmp))
 	    *logptr(contextptr) << gettext("Unable to cancel step at ")+r.print(contextptr) + " of " << limsup << "-" << liminf << "\n";
 	  else

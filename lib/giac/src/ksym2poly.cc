@@ -2589,9 +2589,26 @@ namespace giac {
     if (!is_linear_wrt(f._VECTptr->back(),x,c,e,contextptr) || is_zero(c,contextptr))
       return false;
     gen b=-e/c;
+    // NumOS: a*b>=0, so a and b have one sign. It has to be known: sqrt(a)*sqrt(b)
+    // is -sqrt(a*b) for negative ones, sqrt(-3+2*sqrt(2)) is i*(sqrt(2)-1)
+    if (is_strictly_positive(-a,contextptr) || is_strictly_positive(-b,contextptr)){
+      if (!lidnt(makevecteur(a,b)).empty())
+	return false;
+      a=-a; b=-b;
+      if (!is_greater(a,b,contextptr))
+	swapgen(a,b);
+      res=cst_i*(sqrt(a,contextptr)-cs*sqrt(b,contextptr));
+      return true;
+    }
+    if (!is_strictly_positive(a,contextptr) && !is_strictly_positive(b,contextptr) &&
+	!is_positive(a,contextptr) && !is_positive(b,contextptr))
+      return false;
     if (!is_greater(a,b,contextptr))
       swapgen(a,b);
     res=sqrt(a,contextptr)+cs*sqrt(b,contextptr);
+    // Which one is greater can depend on x: sqrt(x+1-2*sqrt(x)) is |sqrt(x)-1|
+    if (!is_one(cs) && !lidnt(makevecteur(a,b,cs)).empty())
+      res=symbolic(at_abs,res);
     return true;
   }
 

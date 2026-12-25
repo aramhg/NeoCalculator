@@ -383,6 +383,45 @@ Roots roots(std::vector<std::pair<const char*, const char*>> equations, std::vec
 }
 
 // GIAC-05: a very small number is not 0, and 0 is not a very small number.
+// GIAC-17: a root of a square is an absolute value, also inside of an integral.
+void rootsOfSquares() {
+    for (const auto& [f, form] : {std::pair("sqrt(x+1-2*sqrt(x))", "abs(sqrt(x)-1)"),
+                                  std::pair("sqrt(x+1+2*sqrt(x))", "sqrt(x)+1"),
+                                  std::pair("sqrt(3-2*sqrt(2))", "sqrt(2)-1"),
+                                  std::pair("sqrt(0-3+2*sqrt(2))", "i*sqrt(2)-i"),
+                                  std::pair("sqrt(0-3-2*sqrt(2))", "i*sqrt(2)+i")}) {
+        auto complex = context();
+        complex.domain = SolveDomainPolicy::RealAndComplex;
+        const auto r = run(EvaluateOp{ex(f)}, complex);
+        const auto* v = std::get_if<Values>(&r.payload);
+        check(v && v->items[0].exactText == form, std::string(f) + " is " + (v ? v->items[0].exactText : told(r)));
+    }
+    struct Case { const char* f; double (*value)(double); };
+    for (const Case& c : {
+             Case{"sqrt(x+1-2*sqrt(x))", [](double x) { return std::fabs(std::sqrt(x) - 1); }},
+             Case{"frac(1,sqrt(x+4-4*sqrt(x)))", [](double x) { return 1 / std::fabs(std::sqrt(x) - 2); }},
+             Case{"frac(sqrt(x),sqrt(x+1-2*sqrt(x)))", [](double x) { return std::sqrt(x) / std::fabs(std::sqrt(x) - 1); }},
+             // ln(0) in it before: the root under it is a square after x=(t^2-1)/2
+             Case{"frac(1,sqrt(x+1+sqrt(2*x+1)))", [](double x) { return 1 / std::sqrt(x + 1 + std::sqrt(2 * x + 1)); }},
+             // with a constant i before
+             Case{"x*sqrt(x+sqrt(2*x+1))", [](double x) { return x * std::sqrt(x + std::sqrt(2 * x + 1)); }},
+             Case{"frac(x,sqrt(x+1-sqrt(2*x+1)))", [](double x) { return x / std::sqrt(x + 1 - std::sqrt(2 * x + 1)); }}}) {
+        const auto r = run(IntegralOp{ex(c.f), "x", {}, {}});
+        const auto* v = std::get_if<Values>(&r.payload);
+        const std::string text = v ? v->items[0].exactText : "0";
+        const auto there = GiacEngine::instance().evaluate(("evalf(subst(" + text + ",x=2.4))").c_str(), Angle::RAD);
+        check(there.exactText.find('i') == std::string::npos, std::string("a real antiderivative of ") + c.f + ": " + there.exactText);
+        for (const double x : {0.3, 0.8, 2.4, 6.1}) {
+            const std::string at = std::to_string(x);
+            const auto difference = GiacEngine::instance().evaluate(
+                ("evalf(subst(" + text + ",x=" + at + "+0.001)-subst(" + text + ",x=" + at + "-0.001))").c_str(), Angle::RAD);
+            const auto& number = difference.approximateText.empty() ? difference.exactText : difference.approximateText;
+            check(v && std::fabs(std::strtod(number.c_str(), nullptr) / 0.002 / c.value(x) - 1) < 1e-4,
+                  std::string("the antiderivative of ") + c.f + " at " + at + ": " + text + ": " + number);
+        }
+    }
+}
+
 void smallNumbers() {
     // GIAC-15: abs() took it for 0.
     const auto absolute = run(EvaluateOp{ex("abs(frac(sqrt(2),10^13)-frac(1,10^14))")});
@@ -1095,6 +1134,7 @@ int main() {
         sampledNames();
         nestedDeeply();
         smallNumbers();
+        rootsOfSquares();
         nestedRootsCrash();
         nestedRootsEnd();
         transforms();
