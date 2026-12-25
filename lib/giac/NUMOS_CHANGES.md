@@ -177,3 +177,45 @@ are scoped separately by the engine. `tests/host/giac_periodic_probe.cpp` and
 `tests/host/periodic_results_checks.cpp` cover the producer, collisions,
 restoration, complete branch conversion and exact set comparison. No external
 source was imported; GPL-3.0-or-later provenance is unchanged.
+
+## Assumptions are not the value of a name (`kusual.cc`)
+
+A definite integral assumes its variable to be between the bounds. The lookup of
+names that end in `_s`, `_d` and the like took that assumption for the value, so the
+integral by `x_s` was a text with `assume[[`. Vectors of subtype `_ASSUME__VECT` are
+left alone there.
+
+## Trigonometric values of rational multiples of pi (`ksubst.cc`, `ksym2poly.cc`, `kgen.cc`)
+
+`simplify()` did not end for `pi*sin(pi/7)` or the slope of sin at 10 degrees. The
+exponentials left `i` or a square root beside a root of unity of another order, and
+joining these number fields has no practical bound.
+
+- `ksubst.cc`, `cossinexp2rootof()`: all such values, `i` and square roots of integers
+  are written in one cyclotomic field. Square roots use Gauss sums, tan has a sum
+  without division. The order is at most 10000 and the degree at most 250 (at
+  480 the stack grew to 50 KB on the host, the board has 64). Above
+  smaller degrees with a division (24), another root (4) or a nested root (8),
+  `simplify_parts()` simplifies the terms of the sum, the argument of a function and the
+  factors without a division or another root alone, not those that have a nested root (`simplify(sqrt(2*sqrt(5)+10))` has numbers of 50 digits). These degrees were measured:
+  larger ones bring calculations without an end back. A result that would keep `rootof`
+  is not used. For large orders `tsimplify_noexpln()` is skipped, it needs powers with
+  exponents in the thousands.
+- `ksubst.cc`, `simplify()`: for large orders half angles are not tried, nothing below brings
+  them back. A result of these new steps that is more than twice as large as the input is
+  not used: `(x-cos(6*pi/13))^4` stays as it is.
+- `ksym2poly.cc`, `alg_lvar_f()`: taken over from Giac 2.1.0 (`sym2poly.cc`, GPL-3.0-or-later),
+  with `_prod` for `_product`. The arguments of `rootof` were calculated with, `pi/[1,0]`
+  became infinity and pi was lost as a variable.
+- `kgen.cc`, `symgcd()`: above degree 16 the common divisor of the content is taken, and
+  not a larger one from `egcd()` over an algebraic extension. Any common divisor is
+  correct there, fractions may stay less reduced.
+
+Giac 2.1.0 also limits the order in `cossinexp2rootof()`. That alone still did not end for many
+of these values and lost forms like `sin(cos(pi/7)-cos(2*pi/7)+cos(3*pi/7))=sin(1/2)`, so it is
+not used.
+
+Known limit: with another root R, `R*sin(t)^2+R*cos(t)^2-R+x` keeps its terms and is not `x`.
+
+Tests: `slopesInDegreesEnd()` and `rootsOfUnityEnd()` in `tests/s31/giac_service_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.

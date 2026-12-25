@@ -22,6 +22,9 @@
 #include <tuple>
 #include <vector>
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 using namespace numos;
 using namespace numos::api;
 using Angle = vpam::AngleMode;
@@ -1322,6 +1325,157 @@ void everyLetter() {
     }
 }
 
+// In a copy of the program with an alarm, before the worker starts: nothing can stop a
+// calculation that does not end. In degrees sin(2) is sin(pi/90) for Giac.
+void slopesInDegreesEnd() {
+    const struct { const char* f; const char* at; double slope; } cases[] = {
+        {"sin(x)", "7", 0.0173231983}, {"sin(x)", "2", 0.0174426604}, {"sin(x)", "10", 0.0171881378},
+        {"tan(x)", "2", 0.0174745761}};
+    for (const auto& c : cases) {
+        std::fflush(nullptr);
+        const pid_t child = fork();
+        if (child == 0) {
+            alarm(5);
+            Running running;
+            g_run = &running;
+            const auto r = run(DerivativeOp{ex(c.f), "x", ex(c.at)}, context(Angle::DEG));
+            const auto* v = std::get_if<Values>(&r.payload);
+            _exit(v && std::fabs(std::strtod(v->items[0].approximateText.c_str(), nullptr) - c.slope) < 1e-9 ? 0 : 1);
+        }
+        int status = -1;
+        const bool ended = child > 0 && waitpid(child, &status, 0) == child;
+        check(ended && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+              std::string("S3: the slope of ") + c.f + " at " + c.at + " degrees is found within 5 s" +
+                  (ended && WIFSIGNALED(status) ? ": stopped by signal " + std::to_string(WTERMSIG(status)) : ""));
+    }
+}
+
+// S3: a sine of a part of pi has i beside a root of unity, and a square root can be there
+// too. Bringing them into one form did not end. Now all of them are in one field, and a
+// form that was found before is still found. Each in a copy of the program with an alarm.
+void rootsOfUnityEnd() {
+    const double degree = std::acos(-1.0) / 180;
+    struct Case { std::string name; Operation operation; Angle angle; double number; std::string form; };
+    std::vector<Case> cases;
+    const auto slope = [&](const char* f, const char* at, double wanted) {
+        cases.push_back({std::string("the slope of ") + f + " at " + at + " degrees", DerivativeOp{ex(f), "x", ex(at)},
+                         Angle::DEG, wanted, ""});
+    };
+    for (const int at : {1, 6, 14, 22, 50, 90, 100, 302, 3602})
+        slope("sin(x)", std::to_string(at).c_str(), degree * std::cos(at * degree));
+    slope("sin(x)", "0-10", degree * std::cos(10 * degree));
+    slope("sin(x)", "frac(5,2)", degree * std::cos(2.5 * degree));
+    slope("sin(x)", "frac(367,10)", degree * std::cos(36.7 * degree));
+    for (const int at : {3, 6, 10}) {
+        const double t = at * degree;
+        const std::string text = std::to_string(at);
+        slope("cos(x)", text.c_str(), -degree * std::sin(t));
+        slope("tan(x)", text.c_str(), degree / std::cos(t) / std::cos(t));
+        slope("x*sin(x)", text.c_str(), std::sin(t) + t * std::cos(t));
+        slope("sin(x)*cos(3*x)", text.c_str(), degree * (std::cos(t) * std::cos(3 * t) - 3 * std::sin(t) * std::sin(3 * t)));
+        slope("frac(x,1+sin(x))", text.c_str(), (1 + std::sin(t) - t * std::cos(t)) / std::pow(1 + std::sin(t), 2));
+        slope("sqrt(2+sin(x))", text.c_str(), degree * std::cos(t) / 2 / std::sqrt(2 + std::sin(t)));
+        slope("sin(x)+sqrt(2)*cos(x)", text.c_str(), degree * (std::cos(t) - std::sqrt(2.0) * std::sin(t)));
+        slope("sin(cos(x))", text.c_str(), -degree * degree * std::sin(t) * std::cos(std::cos(t) * degree));
+    }
+    // sin(x)*cos(3*x) at 78 has a nested root beside a root of order 60
+    slope("sin(x)*cos(3*x)", "78", 0.0393014405162);
+    {   // the root of a large number beside a root of unity
+        const double t = 100 * degree;
+        slope("sin(x)*sqrt(x^2+1)", "100",
+              degree * std::cos(t) * std::sqrt(10001.0) + std::sin(t) * 100 / std::sqrt(10001.0));
+    }
+    {   // roots of unity of a large order: the powers of one number had exponents in the thousands
+        const double t = 12.34 * degree;
+        slope("sin(x)*sin(2*x)*sin(4*x)", "12.34",
+              degree * (std::cos(t) * std::sin(2 * t) * std::sin(4 * t) + 2 * std::sin(t) * std::cos(2 * t) * std::sin(4 * t) +
+                        4 * std::sin(t) * std::sin(2 * t) * std::cos(4 * t)));
+    }
+    for (const auto& [f, form] : {
+             std::pair("pi*sin(frac(pi,9))", ""), std::pair("sqrt(3)*sin(frac(4*pi,9))", ""),
+             std::pair("cos(frac(pi,5))*cos(frac(pi,7))", ""), std::pair("pi*tan(frac(pi,90))", ""),
+             std::pair("pi*sin(frac(pi,16))", "pi*sin(pi/16)"), std::pair("pi*sin(frac(pi,9))*cos(frac(pi,9))", ""),
+             std::pair("sin(frac(pi,7))*sin(frac(2*pi,7))*sin(frac(3*pi,7))", "sqrt(7)/8"),
+             std::pair("pi*sin(frac(pi,7))*sin(frac(2*pi,7))*sin(frac(3*pi,7))", "pi*sqrt(7)/8"),
+             std::pair("sqrt(3)*sin(frac(pi,9))*sin(frac(2*pi,9))*sin(frac(4*pi,9))", "3/8"),
+             std::pair("tan(frac(pi,9))*tan(frac(2*pi,9))*tan(frac(4*pi,9))", "sqrt(3)"),
+             std::pair("cos(frac(pi,360))+cos(frac(239*pi,360))-cos(frac(119*pi,360))", "0"),
+             std::pair("frac(cos(frac(pi,90))+cos(frac(59*pi,90))-cos(frac(29*pi,90)),pi)", "0"),
+             // forms that were found before, inside of a function and beside another root
+             std::pair("sin(cos(frac(pi,7))-cos(frac(2*pi,7))+cos(frac(3*pi,7)))", "sin(1/2)"),
+             std::pair("ln(cos(frac(pi,9))*cos(frac(2*pi,9))*cos(frac(4*pi,9)))", "-ln(8)"),
+             std::pair("ln(sin(frac(pi,90))^2+cos(frac(pi,90))^2+x)", "ln(x+1)"),
+             std::pair("sqrt(x)*(cos(frac(pi,7))-cos(frac(2*pi,7))+cos(frac(3*pi,7)))", "sqrt(x)/2"),
+             // had 4800 characters, with half angles
+             std::pair("cos(frac(89*pi,180))*(x-cos(frac(6*pi,13)))^4*(x+sin(frac(89*pi,180)))^2",
+                       "cos(89*pi/180)*(x-cos(6*pi/13))^4*(x+sin(89*pi/180))^2"),
+             std::pair("x*sin(frac(4*pi,9))", ""), std::pair("(sin(frac(pi,60))+x)^4*cos(frac(pi,7))", ""),
+             std::pair("(sin(frac(pi,7001))+sin(frac(4*pi,7001)))*pi", ""),
+             std::pair("3-sqrt(2)-frac(1,x+sin(frac(5*pi,13)))", ""),
+             std::pair("frac(1,cos(frac(pi,10)))+frac(1,2+cos(frac(2*pi,9)))*x", ""), // had numbers of 50 digits
+             std::pair("sin(frac(pi,24))*frac(1,2+cos(frac(pi,24)))-sqrt(x)*x", ""), // refused when pi is lost in alg_lvar()
+             std::pair("frac(1,cos(frac(pi,7)))*frac(1,2+cos(frac(pi,180)))*pi-3+sqrt(5)", "")})
+        cases.push_back({std::string("simplified ") + f, TransformOp{AlgebraTransform::Simplify, ex(f)}, Angle::RAD, NAN, form});
+    cases.push_back({"an area in degrees", IntegralOp{ex("sin(x)*sqrt(2)"), "x", ex("0"), ex("10")}, Angle::DEG,
+                     std::sqrt(2.0) * (1 - std::cos(10 * degree)) / degree, ""});
+    cases.push_back({"an area with powers of pi", IntegralOp{ex("x^2*cos(x)"), "x", ex("1"), ex("2")}, Angle::DEG, 2.33238908944, ""});
+    for (const auto& c : cases) {
+        std::fflush(nullptr);
+        const pid_t child = fork();
+        if (child == 0) {
+            alarm(5);
+            Running running;
+            g_run = &running;
+            const auto r = run(c.operation, context(c.angle));
+            const auto* v = std::get_if<Values>(&r.payload);
+            bool right = v && v->items[0].exactText.find('%') == std::string::npos;
+            if (right) {   // numbers that nobody can read
+                int digits = 0;
+                for (const char ch : v->items[0].exactText) {
+                    digits = ch >= '0' && ch <= '9' ? digits + 1 : 0;
+                    if (digits > 20) right = false;
+                }
+            }
+            if (right && !c.form.empty()) right = v->items[0].exactText == c.form;
+            if (right && !std::isnan(c.number)) {
+                const auto& text = v->items[0].approximateText.empty() ? v->items[0].exactText : v->items[0].approximateText;
+                right = std::fabs(std::strtod(text.c_str(), nullptr) - c.number) < 1e-9;
+            }
+            if (!right) std::printf("%s: %s\n", c.name.c_str(), v ? v->items[0].exactText.c_str() : told(r).c_str());
+            std::fflush(stdout);
+            _exit(right ? 0 : 1);
+        }
+        int status = -1;
+        const bool ended = child > 0 && waitpid(child, &status, 0) == child;
+        check(ended && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+              "S3: " + c.name + (ended && WIFSIGNALED(status) ? ": stopped by signal " + std::to_string(WTERMSIG(status)) : ""));
+    }
+    // The tutor asks Giac itself whether two results are equal.
+    struct Pair { const char* authored; const char* native; const char* shown; bool same; };
+    for (const Pair& p : {Pair{"x^2*sin(pi/7)", "2*x*sin(pi/7)", "x*sin(pi/7)+x*sin(pi/7)", true},
+                          Pair{"x^2*sin(pi/7)", "3*x*sin(pi/7)", "2*x*sin(pi/7)", false},
+                          Pair{"x*tan(pi/16)", "tan(pi/16)", "sin(pi/16)/cos(pi/16)", true},
+                          Pair{"x^2*sin(pi/180)/(2+cos(pi/180))", "2*x*sin(pi/180)/(2+cos(pi/180))",
+                               "2*x/(2+cos(pi/180))*sin(pi/180)", true}}) {
+        std::fflush(nullptr);
+        const pid_t child = fork();
+        if (child == 0) {
+            alarm(5);
+            numos::CalculusRequest request;
+            request.expression = p.authored;
+            request.variable = "x";
+            request.operation = numos::CalculusOperation::Differentiate;
+            auto& engine = numos::GiacEngine::instance();
+            const bool right = engine.verifyCalculusTutor(request, p.native, vpam::AngleMode::RAD).agreed == p.same &&
+                               (!p.same || engine.verifyCalculusTutor(request, p.shown, vpam::AngleMode::RAD).agreed);
+            _exit(right ? 0 : 1);
+        }
+        int status = -1;
+        check(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+              std::string("S3: the tutor compares ") + p.authored + " with " + p.native);
+    }
+}
+
 // S3-04
 void erfiAsked() {
     auto both = context();
@@ -1877,6 +2031,8 @@ void cancelled() {
 
 int main() {
     setAngleMode(Angle::DEG);
+    slopesInDegreesEnd();
+    rootsOfUnityEnd();
     {
         Running running;
         g_run = &running;

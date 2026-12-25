@@ -9904,6 +9904,10 @@ namespace giac {
       vecteur ua,u,v,dd;
       divvecteur(*(a._EXTptr->_VECTptr),aa,ua);
       const vecteur & uv=*((a._EXTptr+1)->_VECTptr);
+      // NumOS: res is a common divisor already. For a larger one egcd solves a system of twice
+      // the degree with very large integers: for sin(pi/60) that did not end
+      if (uv.size()>17)
+	return res;
       egcd(ua,uv,0,u,v,dd); 
       // u and v are not used but we can't use gcd here because we want to
       // "factor" dd=extension(ua,uv)*extension(u,uv)

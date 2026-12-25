@@ -1540,13 +1540,30 @@ bool sameInPlaces(giac::gen f, giac::gen g, giac::context* ctx) {
     return true;
 }
 
+// Polynomials that Giac has not written back as an expression: nobody can read them.
+bool internalForm(const giac::gen& g, int depth = 0) {
+    if (g.type == giac::_POLY || g.type == giac::_EXT) return true;
+    if (depth > kWalkMaxDepth) return false;
+    if (g.type == giac::_FRAC) return internalForm(g._FRACptr->num, depth + 1) || internalForm(g._FRACptr->den, depth + 1);
+    if (g.type == giac::_VECT)
+        return std::any_of(g._VECTptr->begin(), g._VECTptr->end(),
+                           [&](const giac::gen& child) { return internalForm(child, depth + 1); });
+    return g.type == giac::_SYMB && internalForm(g._SYMBptr->feuille, depth + 1);
+}
+
 // _simplify() can lose a part of a number: which one depends on the order of addresses in
 // memory, so the same input is right in one program and wrong in another. The number is
 // looked at before and after, and a simpler one with another value is not taken.
 giac::gen simplifiedSafely(const giac::gen& g, giac::context* ctx) {
     if (rootsTooDeep(g) || rootsTooMany(g, ctx)) return g;
-    const giac::gen simple = giac::_simplify(g, ctx);
+    giac::gen simple;
+    try {
+        simple = giac::_simplify(g, ctx);
+    } catch (const std::length_error&) {   // its polynomials became too large
+        return g;
+    }
     if (simple == g) return simple;
+    if (internalForm(simple)) return g;
     // The root of a polynomial by its number is not simpler than nested roots, and no
     // application can show it.
     if (!giac::lop(simple, giac::at_rootof).empty() && giac::lop(g, giac::at_rootof).empty()) return g;

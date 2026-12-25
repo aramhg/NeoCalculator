@@ -2242,43 +2242,235 @@ namespace giac {
     return g;
   }
 
-  gen cossinexp2rootof(const gen & e,GIAC_CONTEXT){
-    gen f=trig2exp(e,contextptr);
-    vecteur l(lvar(f)),l1,l2;
-    int n,d,q,r;
-    for (unsigned i=0;i<l.size();++i){
-      if (l[i].is_exp()){
-	gen li=l[i]._SYMBptr->feuille;
-	if (contains(li,cst_pi)){
-	  li=ratnormal(li/cst_pi/cst_i,contextptr);
-	  if (li.type==_FRAC && li._FRACptr->num.type==_INT_ && li._FRACptr->den.type==_INT_){
-	    n=li._FRACptr->num.val;
-	    d=li._FRACptr->den.val;
-	    if (d<0){ n=-n; d=-d; }
-	    q=n/d;
-	    r=n%d;
-	    if (q%2)
-	      q=-1;
-	    else
-	      q=1;
-	    if (r<0) r += 2*d;
-	    // exp(r*i*pi/d) -> use rootof([1,..,0],cyclotomic(2*d))
-	    vecteur vr(r+1);
-	    vr[0]=1;
-	    vecteur vc(cyclotomic(2*d));
-	    vr = vr % vc;
-	    if (!is_undef(vc)){
-	      l1.push_back(l[i]);
-	      l2.push_back(q*symb_rootof(vr,vc,contextptr));
+  // NumOS: sin(pi/7) has i beside a root of order 7, cos(pi/7)*sqrt(5) has a square root. To
+  // join such extensions did not end. All of these numbers are in the field of one root of
+  // unity, w=exp(2*i*pi/N), so they are written as polynomials of this w.
+  // What is found: a value of a function, a division, a value under a root, another root,
+  // one with a root inside, a value of a too large order, a value inside of another function.
+  enum { CYCLO_TRIG=1, CYCLO_INVERSE=2, CYCLO_ROOT_OF=4, CYCLO_ROOT=8, CYCLO_NESTED=16, CYCLO_LARGE=32,
+	 CYCLO_INSIDE=64 };
+
+  // k/n so that g is a function of 2*pi*k/n, n=0 if it is too large. False if g is not such a number.
+  static bool turn_fraction(const gen & g,int & k,int & n,GIAC_CONTEXT){
+    if (!contains(g,cst_pi))
+      return false;
+    gen t=ratnormal(g/cst_two_pi,contextptr);
+    if (t.type==_INT_){ k=0; n=1; return true; }
+    if (t.type!=_FRAC || !is_integer(t._FRACptr->num) || !is_integer(t._FRACptr->den))
+      return false;
+    if (t._FRACptr->num.type!=_INT_ || t._FRACptr->den.type!=_INT_ || absint(t._FRACptr->den.val)>10000){
+      n=0; // too large
+      return true;
+    }
+    k=t._FRACptr->num.val; n=t._FRACptr->den.val;
+    if (n<0){ k=-k; n=-n; }
+    k%=n;
+    if (k<0) k+=n;
+    return true;
+  }
+
+  static gen unity_power(longlong k,int N,const vecteur & phi,GIAC_CONTEXT){
+    k%=N;
+    if (k<0) k+=N;
+    vecteur v(int(k)+1);
+    v[0]=1;
+    v = v % phi;
+    return v.empty()?gen(0):symb_rootof(v,phi,contextptr);
+  }
+
+  // sqrt(m) for a prime m, by the sum of Gauss
+  static vecteur gauss_powers(int m,int N){
+    vecteur v(N); // v[N-1-k] is the coefficient of w^k
+    if (m==2){
+      v[N-1-N/8]+=1; v[N-1-(N-N/8)]+=1;
+      return v;
+    }
+    for (int a=0;a<m;++a){
+      int k=int((longlong(a)*a%m)*(N/m));
+      if (m%4==3) k=(k+3*(N/4))%N; // the sum is i*sqrt(m)
+      v[N-1-k]+=1;
+    }
+    return v;
+  }
+
+  // With phi=0 finds the order N, else gives g in w. False if that is not possible.
+  static bool in_cyclotomic(const gen & g,int & N,const vecteur * phi,int & found,gen & res,GIAC_CONTEXT){
+    res=g;
+    int k,n,order=1;
+    if (g.type==_FRAC || g.type==_CPLX){
+      if (!has_i(g))
+	return true;
+      order=4;
+      if (phi)
+	res=re(g,contextptr)+im(g,contextptr)*unity_power(N/4,N,*phi,contextptr);
+    }
+    else if (g.type==_VECT){
+      vecteur v(*g._VECTptr);
+      for (unsigned i=0;i<v.size();++i){
+	if (!in_cyclotomic((*g._VECTptr)[i],N,phi,found,v[i],contextptr))
+	  return false;
+      }
+      res=gen(v,g.subtype);
+      return true;
+    }
+    else if (g.type!=_SYMB)
+      return true;
+    else {
+      const unary_function_ptr & u=g._SYMBptr->sommet;
+      const gen & f=g._SYMBptr->feuille;
+      gen base,expo(undef); // undef: not a power
+      if (u==at_inv){ base=f; expo=minus_one; }
+      else if (u==at_sqrt){ base=f; expo=plus_one_half; }
+      else if (u==at_pow && f.type==_VECT && f._VECTptr->size()==2){ base=f._VECTptr->front(); expo=f._VECTptr->back(); }
+      if (u==at_plus || u==at_prod || u==at_neg || expo.type==_INT_){
+	gen r;
+	if (!in_cyclotomic(expo.type==_INT_?base:f,N,phi,found,r,contextptr))
+	  return false;
+	if (expo.type==_INT_ && expo.val<0 && !is_integer(base))
+	  found |= CYCLO_INVERSE;
+	if (phi)
+	  res=u==at_pow?symb_pow(r,expo):symbolic(u,r);
+	return true;
+      }
+      if (u==at_rootof)
+	return false;
+      if (expo.type==_FRAC){
+	if (expo._FRACptr->den!=2 || expo._FRACptr->num.type!=_INT_ || base.type!=_INT_ || base.val<2 || base.val>10000){
+	  if (phi)
+	    return true;
+	  gen r;
+	  int inside=0,M=1;
+	  if (!in_cyclotomic(base,M,phi,inside,r,contextptr))
+	    return false;
+	  found |= (inside & (CYCLO_TRIG | CYCLO_ROOT_OF))?CYCLO_ROOT_OF:((inside || M>1)?CYCLO_NESTED:CYCLO_ROOT);
+	  return true;
+	}
+	gen r=1;
+	for (int m=base.val,p=2;m>1;++p){ // the primes of base
+	  if (p*p>m) p=m;
+	  if (m%p) continue;
+	  int e=0,conductor=p==2?8:(p%4==3?4*p:p);
+	  for (;m%p==0;m/=p) ++e;
+	  if (phi)
+	    r=r*pow(p,e/2);
+	  if (e%2){
+	    order=order/gcd(order,conductor)*conductor;
+	    if (phi){
+	      vecteur v=gauss_powers(p,N);
+	      v = trim(v,0) % *phi;
+	      r=r*symb_rootof(v,*phi,contextptr);
 	    }
 	  }
 	}
+	if (phi)
+	  res=symb_pow(r,expo._FRACptr->num);
+      }
+      else if (u==at_exp && turn_fraction(f/cst_i,k,n,contextptr)){
+	found |= CYCLO_TRIG;
+	if (!n){
+	  found |= CYCLO_LARGE;
+	  return true;
+	}
+	order=n;
+	if (phi)
+	  res=unity_power(longlong(k)*(N/n),N,*phi,contextptr);
+      }
+      else if ((u==at_sin || u==at_cos || u==at_tan) && angle_radian(contextptr) && turn_fraction(f,k,n,contextptr)){
+	found |= CYCLO_TRIG;
+	if (!n){
+	  found |= CYCLO_LARGE;
+	  return true;
+	}
+	order=u==at_cos?n:n/gcd(n,4)*4;
+	if (phi){
+	  longlong K=longlong(k)*(N/n);
+	  if (u==at_sin) K-=N/4;
+	  if (u!=at_tan)
+	    res=(unity_power(K,N,*phi,contextptr)+unity_power(-K,N,*phi,contextptr))/2;
+	  else {
+	    // without a division: tan(t)=-i*(1-2/(1-z)) with z=-exp(2*i*t), z^N=1, and
+	    // 1/(1-z)=-(z+2*z^2+..+(N-1)*z^(N-1))/N
+	    if ((4*K+N)%(2*N)==0) // z=1, no value
+	      return false;
+	    vecteur v(N);
+	    v[N-1]=N;
+	    for (int j=1;j<N;++j){
+	      int at=int((2*K+N/2)*j%N);
+	      v[N-1-at]+=2*j;
+	    }
+	    v = trim(v,0) % *phi;
+	    res=v.empty()?gen(0):symb_rootof(v,*phi,contextptr)*unity_power(-N/4,N,*phi,contextptr)/N;
+	  }
+	}
+      }
+      else {
+	// another function is a name here, but its argument is simplified too
+	gen r;
+	int inside=0,M=N;
+	if (!in_cyclotomic(f,M,0,inside,r,contextptr))
+	  return false;
+	if (!(inside & CYCLO_TRIG))
+	  return true;
+	found |= inside | CYCLO_INSIDE;
+	if (u==at_abs || u==at_sign){
+	  // the root of a square, if there is a name in it
+	  vecteur names=lidnt(f);
+	  for (unsigned i=0;i<names.size();++i){
+	    if (names[i]!=cst_pi)
+	      found |= CYCLO_ROOT_OF;
+	  }
+	}
+	N=M;
+	if (phi){
+	  if (!in_cyclotomic(f,N,phi,inside,r,contextptr))
+	    return false;
+	  res=symbolic(u,r);
+	}
+	return true;
       }
     }
-    if (l1.empty())
+    if (!phi){
+      longlong n1=longlong(N)/gcd(N,order)*order;
+      if (n1>10000){
+	found |= CYCLO_LARGE;
+	return true;
+      }
+      N=int(n1);
+    }
+    return true;
+  }
+
+  // Gives e as it is when that is not possible. hard: simplify may not end with any form of
+  // it. large: tsimplify may not, it writes the values as powers of one number and their
+  // exponents are too large. The degrees are those up to which it is quick,
+  // and at 480 the stack grew to 50 KB, the board has 64.
+  static gen cyclotomic_form(const gen & e,bool & hard,bool & large,GIAC_CONTEXT){
+    hard=large=false;
+    int N=1,found=0;
+    gen res;
+    if (!in_cyclotomic(e,N,0,found,res,contextptr))
       return e;
-    f=subst(f,l1,l2,false,contextptr);
-    return f;
+    if (!(found & (CYCLO_TRIG | CYCLO_ROOT_OF)))
+      return e;
+    if (N>16 && !(N&(N-1)))
+      N*=3; // else phi is x^n+1 and w is written as (-1)^(1/n)
+    int degree=euler(N,contextptr).val;
+    large=(found & CYCLO_LARGE) || degree>250;
+    hard=(found & CYCLO_ROOT_OF) || ((found & CYCLO_NESTED) && degree>8) || ((found & CYCLO_ROOT) && degree>4) ||
+      ((found & CYCLO_INVERSE) && degree>24) ||
+      // the formulas of trigonometry are for sums and products only
+      (large && (found & (CYCLO_INVERSE | CYCLO_ROOT | CYCLO_NESTED | CYCLO_INSIDE)));
+    if (hard || large)
+      return e;
+    vecteur phi(cyclotomic(N));
+    if (is_undef(phi) || !in_cyclotomic(e,N,&phi,found,res,contextptr))
+      return e;
+    return res;
+  }
+
+  gen cossinexp2rootof(const gen & e,GIAC_CONTEXT){
+    bool hard,large;
+    return cyclotomic_form(e,hard,large,contextptr);
   }
 
   gen powneg2invpow(const gen & e,GIAC_CONTEXT){
@@ -2330,6 +2522,60 @@ namespace giac {
     return g;
   }
 
+  // NumOS: a part of simplify_parts. One with a nested root stays: sqrt(2*sqrt(5)+10) would
+  // come back as a root of numbers with 50 digits.
+  static gen simplify_part(const gen & e,GIAC_CONTEXT){
+    int N=1,found=0;
+    gen g;
+    if (!in_cyclotomic(e,N,0,found,g,contextptr) || (found & CYCLO_NESTED))
+      return e;
+    return simplify(e,contextptr);
+  }
+
+  // NumOS: the terms of a sum alone, the argument of a function, and a product without its
+  // divisors and other roots.
+  static gen simplify_parts(const gen & e,GIAC_CONTEXT){
+    if (e.type==_SYMB && e._SYMBptr->feuille.type!=_VECT && !e.is_inv()) // ln(sin(pi/90)^2+cos(pi/90)^2)
+      return e._SYMBptr->sommet(simplify_part(e._SYMBptr->feuille,contextptr),contextptr);
+    if ((!e.is_plus() && !e.is_prod()) || e._SYMBptr->feuille.type!=_VECT)
+      return e;
+    const vecteur & v=*e._SYMBptr->feuille._VECTptr;
+    vecteur up,down;
+    if (e.is_plus()){
+      // Equal terms in different forms would not cancel any more. The sum is 0 when its
+      // numerator is, and there is no division in that.
+      gen g=ratnormal(e,contextptr);
+      if (is_exactly_zero(g))
+	return 0;
+      if (!is_integer(_denom(g,contextptr))){
+	bool hard,large;
+	g=cyclotomic_form(_numer(g,contextptr),hard,large,contextptr);
+	if (!hard && !large && is_exactly_zero(normal(g,contextptr)))
+	  return 0;
+      }
+      for (unsigned i=0;i<v.size();++i)
+	up.push_back(simplify_part(v[i],contextptr));
+      return _plus(gen(up,_SEQ__VECT),contextptr);
+    }
+    for (unsigned i=0;i<v.size();++i){
+      int N=1,found=0;
+      gen g;
+      bool in_field=in_cyclotomic(v[i],N,0,found,g,contextptr) && !v[i].is_inv() &&
+	!(found & (CYCLO_INVERSE | CYCLO_ROOT | CYCLO_ROOT_OF | CYCLO_NESTED));
+      (in_field?up:down).push_back(v[i]);
+    }
+    if (up.empty() || down.empty())
+      return e;
+    gen num=_prod(gen(up,_SEQ__VECT),contextptr),simple=simplify_part(num,contextptr);
+    return simple==num?e:ratnormal(simple*_prod(gen(down,_SEQ__VECT),contextptr),contextptr);
+  }
+
+  // NumOS: (x-cos(6*pi/13))^4*cos(pi/7) multiplied out is not simpler.
+  static gen not_longer(const gen & g,const gen & e_orig){
+    int size=2*taille(e_orig,RAND_MAX/2);
+    return taille(g,size+1)>size?e_orig:g;
+  }
+
   gen simplify(const gen & e_orig,GIAC_CONTEXT){
     if (e_orig.type<=_POLY || is_inf(e_orig) || has_num_coeff(e_orig))
       return e_orig;
@@ -2378,9 +2624,19 @@ namespace giac {
       e=powneg2invpow(e,contextptr);
     if (!lop(e,at_atan).empty())
       e=ataninv2atan(e,contextptr);
+    bool large=false; // NumOS
     if (contains(e,cst_pi)){
-      e=cossinexp2rootof(e,contextptr);
-      e=normal(e,contextptr);
+      bool hard;
+      gen f=cyclotomic_form(e,hard,large,contextptr);
+      if (!hard)
+	f=normal(f,contextptr);
+      // NumOS: nobody can read a rootof. The steps below would bring it into one form with the
+      // roots that are written out, for ever
+      if (hard || (!lop(f,at_rootof).empty() && lop(e,at_rootof).empty())){
+	f=simplify_parts(e,contextptr);
+	return f==e?e_orig:not_longer(f,e_orig);
+      }
+      e=f;
     }
     if (e.type==_SYMB && e._SYMBptr->feuille.type!=_VECT){
       if (e._SYMBptr->sommet!=at_inv && e._SYMBptr->sommet!=at_neg)
@@ -2538,6 +2794,8 @@ namespace giac {
       e2=recursive_normal(_trigsin(e,contextptr),contextptr);
       if (int(loptab(e2,sincostan_tab).size())<s1)
 	return simplify(e2,contextptr);
+      if (large) // NumOS: nothing below would bring the half angles back
+	return not_longer(e,e_orig);
       e2=_halftan(v1,contextptr);
       if (e2.type==_VECT){
 	vecteur w1(loptab(e2,sincostan_tab));
@@ -2562,6 +2820,8 @@ namespace giac {
       }
     }
 #endif	
+    if (large)
+      return not_longer(quotesubst(e,vabs2,vabs,contextptr),e_orig);
     gen g=tsimplify_noexpln(e,s1,s2,contextptr); 
     gen glin=cklin(g,contextptr);
     bool glinb=glin!=g;
