@@ -2080,7 +2080,7 @@ namespace giac {
 	      if (expo.val>0 && expo.val%2==0){
 		// NumOS: the new variable is a root, so it is not negative. sqrt(t^2) left here
 		// became -t instead of t at the next change of variable.
-		identificateur root("t_root");
+		identificateur root(" t_root");
 		gen t(root);
 		giac_assume(symb_superieur_egal(t,0),contextptr);
 		fx=subst(fu,makevecteur(u,gen_x),makevecteur(t,rdiv(pow(t,expo,contextptr)-b,a,contextptr)),false,contextptr);
@@ -2688,7 +2688,7 @@ namespace giac {
 	fu=symb_prod(vv);
       }
       gen cst=extract_cst(u,gen_x,contextptr);
-      bool recur=rvarsize>2 && gen_x.type==_IDNT && strcmp(gen_x._IDNTptr->id_name,"t_nostep")==0 && u.is_pow(); // workaround for some stupid integrals like integrate(sin((d*x + c)^(2/3)*b + a)/(f*x + E),x);
+      bool recur=rvarsize>2 && gen_x.type==_IDNT && strcmp(gen_x._IDNTptr->id_name," t_nostep")==0 && u.is_pow(); // workaround for some stupid integrals like integrate(sin((d*x + c)^(2/3)*b + a)/(f*x + E),x);
       if (!recur && 
 	  (is_rewritable_as_f_of(fu,u,fx,gen_x,contextptr)|| is_rewritable_as_f_of(simplifier(fu,contextptr),simplifier(u,contextptr),fx,gen_x,contextptr)) ){
 	fx=cst*fx;
@@ -2931,7 +2931,7 @@ namespace giac {
     if ((intmode & 2)==2) 
       step_infolevel(contextptr)=0;
     // temporarily remove assumptions by changing integration variable
-    identificateur t("t_nostep");
+    identificateur t(" t_nostep");
     gen tt(t);
     gen ee=quotesubst(e,x,tt,contextptr);
     ee=normalize_sqrt(ee,contextptr);
@@ -3213,7 +3213,7 @@ namespace giac {
     if (x.is_symb_of_sommet(at_unquote))
       x=eval(x,1,contextptr);
     if (storcl_38 && x.type==_IDNT && storcl_38(x,0,x._IDNTptr->id_name,undef,false,contextptr,NULL,false)){
-      identificateur t("t_");
+      identificateur t(" t_");
       x=v[1];
       v[0]=quotesubst(v[0],x,t,contextptr);
       v[1]=t;
@@ -4241,7 +4241,7 @@ namespace giac {
       l[i]=identificateur("x"+print_INT_(i));
     gen a=r2e(A,l,context0);
     gen b=r2e(B,l,context0);
-    gen t=identificateur("t");
+    gen t=identificateur(" t");
     gen r=_sylvester(makesequence(a,subst(b,l[0],l[0]+t,false,context0),l[0]),context0);
     L[0]=l[0];
     gen r0=_det(subst(r,l,L,false,context0),context0);

@@ -8771,7 +8771,7 @@ namespace giac {
 	int n=tmp._VECTptr->back().val;
 	if (n<0){
 	  // try to invert the function
-	  gen x(identificateur("xinvert")),y(identificateur("yinvert"));
+	  gen x(identificateur(" xinvert")),y(identificateur(" yinvert"));
 	  gen f=tmp._VECTptr->front();
 	  gen s=_solve(makesequence(symb_equal(f(x,contextptr),y),x),contextptr);
 	  if (s.type!=_VECT || s._VECTptr->size()<1 || is_undef(s._VECTptr->front()))

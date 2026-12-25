@@ -401,7 +401,7 @@ namespace giac {
 	  if (is_inequation(e)){
 	    vecteur tmp=solve(e._SYMBptr->feuille._VECTptr->front()-e._SYMBptr->feuille._VECTptr->back(),x,cplxmode,contextptr);
 	    // is *it continuous at tmp
-         gen etoileit=subst(*it,gen(_IDNT_undef()),identificateur("undef_"),false,contextptr);
+         gen etoileit=subst(*it,gen(_IDNT_undef()),identificateur(" undef_"),false,contextptr);
 	    const_iterateur jt=tmp.begin(),jtend=tmp.end();
 	    for (;jt!=jtend;++jt){
 	      if (!is_zero(limit(etoileit,x,*jt,1,contextptr)-limit(etoileit,x,*jt,-1,contextptr),contextptr))
@@ -827,7 +827,7 @@ namespace giac {
     if (translate_gcddeg(w,w_translated,delta_x,deg)){
       // composite polynomials
       gen invdeg=inv(deg,contextptr);
-      identificateur compositex("tmp_x_solve_composite_");
+      identificateur compositex(" tmp_x_solve_composite_");
       gen newe=symb_horner(*r2sym(w_translated,lv,contextptr)._VECTptr,compositex);
       delta_x=r2sym(delta_x,lv,contextptr);
       vecteur vtmp;
@@ -2252,7 +2252,7 @@ namespace giac {
       }
       if (x.type==_VECT )
 	return gsolve(gen2vecteur(e),*x._VECTptr,complexmode,(approx_mode(contextptr)?1:0),contextptr);
-      identificateur xx("x_solve");
+      identificateur xx(" x_solve");
       res=solve(subst(e,x,xx,false,contextptr),xx,isolate_mode,contextptr);
       res=subst(res,xx,x,false,contextptr);
       return res;
@@ -2613,7 +2613,7 @@ namespace giac {
     arg1=apply(arg1,equal2diff);
     if (arg1.is_program())
       return gensizeerr(contextptr);
-    arg1=subst(arg1,gen(_IDNT_undef()),identificateur("undef_"),true,contextptr);
+    arg1=subst(arg1,gen(_IDNT_undef()),identificateur(" undef_"),true,contextptr);
     vecteur _res=solve(arg1,v.back(),isolate_mode,contextptr);
     if (_res.empty() || _res.front().type==_STRNG || is_undef(_res))
       return _res;
@@ -2987,7 +2987,7 @@ namespace giac {
     vecteur l0(1,variable0);
     lidnt(equation0,l0,false);
     vecteur l1=gen2vecteur(eval(l0,1,contextptr));
-    identificateur id_solve("aspen_x");
+    identificateur id_solve(" aspen_x");
     gen variable(id_solve);
     l1.front()=variable;
     gen eq0=subst(equation0,l0,l1,false,contextptr),eq;
@@ -3250,7 +3250,7 @@ namespace giac {
     if (v[0].is_program())
       swapgen(v[0],v[1]);
     if (v[1].is_program()){ // scilab-like syntax
-      gen var(identificateur("fsolve_tmpvar"));
+      gen var(identificateur(" fsolve_tmpvar"));
       v.insert(v.begin()+1,var);
       swapgen(v[0],v[2]);
       v[0]=v[0](v[1],contextptr);
@@ -6074,7 +6074,7 @@ namespace giac {
     if (varsize<=11 && varsize==eq.size()){
       vecteur H,res; gen G,caspart;
       // retry with a random linear combination of the variables
-      gen vart=identificateur("gsolve_t");
+      gen vart=identificateur(" gsolve_t");
       for (unsigned k=0;k<varsize;++k){
 	gen T=vart-var[k];
 	vecteur eqv=gen2vecteur(eq);

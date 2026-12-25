@@ -953,7 +953,7 @@ namespace giac {
     if (!v.empty()){
       gen A,B,a0,b0;
 #ifdef GIAC_HAS_STO_38
-      identificateur t("tsumab_");
+      identificateur t(" tsumab_");
 #else
       identificateur t(" tsumab");
 #endif
@@ -1195,7 +1195,7 @@ namespace giac {
     }
     int eo=0;
     if (is_zero(gab) || is_zero(gm) ){
-      identificateur t("tintgab_");
+      identificateur t(" tintgab_");
       gen tt(t);
       gm=subst(g0,x,tt+(a+b)/2,false,contextptr);
       eo=is_even_odd(gm,tt,contextptr);
@@ -1446,7 +1446,7 @@ namespace giac {
       if (is_admissible_poly(s,intstep,lcoeffs,decals,contextptr)){
 	gen lcoeff=r2e(lcoeffs,v,contextptr);
 #ifdef GIAC_HAS_STO_38
-	identificateur idx("sumw_"); // identificateur idx(" x"); // 
+	identificateur idx(" sumw_"); // identificateur idx(" x"); // 
 #else
 	identificateur idx(" sumw"); // identificateur idx(" x"); // 
 #endif

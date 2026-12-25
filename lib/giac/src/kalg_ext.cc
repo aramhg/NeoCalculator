@@ -1787,7 +1787,7 @@ namespace giac {
 	  return 0;
 	gen last(ita->_VECTptr->back());
 	gen gg(g);
-	identificateur idnttmp("t");
+	identificateur idnttmp(" t");
 	gen testg(subst(g,v0,idnttmp,false,contextptr));
         //dbg_printf("testg= %s\n",testg.print().c_str());    
 	if (is_zero(limit(testg,idnttmp,last,-1,contextptr))){

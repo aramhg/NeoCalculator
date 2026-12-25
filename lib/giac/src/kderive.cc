@@ -808,7 +808,7 @@ namespace giac {
   gen domain(const gen & f,const gen & x,int mode,GIAC_CONTEXT){
     // domain of expression f with respect to variable x
     if (x.type!=_IDNT){
-      gen domainx(identificateur("domainx"));
+      gen domainx(identificateur(" domainx"));
       return domain(subst(f,x,domainx,false,contextptr),domainx,mode,contextptr);
     }
     vecteur eqs,excluded,res;

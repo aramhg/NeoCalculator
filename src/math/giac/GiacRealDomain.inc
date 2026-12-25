@@ -763,7 +763,7 @@ RealDomainCheck over(const giac::gen& function, const giac::gen& variable, const
 RealDomainCheck checkRealDomain(const giac::gen& function, const giac::gen& variable, const giac::gen& lower,
                                 const giac::gen& upper, bool& poles, giac::context* ctx) {
     poles = false;
-    const giac::gen part(giac::identificateur("numos_part"));
+    const giac::gen part(giac::identificateur(" numos_part"));
     const auto over = [&](const giac::gen& place) {
         return realdomain::over(function, variable, place, part, poles, ctx);
     };
@@ -791,7 +791,7 @@ RealDomainCheck checkRealDomain(const giac::gen& function, const giac::gen& vari
 // its sign in the whole interval. false: not proven.
 bool onlyRootIsZero(const giac::gen& function, const giac::gen& variable, double reach, giac::context* ctx) {
     constexpr int kMostDerivatives = 4;
-    const giac::gen part(giac::identificateur("numos_part"));
+    const giac::gen part(giac::identificateur(" numos_part"));
     const giac::gen place = giac::gen(reach) * (giac::gen(2) * part - giac::gen(1));
     giac::gen f = function;
     for (int i = 0; i <= kMostDerivatives; ++i) {
@@ -831,7 +831,7 @@ bool rootsBesideZero(const giac::gen& function, const giac::gen& variable, doubl
         c[i] = number._DOUBLE_val;
         f = giac::eval(giac::derive(f, variable, ctx), giac::eval_level(ctx), ctx);
     }
-    const giac::gen part(giac::identificateur("numos_part"));
+    const giac::gen part(giac::identificateur(" numos_part"));
     const auto third = realdomain::Function(f, variable, giac::gen(reach) * (giac::gen(2) * part - giac::gen(1)),
                                             part, ctx).over(0, 1);
     if (third.state != RealDomainCheck::Real || third.pole || !std::isfinite(third.lo) || !std::isfinite(third.hi)) return false;

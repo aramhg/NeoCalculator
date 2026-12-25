@@ -1130,7 +1130,7 @@ namespace giac {
 
   bool pintegrate(sparse_poly1 & p,const gen & t,GIAC_CONTEXT){
     sparse_poly1::iterator it=p.begin(),itend=p.end();
-    identificateur idu("u"); gen u(idu);
+    identificateur idu(" u"); gen u(idu);
     for (;it!=itend;++it){
 #if 1
       it->coeff=integrate_gen(it->coeff,t,contextptr);

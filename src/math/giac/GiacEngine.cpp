@@ -1959,7 +1959,7 @@ bool withoutI(const giac::gen& g, giac::gen& real, giac::context* ctx) {
         giac::gen u;
         bool negative = false;
         if (!dividedByI(erf._SYMBptr->feuille, u, negative, ctx)) return false;
-        const giac::gen name(giac::identificateur("numos_erfi" + std::to_string(names.size())));
+        const giac::gen name(giac::identificateur(" numos_erfi" + std::to_string(names.size())));
         rest = giac::subst(rest, erf, negative ? -giac::cst_i * name : giac::cst_i * name, false, ctx);
         names.push_back(name);
         values.push_back(giac::erfi(u, ctx));
@@ -1985,7 +1985,7 @@ bool withoutI(const giac::gen& g, giac::gen& real, giac::context* ctx) {
 // Is a part of the function complex for every real number, and so is the function where it
 // is looked at? sqrt(-1-x^2), but not sqrt(x).
 bool neverReal(const giac::gen& function, const giac::gen& variable, giac::context* ctx) {
-    const giac::gen part(giac::identificateur("numos_part")), beyond = part / (giac::gen(1) - part);
+    const giac::gen part(giac::identificateur(" numos_part")), beyond = part / (giac::gen(1) - part);
     for (const auto& place : {beyond, -beyond})
         if (realdomain::Function(function, variable, place, part, ctx).over(0, 1).state != RealDomainCheck::Complex)
             return false;
@@ -2053,7 +2053,7 @@ giac::gen derivativeAt(const giac::gen& function, const giac::gen& variable, con
                       smooth(withoutAbs(derivative, variable, point, ctx), 0, budget);
     if ((sure && finite(value)) || !isNumber(point, ctx)) return compactNumber(value, ctx);
 
-    const giac::gen step(giac::identificateur("numos_step"));
+    const giac::gen step(giac::identificateur(" numos_step"));
     const giac::gen slope = (giac::subst(function, variable, point + step, false, ctx) - here) / step;
     giac::gen sides[2];
     for (int side = 0; side < 2; ++side) {

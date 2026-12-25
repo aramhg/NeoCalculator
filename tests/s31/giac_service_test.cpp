@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1097,6 +1098,118 @@ void curves() {
     check(grid && grid->values == std::vector<double>{0, 1, 4, -1, 0, 3}, "a grid, row by row" + told(r));
 }
 
+// ── Acceptance of stage 3 ───────────────────────────────────────────────
+
+// S3-01, S3-02: a name inside the engine is not a name of the user. An expression of the
+// API has names of one letter, so the longer ones are given to GiacEngine here. The answer
+// has to be the one for the letter w.
+struct Asked {
+    CalculusOperation operation;
+    const char* expression;   // N is the name
+    const char* at = "";
+    const char* upper = "";
+};
+struct Got {
+    MathEngineStatus status;
+    std::string text, diagnostic;
+};
+Got ask(const Asked& what, const std::string& name, bool realOnly) {
+    std::string text;
+    for (const char* c = what.expression; *c; ++c) text += *c == 'N' ? name : std::string(1, *c);
+    CalculusRequest request;
+    request.operation = what.operation;
+    request.expression = text;
+    request.variable = "x";
+    CalculusDetails details;
+    details.realOnly = realOnly;
+    if (*what.upper) {
+        details.lower = what.at;
+        details.upper = what.upper;
+    } else {
+        details.at = what.at;
+    }
+    const auto r = GiacEngine::instance().calculus(request, details, Angle::RAD);
+    return {r.status, r.exactText, r.diagnostic};
+}
+const char* const kInside[] = {"numos_step", "numos_part", "numos_erfi0", "t_nostep", "t_root", "t_", "x_solve", "t", "u"};
+
+void namesInside() {
+    using O = CalculusOperation;
+    const Asked all[] = {
+        // S3-01
+        {O::Differentiate, "N*abs(x)", "0"}, {O::Differentiate, "N*x^2", "0"}, {O::Differentiate, "N*x", "0"},
+        {O::Differentiate, "x^2+N", "0"}, {O::Differentiate, "abs(x-2)+N", "2"}, {O::Differentiate, "N*abs(x-2)", "3"},
+        {O::Differentiate, "abs(x)*x+N*x", "0"}, {O::Differentiate, "sqrt(x+N)", "2"},
+        // S3-02
+        {O::IntegrateIndefinite, "sqrt(x)+N"}, {O::IntegrateIndefinite, "sqrt(x+N)"},
+        {O::IntegrateIndefinite, "ln(x+N)"}, {O::IntegrateIndefinite, "sqrt(1+sqrt(x))+N"},
+        {O::IntegrateIndefinite, "sqrt(N-x)"}, {O::IntegrateIndefinite, "N*e^(x^2)"},
+        {O::IntegrateIndefinite, "sqrt(N+sqrt(x+N))"}, {O::IntegrateIndefinite, "sqrt(x)+N", "0", "1"},
+        {O::IntegrateIndefinite, "sqrt(x+N)", "0", "1"}, {O::IntegrateIndefinite, "ln(x+N)", "1", "2"},
+        {O::IntegrateIndefinite, "sqrt(N-x)", "0", "1"}, {O::IntegrateIndefinite, "sqrt(N^2+x)", "0", "1"},
+        {O::IntegrateIndefinite, "sqrt(1+sqrt(x))+N", "0", "1"}};
+    auto& engine = GiacEngine::instance();
+    const auto withW = [](std::string text, const std::string& name) {
+        const auto part = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+        for (size_t at = 0; (at = text.find(name, at)) != std::string::npos; ++at)
+            if ((at == 0 || !part(text[at - 1])) && (at + name.size() == text.size() || !part(text[at + name.size()])))
+                text.replace(at, name.size(), "w");
+        return text;
+    };
+    std::map<std::string, Got> first;
+    for (int round = 0; round < 2; ++round)
+        for (const bool realOnly : {true, false})
+            for (const auto& what : all) {
+                const auto wanted = ask(what, "w", realOnly);
+                for (const std::string name : kInside) {
+                    const auto got = ask(what, name, realOnly);
+                    const auto told = std::string("S3-02: ") + what.expression + " with N = " + name + ": " + got.text +
+                                      " (" + got.diagnostic + "), wanted " + wanted.text + " (" + wanted.diagnostic + ")";
+                    bool same = got.status == wanted.status && got.text.empty() == wanted.text.empty();
+                    if (same && !got.text.empty()) {
+                        // Other names are sorted in another order, so the value is compared.
+                        const std::string mine = withW(got.text, name);
+                        if (mine != wanted.text) {
+                            const auto difference = engine.evaluate(
+                                ("evalf(subst((" + mine + ")-(" + wanted.text + "),[x,w]=[0.37,1.9]))").c_str(), Angle::RAD);
+                            const auto& number = difference.approximateText.empty() ? difference.exactText : difference.approximateText;
+                            char* end = nullptr;
+                            same = std::fabs(std::strtod(number.c_str(), &end)) < 1e-9 && end != number.c_str() && !*end;
+                        }
+                    }
+                    check(same, told);
+                    // S3-03: nothing depends on what was asked before.
+                    const auto key = name + what.expression + what.at + what.upper + (realOnly ? "r" : "c");
+                    if (round == 0) first[key] = got;
+                    else check(first[key].text == got.text && first[key].status == got.status, "S3-03: the same again: " + told);
+                }
+            }
+    // The answers of the table itself
+    for (const bool realOnly : {true, false}) {
+        check(ask({O::Differentiate, "N*abs(x)", "0"}, "numos_step", realOnly).status == MathEngineStatus::Undefined, "S3-01: a corner");
+        check(ask({O::Differentiate, "N*x^2", "0"}, "numos_step", realOnly).text == "0", "S3-01: N*x^2");
+        check(ask({O::Differentiate, "N*x", "0"}, "numos_step", realOnly).text == "numos_step", "S3-01: N*x");
+        check(ask({O::Differentiate, "x^2+N", "0"}, "numos_step", realOnly).text == "0", "S3-01: x^2+N");
+    }
+    check(ask({O::IntegrateIndefinite, "sqrt(x+N)", "0", "1"}, "numos_part", true).status == MathEngineStatus::Unsupported,
+          "S3-02: not proven real for every N");
+    // The unknown of a request can have such a name as well.
+    for (const char* name : kInside) {
+        values(run(DerivativeOp{ex("5"), name, ex("2")}), "0", nullptr, std::string("the slope of 5 by ") + name);
+        values(run(IntegralOp{ex("sqrt(2)"), name, ex("0"), ex("1")}), "sqrt(2)", nullptr, std::string("an area by ") + name);
+    }
+    // S3-03, through the service
+    const auto plain = [] {
+        const auto r = run(IntegralOp{ex("sqrt(x+sqrt(x))"), "x"});
+        const auto* v = std::get_if<Values>(&r.payload);
+        return v ? v->items[0].exactText : told(r);
+    };
+    const auto before = plain();
+    ask(all[0], "numos_step", true);
+    ask(all[9], "numos_part", true);
+    check(plain() == before, "S3-03: an answer after others");
+}
+
 // Every operation with every kind of expression. The service publishes InternalFailure
 // in place of a result that breaks the contract, so there must be none.
 void everything() {
@@ -1293,6 +1406,7 @@ int main() {
         curves();
         withUnits();
         everything();
+        namesInside();
         cancelled();
         twoTasks();
     }
