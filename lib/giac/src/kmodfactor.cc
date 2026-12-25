@@ -636,7 +636,9 @@ namespace giac {
     gen lcoeff(smod(q.front(),env->modulo));
     bool notunit=(!is_one(lcoeff));
     if (n==1){
-      polynome temp(unmodularize(lcoeff*v_in.front()));
+      // NumOS: what is left of q is the last factor. lcoeff*v_in.front() was not reduced by
+      // the modulus: 9*x^4-6*x^3-6*x^2-2*x-3 got x^2+1638 for 3*x^2+1, as 3*1638=1 mod 17^3
+      polynome temp(unmodularize(q));
       if (notunit)
 	ppz(temp);
       v_out.push_back(temp);

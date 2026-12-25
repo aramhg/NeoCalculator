@@ -1450,6 +1450,49 @@ void rootsAreChecked() {
                 judge("(x-" + n(a) + ")*(y-" + n(b) + ")", line, {{a, a + 1}, {b - 1, b}}, a != b - 1);
             }
     }
+    // Products written out, against the roots of their factors. Giac took 3*x^2+1 in
+    // 9*x^4-6*x^3-6*x^2-2*x-3 for x^2+1638, as 3*1638 is 1 for the modulus it works with.
+    {
+        const auto r = run(TransformOp{AlgebraTransform::Factor, ex("9*x^4-6*x^3-6*x^2-2*x-3")});
+        const auto* v = std::get_if<Values>(&r.payload);
+        check(v && v->items[0].exactText.find("3*x^2+1") != std::string::npos,
+              "S3-07: factors: " + (v ? v->items[0].exactText : "") + told(r));
+        unsigned seed = 1;
+        const auto next = [&](int from, int to) {
+            seed = seed * 1103515245u + 12345u;
+            return from + int((seed >> 16) % unsigned(to - from + 1));
+        };
+        for (int i = 0; i < 60; ++i) {
+            std::vector<int> product{1};
+            std::vector<double> real;
+            for (int factor = 0; factor < 2; ++factor) {
+                const int a = next(2, 6), b = next(-6, 6), c = next(-6, 6);
+                std::vector<int> more(product.size() + 2);
+                for (size_t k = 0; k < product.size(); ++k)
+                    more[k] += a * product[k], more[k + 1] += b * product[k], more[k + 2] += c * product[k];
+                product = more;
+                const double d = b * b - 4 * a * c;
+                if (d >= 0) real.push_back((-b - std::sqrt(d)) / (2 * a)), real.push_back((-b + std::sqrt(d)) / (2 * a));
+            }
+            std::string text = "0";
+            for (size_t k = 0; k < product.size(); ++k)
+                text += (product[k] < 0 ? "-" : "+") + std::to_string(std::abs(product[k])) +
+                        (k < 4 ? "*x^" + std::to_string(4 - k) : "");   // 0*x^0 has no value at 0
+            const auto found = roots({{text.c_str(), "0"}}, {"x"});
+            std::vector<double> got;
+            if (found.set && found.set->kind == S::Solutions)
+                for (const auto& group : found.set->groups) {
+                    const auto& root = group.values[0];
+                    got.push_back(root.hasApproximateReal ? root.approximateReal : std::strtod(root.exactText.c_str(), nullptr));
+                }
+            const auto in = [](const std::vector<double>& list, double x) {
+                return std::any_of(list.begin(), list.end(), [&](double y) { return std::fabs(x - y) < 1e-6; });
+            };
+            const std::string all = "S3-07: " + text + " = 0: " + found.all + told(found.result);
+            for (const double x : got) check(in(real, x), "a wrong root, " + all);
+            for (const double x : real) check(in(got, x), "a root not found, " + all);
+        }
+    }
     // A steep root is a root.
     for (const auto& [left, right, near] :
          {std::tuple("(x-20)*e^x", "1", 20.000000002), std::tuple("(x-3)*e^(5*x)", "1", 3.0000003059),
