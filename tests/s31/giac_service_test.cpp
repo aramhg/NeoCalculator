@@ -1264,6 +1264,88 @@ void erfiAsked() {
     values(run(EvaluateOp{ex("sqrt(0-1)^2")}), "-1", nullptr, "sqrt(-1)^2");
 }
 
+// S3-07: a root is one of the equation as it was written.
+void rootsAreChecked() {
+    using S = SolutionSetKind;
+    const struct { const char *left, *right, *roots; } all[] = {
+        // squared on the way
+        {"sqrt(x+2)", "x", "2 "}, {"sqrt(2*x+3)", "x", "3 "}, {"sqrt(x)", "0-1", ""}, {"sqrt(x)+sqrt(x-5)", "1", ""},
+        {"sqrt(x+7)", "x-5", "9 "}, {"abs(x)", "0-1", ""}, {"abs(x-1)", "2*x", "1/3 "}, {"sqrt(x^2)", "x-2", ""},
+        // a denominator is 0 there
+        {"frac(x^2-1,x-1)", "2", ""}, {"frac(1,x-1)+frac(1,x+1)", "frac(2,x^2-1)", ""}, {"frac(1,x)", "0", ""},
+        {"frac(x^2-3*x+2,x-1)", "0", "2 "}, {"frac(x,x^2-x)", "frac(1,x-1)+x", ""},
+        // the logarithm of a negative number
+        {"ln(x)+ln(x-1)", "ln(2)", "2 "}, {"ln(x-3)+ln(x)", "ln(4)", "4 "}, {"ln(x^2)", "0", "-1 1 "}, {"ln(x)", "ln(0-2)", ""},
+        {"ln(x)", "ln(2*x+1)", ""}, {"ln(x-1)*(x+5)", "0", "2 "}, {"log(x)", "log(2*x+1)", ""}, {"sqrt(x)", "sqrt(2*x+1)", ""},
+        {"sqrt(x-3)*(x-2)", "0", "3 "}, {"asin(x)*(x-2)", "0", "0 "}, {"frac(1,sqrt(x))", "frac(1,sqrt(2*x+1))", ""},
+        {"sqrt(x-1)+sqrt(1-x)", "0", "1 "}, {"sqrt(x^2-2)", "0", "-sqrt(2) sqrt(2) "}, {"ln(abs(x))", "ln(2*x+1)", "-1/3 "},
+        // only reals
+        {"x^3", "1", "1 "}, {"x^4", "1", "-1 1 "}, {"x^2+x+1", "0", ""}, {"asin(x)", "2", ""}, {"e^x", "0-1", ""}, {"sin(x)", "2", ""}};
+    for (const auto& one : all) {
+        const auto found = roots({{one.left, one.right}}, {"x"});
+        const std::string text = std::string("S3-07: ") + one.left + " = " + one.right;
+        const bool none = !*one.roots;
+        // Refused or not complete is allowed, a false root or a false "none" is not.
+        if (found.set && found.set->kind != S::Unsupported && found.result.completeness == Completeness::Complete)
+            check((none ? found.set->kind == S::NoSolution : found.set->kind == S::Solutions) && found.all == one.roots,
+                  text + ": " + found.all + ", wanted " + one.roots + " kind " + std::to_string(int(found.set->kind)));
+        else
+            check(!none || found.all.empty(), text + ": not complete: " + found.all);
+        if (!found.set) continue;
+        for (const auto& group : found.set->groups) {
+            const auto& root = group.values[0].exactText.empty() ? group.values[0].approximateText : group.values[0].exactText;
+            const auto put = [&](const char* side) {
+                std::string written = side;
+                for (size_t at = 0; (at = written.find("frac(", at)) != std::string::npos;) {
+                    int depth = 0;
+                    size_t end = at + 5;
+                    for (; depth || written[end] != ','; ++end) depth += (written[end] == '(') - (written[end] == ')');
+                    size_t close = end + 1;
+                    for (; depth || written[close] != ')'; ++close) depth += (written[close] == '(') - (written[close] == ')');
+                    written = written.substr(0, at) + "((" + written.substr(at + 5, end - at - 5) + ")/(" +
+                              written.substr(end + 1, close - end - 1) + "))" + written.substr(close + 1);
+                }
+                return GiacEngine::instance().realNumber("simplify(subst(" + written + ",x=" + root + "))", Angle::RAD);
+            };
+            const auto left = put(one.left), right = put(one.right);
+            check(left && right && std::fabs(*left - *right) < 1e-7 * (1 + std::fabs(*left)), text + ": " + root + " fits");
+        }
+    }
+    // A family of roots for a parameter is no answer for every value of it: sin(x) = 2 has none.
+    const auto family = roots({{"sin(x)", "a"}}, {"x"});
+    check(!family.set || family.set->kind != S::Periodic || family.result.completeness != Completeness::Complete,
+          "S3-07: sin(x) = a needs a condition on a: " + family.all);
+    // One answer is not the one for every a, so it is never complete, and "none" is not said.
+    const struct { const char *left, *right, *roots; } general[] = {
+        {"a*x", "1", "1/a "}, {"x^2", "a", "-sqrt(a) sqrt(a) "}, {"sqrt(x)", "a", "a^2 "}, {"ln(a*x)", "0", "1/a "},
+        {"abs(x)", "a", ""}, {"sqrt(x+a)", "x", ""}, {"frac(x^2-a^2,x-a)", "0", "-a "}};
+    for (const auto& one : general) {
+        const auto found = roots({{one.left, one.right}}, {"x"});
+        const std::string text = std::string("S3-07: ") + one.left + " = " + one.right + ": " + found.all + told(found.result);
+        if (!*one.roots) refused(found.result, MathErrorCode::EngineFailure, text);
+        else check(found.set && found.set->kind == S::Solutions && found.result.completeness == Completeness::Partial &&
+                   found.all == one.roots, text);
+    }
+    expect(roots({{"x+a", "3"}}, {"x"}), S::Solutions, Completeness::Complete, "-a+3 ", "S3-07: true for every a");
+    expect(roots({{"x+y", "a"}, {"x-y", "1"}}, {"x", "y"}), S::Solutions, Completeness::Complete, "(a+1)/2 (a-1)/2 ",
+           "S3-07: a system that is true for every a");
+    expect(roots({{"x+a", "x+a+1"}}, {"x"}), S::NoSolution, Completeness::Complete, "", "S3-07: for no a");
+    // Every member of a family is a root.
+    for (const char* f : {"sin(x)-frac(1,2)", "cos(2*x)", "tan(x)-1", "sin(x)*cos(x)", "sin(x)^2-frac(1,4)"}) {
+        const auto found = roots({{f, "0"}}, {"x"});
+        if (!found.set || found.set->kind != S::Periodic) continue;
+        for (const auto& one : found.set->families)
+            for (const char* n : {"-7", "0", "1", "12"}) {
+                std::string written = f;
+                if (const size_t at = written.find("frac("); at != std::string::npos)
+                    written = written.substr(0, at) + (written[at + 7] == '2' ? "1/2" : "1/4");
+                const auto left = GiacEngine::instance().realNumber(
+                    "subst(" + written + ",x=(" + one.offset + ")+(" + n + ")*(" + one.period + "))", Angle::RAD);
+                check(left && std::fabs(*left) < 1e-9, std::string("S3-07: ") + f + ": " + one.offset + " + n*" + one.period);
+            }
+    }
+}
+
 // Every operation with every kind of expression. The service publishes InternalFailure
 // in place of a result that breaks the contract, so there must be none.
 void everything() {
@@ -1462,6 +1544,7 @@ int main() {
         everything();
         namesInside();
         erfiAsked();
+        rootsAreChecked();
         cancelled();
         twoTasks();
     }

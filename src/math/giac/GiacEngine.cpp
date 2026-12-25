@@ -2793,6 +2793,83 @@ bool clearlyComplex(const giac::gen& exact, giac::context* ctx) {
     }
 }
 
+// Whether a function of the equation is not real where it is put: ln(x) = ln(2*x+1) gives -1,
+// where both sides are the same complex number. A constant such as ln(-2) is not looked at,
+// it makes a side complex or is part of im(ln(-2)).
+bool leavesTheReals(const giac::gen& g, const giac::vecteur& variables, const giac::vecteur& values,
+                    int depth, int& budget, giac::context* ctx) {
+    if (depth > kWalkMaxDepth || --budget < 0) return false;
+    if (g.type == giac::_VECT)
+        return std::any_of(g._VECTptr->begin(), g._VECTptr->end(), [&](const giac::gen& child) {
+            return leavesTheReals(child, variables, values, depth + 1, budget, ctx);
+        });
+    if (g.type != giac::_SYMB) return false;
+    if (leavesTheReals(g._SYMBptr->feuille, variables, values, depth + 1, budget, ctx)) return true;
+    const auto& function = g._SYMBptr->sommet;
+    const auto is = [&](std::initializer_list<const giac::unary_function_ptr*> all) {
+        return std::any_of(all.begin(), all.end(), [&](const auto* one) { return function == one; });
+    };
+    if (!isRoot(g) && !is({giac::at_ln, giac::at_log10, giac::at_logb, giac::at_asin, giac::at_acos,
+                           giac::at_acosh, giac::at_atanh}))
+        return false;
+    int own = kSolveWalkBudget;
+    if (!containsAnyVariable(g, std::vector<giac::gen>(variables.begin(), variables.end()), 0, own)) return false;
+    // A root found with numbers can be beside the end of the domain, where the function is real.
+    const bool exact = std::none_of(values.begin(), values.end(), [](const giac::gen& value) { return giac::has_num_coeff(value); });
+    for (const double moved : {0.0, 1e-7, -1e-7}) {
+        giac::vecteur at = values;
+        if (moved != 0)
+            for (auto& value : at) value = giac::evalf(value, 1, ctx) * giac::gen(1 + moved) + giac::gen(moved * 1e-2);
+        if (!clearlyComplex(giac::eval(giac::subst(g, variables, at, false, ctx), 1, ctx), ctx)) return false;
+        if (exact) return true;
+    }
+    return true;
+}
+
+// Names without a value: x and a in x+a*pi.
+bool hasNames(const giac::gen& g) {
+    const giac::vecteur names = giac::lidnt(g);
+    return std::any_of(names.begin(), names.end(), [](const giac::gen& name) { return !(name == giac::cst_pi); });
+}
+bool isPolynomial(const giac::gen& g, int depth = 0) {
+    if (depth > kWalkMaxDepth) return false;
+    if (g.type == giac::_IDNT || !hasNames(g)) return true;
+    if (g.type != giac::_SYMB) return false;
+    const auto& function = g._SYMBptr->sommet;
+    const giac::gen& inner = g._SYMBptr->feuille;
+    const auto all = [&](size_t count) {
+        return inner.type == giac::_VECT
+                   ? std::all_of(inner._VECTptr->begin(), inner._VECTptr->begin() + std::min(count, inner._VECTptr->size()),
+                                 [&](const giac::gen& child) { return isPolynomial(child, depth + 1); })
+                   : isPolynomial(inner, depth + 1);
+    };
+    if (function == giac::at_plus || function == giac::at_neg || function == giac::at_prod || function == giac::at_binary_minus)
+        return all(SIZE_MAX);
+    const bool two = inner.type == giac::_VECT && inner._VECTptr->size() == 2;
+    if (two && function == giac::at_division) return !hasNames(inner._VECTptr->back()) && all(1);
+    return two && function == giac::at_pow && inner._VECTptr->back().type == giac::_INT_ && inner._VECTptr->back().val >= 0 && all(1);
+}
+
+// Giac solves for a general value of the other names: 1/a for a*x = 1, sqrt(a) for x^2 = a,
+// and no root for |x| = a. One answer is true for every value of them only if they are
+// nowhere but in the constant part of linear equations: x+a = 3.
+bool dependsOnNames(const giac::vecteur& equations, const std::vector<giac::gen>& variables, giac::context* ctx) {
+    for (const auto& equation : equations) {
+        giac::gen left, right;
+        splitEquality(equation, left, right);
+        const giac::gen difference = left.eval(1, ctx) - right.eval(1, ctx);
+        const giac::vecteur names = giac::lidnt(difference);
+        if (std::none_of(names.begin(), names.end(), [&](const giac::gen& name) {
+                return !(name == giac::cst_pi) && std::find(variables.begin(), variables.end(), name) == variables.end();
+            }))
+            continue;
+        if (!isPolynomial(left) || !isPolynomial(right)) return true;
+        for (const auto& variable : variables)
+            if (hasNames(giac::ratnormal(giac::derive(difference, variable, ctx), ctx))) return true;
+    }
+    return false;
+}
+
 struct RawSolutionGroup {
     std::vector<giac::gen> values;
     std::vector<double> realOrder;
@@ -3185,6 +3262,8 @@ StructuredSolveResult runStructuredSolve(
         result.diagnostic = capture.text();
         // ksolve.cc prints this when it could not isolate the variable.
         searched = searched || result.diagnostic.find("switching to approx") != std::string::npos;
+        const bool conditional = dependsOnNames(equationGens, variables, ctx);
+        searched = searched || conditional;
         if (searched && result.coverage == SolveCoverage::Finite)
             result.coverage = SolveCoverage::Searched;
 
@@ -3196,6 +3275,13 @@ StructuredSolveResult runStructuredSolve(
                 result.diagnostic = "Giac returned an undefined solution";
             return result;
         }
+        const auto unproven = [&] {
+            result.status = MathEngineStatus::Unsupported;
+            result.setKind = SolutionSetKind::Unsupported;
+            result.diagnostic = "no root was found, but there can be one for some values of the other names";
+            return result;
+        };
+        if (raw.empty() && conditional) return unproven();
         if (raw.empty()) {
             result.status = MathEngineStatus::Ok;
             result.setKind = SolutionSetKind::NoSolution;
@@ -3258,6 +3344,12 @@ StructuredSolveResult runStructuredSolve(
                     giac::gen lhs,rhs; splitEquality(original,lhs,rhs);
                     const giac::vecteur vars(variables.begin(),variables.end());
                     const giac::vecteur vals(group.values.begin(),group.values.end());
+                    int domainBudget=kSolveWalkBudget;
+                    if(!familyCandidate && policy==SolveDomainPolicy::RealOnly &&
+                       (leavesTheReals(lhs,vars,vals,0,domainBudget,ctx)||leavesTheReals(rhs,vars,vals,0,domainBudget,ctx))) {
+                        excludedCandidate=true;
+                        break;
+                    }
                     lhs=giac::eval(giac::subst(lhs,vars,vals,false,ctx),1,ctx);
                     rhs=giac::eval(giac::subst(rhs,vars,vals,false,ctx),1,ctx);
                     if(!familyCandidate && (giac::is_undef(lhs)||giac::is_undef(rhs)||giac::is_inf(lhs)||giac::is_inf(rhs))) {
@@ -3317,6 +3409,7 @@ StructuredSolveResult runStructuredSolve(
             normalized.push_back(std::move(group));
         }
 
+        if (normalized.empty() && conditional) return unproven();
         std::stable_sort(normalized.begin(), normalized.end(),
                          [](const RawSolutionGroup& a,
                             const RawSolutionGroup& b) {
