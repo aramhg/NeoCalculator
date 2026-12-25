@@ -245,6 +245,12 @@ fixed limits made for roots near 1. True roots far from 0 were dropped: `e^x=10^
 Known limits: a residual below 1e-6 is still accepted, unless a denominator or a domain
 excludes the point: `x+10^(-6)*sqrt(x)=0` has a false root. `2^(x+1)-10^30` over its own square still has a false root.
 
+## Complex roots of equations with two terms (`ksolve.cc`)
+
+`x^5+x=0` had only the root 0 in complex mode: for `a*x^(m+n)+b*x^m` the shortcut of
+`solve_cleaned()` takes a linear factor as one n-th root of `-b/a`, and took the factor x.
+That factor is skipped now.
+
 ## Real roots of polynomials with rational coefficients (`kcsturm.cc`, `csturm.h`, `ksolve.cc`)
 
 `solve` rounded the coefficients before it looked for the roots, so `x^3-3x+2=-10^(-20)` got two

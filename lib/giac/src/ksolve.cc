@@ -2669,7 +2669,8 @@ namespace giac {
 	      factorization f; gen an,extra_div; bool has_nthroot=false;
 	      if ((isolate_mode & 1) && cfactor(p,an,f,true,extra_div) && f.size()>1){
 		for (unsigned i=0;i<f.size();++i){
-		  if (f[i].fact.lexsorted_degree()==1){
+		  // NumOS: not the factor x of beta*x^m+alpha*x^(m+n), its root is 0
+		  if (f[i].fact.lexsorted_degree()==1 && f[i].fact.valuation(0)==0){
 		    it=f[i].fact.coord.begin(),itend=f[i].fact.coord.end();
 		    p1=Tnextcoeff<gen>(it,itend);
 		    p2=Tnextcoeff<gen>(it,itend);
