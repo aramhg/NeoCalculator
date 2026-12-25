@@ -1370,7 +1370,9 @@ void rootsAreChecked() {
     auto complex = context();
     complex.domain = SolveDomainPolicy::RealAndComplex;
     for (const auto& [left, right] : {std::pair("e^x", "1"), std::pair("e^x", "0-1"), std::pair("2^x", "8"),
-                                      std::pair("e^(2*x)-3*e^x+2", "0"), std::pair("x*(e^x-1)", "0")}) {
+                                      std::pair("e^(2*x)-3*e^x+2", "0"), std::pair("x*(e^x-1)", "0"),
+                                      std::pair("re(x)", "2"), std::pair("im(x)", "2"), std::pair("arg(x)", "1"),
+                                      std::pair("x*conj(x)", "1"), std::pair("x^i", "2")}) {
         const auto found = roots({{left, right}}, {"x"}, complex);
         check(found.result.completeness != Completeness::Complete,
               std::string("S3-07: not all complex roots of ") + left + " = " + right + ": " + found.all);

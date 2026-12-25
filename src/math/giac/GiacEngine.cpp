@@ -2925,7 +2925,8 @@ bool farBeside(const giac::gen& lhs, const giac::gen& rhs, const giac::vecteur& 
 }
 
 // Among complex numbers e^x = 1 has the roots 2*k*pi*i, and Giac gives 0. So do the other
-// functions that are made of e^x: cosh(x) = 2, 2^x = 8, x^x = 2.
+// functions that are made of e^x: cosh(x) = 2, 2^x = 8, x^x = 2. re(x) = 2 is true on a
+// whole line, and x*conj(x) = 1 on a circle.
 bool repeatsInComplex(const giac::gen& g, const std::vector<giac::gen>& variables, int depth = 0) {
     if (depth > kWalkMaxDepth) return true;
     if (g.type == giac::_VECT)
@@ -2936,11 +2937,17 @@ bool repeatsInComplex(const giac::gen& g, const std::vector<giac::gen>& variable
     const auto& function = g._SYMBptr->sommet;
     const giac::gen& inner = g._SYMBptr->feuille;
     int budget = kSolveWalkBudget;
-    if ((function == giac::at_exp || function == giac::at_sinh || function == giac::at_cosh || function == giac::at_tanh) &&
+    if ((function == giac::at_exp || function == giac::at_sinh || function == giac::at_cosh || function == giac::at_tanh ||
+         function == giac::at_re || function == giac::at_im || function == giac::at_conj || function == giac::at_arg ||
+         function == giac::at_abs || function == giac::at_sign) &&
         containsAnyVariable(inner, variables, 0, budget))
         return true;
     if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
         containsAnyVariable(inner._VECTptr->back(), variables, 0, budget))
+        return true;
+    // x^i = 2 as well.
+    if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
+        giac::has_i(inner._VECTptr->back()) && containsAnyVariable(inner._VECTptr->front(), variables, 0, budget))
         return true;
     return repeatsInComplex(inner, variables, depth + 1);
 }
