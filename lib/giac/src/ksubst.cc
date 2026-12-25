@@ -2510,7 +2510,9 @@ namespace giac {
     gen esave=e;
     // check for the presence of trig/atrig functions
     vecteur v1(loptab(e,sincostan_tab));
-    int s1=int(v1.size()),s2=int(loptab(e,asinacosatan_tab).size());
+    // NumOS: inside of v1, as in sin(atan(x)). For sin(4-x^2)*atan(x) the expansion of sin
+    // grew until the stack was full
+    int s1=int(v1.size()),s2=int(loptab(v1,asinacosatan_tab).size());
     if (s1&&s2){
       // retry with e texpanded
       gen e2=_texpand(v1,contextptr);

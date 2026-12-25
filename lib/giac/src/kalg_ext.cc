@@ -1679,7 +1679,17 @@ namespace giac {
 	  if (evalf_double(lv0[i],1,contextptr).type!=_DOUBLE_) // if (!is_constant_idnt(lv0[i]))
 	    lv.push_back(lv0[i]);
 	}
+	// NumOS: the extrema of sin(x^2-4) are not all found, and |sin(x^2-4)| became sin(x^2-4)
+	bool linear=true;
 	if (!lv.empty()){
+	  vecteur trig(lop(g,at_sin)),other(lop(g,at_cos)),third(lop(g,at_tan));
+	  trig=mergevecteur(trig,mergevecteur(other,third));
+	  for (size_t i=0;linear && i<trig.size();++i){
+	    gen c,d;
+	    linear=lv.size()==1 && lv[0].type==_IDNT && is_linear_wrt(trig[i]._SYMBptr->feuille,lv[0],c,d,contextptr);
+	  }
+	}
+	if (linear && !lv.empty()){
 	  gen res=fminmax(makevecteur(g,lv[0]),0,contextptr);
 	  if (is_undef(res))
 	    return 0;

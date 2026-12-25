@@ -451,6 +451,44 @@ void rootsOfSquares() {
     }
 }
 
+// GIAC-23, 24: found by random expressions and their values.
+void valuesStay() {
+    const auto slopeAt = [](const char* f, const char* x) {
+        const auto r = run(DerivativeOp{ex(f), "x", ex(x)});
+        const auto* v = std::get_if<Values>(&r.payload);
+        const std::string text = !v ? "" : v->items[0].approximateText.empty() ? v->items[0].exactText : v->items[0].approximateText;
+        return text.empty() ? NAN : std::strtod(text.c_str(), nullptr);
+    };
+    // asin' took the wrong branch of the root in it
+    const auto slope = run(DerivativeOp{ex("asin(frac(sqrt(4*x+2)+1,sqrt(19)))"), "x", {}});
+    const auto* s = std::get_if<Values>(&slope.payload);
+    check(s && s->items[0].exactText.find("rootof") == std::string::npos, "the slope of asin of a root: " +
+          (s ? s->items[0].exactText : told(slope)));
+    for (const double x : {0.25, 0.75, 1.5}) {
+        const double u = (std::sqrt(4 * x + 2) + 1) / std::sqrt(19.0);
+        const double wanted = 2 / std::sqrt(4 * x + 2) / std::sqrt(19.0) / std::sqrt(1 - u * u);
+        const auto text = std::to_string(int(x * 4)) + ",4)";
+        const double got = slopeAt("asin(frac(sqrt(4*x+2)+1,sqrt(19)))", ("frac(" + text).c_str());
+        check(std::fabs(got - wanted) < 1e-9, "the slope of asin of a root at " + std::to_string(x) + ": " + std::to_string(got));
+    }
+    // |sin(x^2-4)| was sin(x^2-4)
+    values(run(EvaluateOp{ex("abs(sin(x^2-4))")}), "abs(sin(x^2-4))", nullptr, "the absolute value of a sine");
+    check(std::fabs(slopeAt("abs(sin(4-x^2))", "frac(17,10)") + 1.5118491570) < 1e-8, "and its slope");
+    // The stack was full, or it took for ever.
+    for (const char* f : {"frac(sin(4-x^2),sqrt(x)+sqrt(x))*atan(x^2+1)", "sqrt(sin(5-x))-atan(frac(2*x+1,2))",
+                          "frac(abs(sin(5-x)),acos(frac(acos(frac(x,4)),4)))"}) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto r = run(TransformOp{AlgebraTransform::Simplify, ex(f)});
+        check(std::holds_alternative<Values>(r.payload), std::string("simplified ") + f + told(r));
+        check(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), std::string("it ends: ") + f);
+    }
+    // another sign of a root
+    const auto r = run(TransformOp{AlgebraTransform::Simplify, ex("ln(sqrt(2*x+1)-x+1)*sin(frac(sqrt(x),2))")});
+    const auto* v = std::get_if<Values>(&r.payload);
+    check(v && v->items[0].exactText == "ln(sqrt(2*x+1)-x+1)*sin(sqrt(x)/2)", "the sign of a root stays: " +
+          (v ? v->items[0].exactText : told(r)));
+}
+
 void smallNumbers() {
     // GIAC-15: abs() took it for 0.
     const auto absolute = run(EvaluateOp{ex("abs(frac(sqrt(2),10^13)-frac(1,10^14))")});
@@ -1193,6 +1231,7 @@ int main() {
         smallNumbers();
         rootsOfSquares();
         rootsOfNumbers();
+        valuesStay();
         nestedRootsCrash();
         nestedRootsEnd();
         transforms();

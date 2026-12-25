@@ -2478,8 +2478,19 @@ double my_tan(double arg){
       return (angle_radian(contextptr)?1:(angle_degree(contextptr)?rad2deg_d:rad2grad_d))*asinasln(e,contextptr);
     return symb_asin(e);
   }
+  // NumOS: the root in the derivatives of asin, acos, asinh and acosh. With a root of the
+  // variable left under it, normal() makes a rootof() of it, or takes the wrong branch.
+  static gen normal_root(const gen & arg,GIAC_CONTEXT){
+    gen g=ratnormal(arg,contextptr);
+    vecteur v=lop(g,at_pow);
+    for (unsigned i=0;i<v.size();++i){
+      if (v[i]._SYMBptr->feuille[1].type!=_INT_ && !lidnt(v[i]).empty())
+	return sqrt(g,contextptr);
+    }
+    return recursive_normal(sqrt(arg,contextptr),contextptr);
+  }
   static gen d_asin(const gen & args,GIAC_CONTEXT){
-    gen g=inv(recursive_normal(sqrt(1-pow(args,2),contextptr),contextptr),contextptr);
+    gen g=inv(normal_root(1-pow(args,2),contextptr),contextptr);
     if (angle_radian(contextptr))
       return g;
     else if(angle_degree(contextptr))
@@ -2599,7 +2610,7 @@ double my_tan(double arg){
       return 100-asin(e,contextptr);
   }
   static gen d_acos(const gen & args,GIAC_CONTEXT){
-    gen g= -inv(recursive_normal(sqrt(1-pow(args,2),contextptr),contextptr),contextptr);
+    gen g= -inv(normal_root(1-pow(args,2),contextptr),contextptr);
     if (angle_radian(contextptr))
       return g;
     else if(angle_degree(contextptr))
@@ -2910,7 +2921,7 @@ double my_tan(double arg){
     return ln(e+sqrt(pow(e,2)+1,contextptr),contextptr);
   }
   static gen d_asinh(const gen & args,GIAC_CONTEXT){
-    return inv(recursive_normal(sqrt(pow(args,2)+1,contextptr),contextptr),contextptr);
+    return inv(normal_root(pow(args,2)+1,contextptr),contextptr);
   }
   define_partial_derivative_onearg_genop( D_at_asinh," D_at_asinh",&d_asinh);
   static const char _asinh_s []="asinh";
@@ -2971,7 +2982,7 @@ double my_tan(double arg){
     // return ln(e+sqrt(pow(e,2)-1,contextptr),contextptr);
   }
   static gen d_acosh(const gen & args,GIAC_CONTEXT){
-    return inv(recursive_normal(sqrt(pow(args,2)-1,contextptr),contextptr),contextptr);
+    return inv(normal_root(pow(args,2)-1,contextptr),contextptr);
   }
   define_partial_derivative_onearg_genop( D_at_acosh," D_at_acosh",&d_acosh);
   static const char _acosh_s []="acosh";

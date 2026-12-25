@@ -1505,6 +1505,41 @@ bool integralTooHard(const giac::gen& g, giac::context* ctx) {
     return rootsTooDeep(g) || rootsTooMany(g, ctx);
 }
 
+// Have two expressions the same value wherever both have one? Looked at in some places, so
+// it finds a wrong branch of a root, and proves nothing.
+bool sameInPlaces(giac::gen f, giac::gen g, giac::context* ctx) {
+    std::vector<giac::gen> names;
+    int budget = 4096;
+    const auto collect = [&](const auto& self, const giac::gen& at, int depth) -> void {
+        if (depth > kWalkMaxDepth || --budget < 0) return;
+        if (at.type == giac::_VECT)
+            for (const auto& child : *at._VECTptr) self(self, child, depth + 1);
+        if (at.type == giac::_SYMB) self(self, at._SYMBptr->feuille, depth + 1);
+        if (at.type == giac::_IDNT && at != giac::cst_pi && std::find(names.begin(), names.end(), at) == names.end())
+            names.push_back(at);
+    };
+    collect(collect, f, 0);
+    if (names.empty() || names.size() > 4 || budget < 0) return true;
+    for (const double place : {-2.6, -0.61, 0.13, 0.41, 0.83, 1.7, 2.9, 7.3}) {
+        giac::gen a = f, b = g;
+        double x = place;
+        for (const auto& name : names) {
+            a = giac::subst(a, name, giac::gen(x), false, ctx);
+            b = giac::subst(b, name, giac::gen(x), false, ctx);
+            x = std::fabs(x) * 1.37 + 0.29;
+        }
+        const Measured before = measure(a, ctx), after = measure(b, ctx);
+        const auto usual = [](const Measured& m) {
+            return m.number && std::isfinite(std::abs(m.value)) && std::isfinite(m.error);
+        };
+        if (!usual(before) || !usual(after) || std::fabs(before.value.imag()) > 8 * before.error) continue;
+        if (std::abs(before.value - after.value) >
+            1e-9 * std::abs(before.value) + 1e-12 + 8 * (before.error + after.error))
+            return false;
+    }
+    return true;
+}
+
 // _simplify() can lose a part of a number: which one depends on the order of addresses in
 // memory, so the same input is right in one program and wrong in another. The number is
 // looked at before and after, and a simpler one with another value is not taken.
@@ -1516,7 +1551,7 @@ giac::gen simplifiedSafely(const giac::gen& g, giac::context* ctx) {
     // application can show it.
     if (!giac::lop(simple, giac::at_rootof).empty() && giac::lop(g, giac::at_rootof).empty()) return g;
     const Measured before = measure(g, ctx);
-    if (!before.number) return simple;
+    if (!before.number) return sameInPlaces(g, simple, ctx) ? simple : g;
     // sin(2*pi/5) is sqrt(10+2*sqrt(5))/4 and not a root of numbers with 85 digits.
     if (simple.print(ctx).size() > 2 * g.print(ctx).size() + 16) return g;
     const Measured after = measure(simple, ctx);
@@ -2256,6 +2291,10 @@ StructuredEngineResult GiacEngine::transformStructured(
                 exact = giac::_factor(authored, _state->ctx);
                 break;
         }
+        // Simplify looks at each of its parts itself.
+        if (operation != AlgebraTransform::Simplify && !giac::is_undef(exact) &&
+            !sameInPlaces(authored, exact, _state->ctx))
+            exact = authored;
         if (giac::is_undef(exact)) {
             sr.base.status = MathEngineStatus::Undefined;
             sr.base.diagnostic = capture.text();
