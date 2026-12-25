@@ -1190,6 +1190,9 @@ namespace giac {
 	    res= col0.front();
 	    return true;
 	  }
+	  // Without a solution it is empty, and C would be read behind its end
+	  if (int(col0.size())!=n+1)
+	    return false;
 	  vreverse(col0.begin(),col0.end()); // C at the beginning, Q at the end
 	  C=2*horner(vecteur(col0.begin(),col0.begin()+k-1),gen_x);
 	  Q=2*horner(vecteur(col0.begin()+k-1,col0.end()),gen_x);

@@ -2379,12 +2379,9 @@ namespace giac {
     int i;
     for (i=0;(i<n) && (it!=itend);++it,++i)
       itr[i]=it->_VECTptr->begin();
-    for (;(i<ncolres) ;++i)
-#if 1 // def VISUALC
-      * (int *) &itr[i]=0;
-#else
-      itr[i]=(vecteur::const_iterator) NULL;
-#endif
+    // NumOS: the rows are counted. A null iterator marked the missing ones, and only half of
+    // it was looked at: an entry whose 64-bit address ended with 32 zero bits became 0.
+    vecteur::const_iterator * itrrows=itr+i;
     // make current row of res with currents elements of itr[]
     for (int j=0;j<c;++j){
       gen cr=new_ref_vecteur(0);
@@ -2392,12 +2389,7 @@ namespace giac {
       cur_row.clear();
       cur_row.reserve(ncolres);
       for (itrcur=itr;itrcur!=itrend;++itrcur){
-	if
-#if 1 // def VISUALC
-	  (* (int *)itrcur!=0)
-#else
-	  (*itrcur!=(vecteur::const_iterator)NULL)
-#endif
+	if (itrcur<itrrows)
 	    {
 	      cur_row.push_back(**itrcur);
 	      ++(*itrcur);
