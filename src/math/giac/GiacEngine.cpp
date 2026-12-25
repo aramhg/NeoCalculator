@@ -2924,6 +2924,27 @@ bool farBeside(const giac::gen& lhs, const giac::gen& rhs, const giac::vecteur& 
     return far && !together;
 }
 
+// Among complex numbers e^x = 1 has the roots 2*k*pi*i, and Giac gives 0. So do the other
+// functions that are made of e^x: cosh(x) = 2, 2^x = 8, x^x = 2.
+bool repeatsInComplex(const giac::gen& g, const std::vector<giac::gen>& variables, int depth = 0) {
+    if (depth > kWalkMaxDepth) return true;
+    if (g.type == giac::_VECT)
+        return std::any_of(g._VECTptr->begin(), g._VECTptr->end(), [&](const giac::gen& child) {
+            return repeatsInComplex(child, variables, depth + 1);
+        });
+    if (g.type != giac::_SYMB) return false;
+    const auto& function = g._SYMBptr->sommet;
+    const giac::gen& inner = g._SYMBptr->feuille;
+    int budget = kSolveWalkBudget;
+    if ((function == giac::at_exp || function == giac::at_sinh || function == giac::at_cosh || function == giac::at_tanh) &&
+        containsAnyVariable(inner, variables, 0, budget))
+        return true;
+    if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
+        containsAnyVariable(inner._VECTptr->back(), variables, 0, budget))
+        return true;
+    return repeatsInComplex(inner, variables, depth + 1);
+}
+
 struct RawSolutionGroup {
     std::vector<giac::gen> values;
     std::vector<double> realOrder;
@@ -3254,7 +3275,10 @@ StructuredSolveResult runStructuredSolve(
             equationGens.push_back(giac::symb_equal(lhs, rhs));
         }
 
-        if(containsTrig)result.coverage=SolveCoverage::Representatives;
+        if(containsTrig || (policy==SolveDomainPolicy::RealAndComplex &&
+                            std::any_of(equationGens.begin(),equationGens.end(),
+                                        [&](const giac::gen& e){return repeatsInComplex(e,variables);})))
+            result.coverage=SolveCoverage::Representatives;
         if(containsTrig && equations.size()==1 && variables.size()==1 && policy==SolveDomainPolicy::RealOnly &&
            tryPeriodicSolve(ctx,authoredLeft,authoredRight,variables.front(),authoredInDegrees,generation,result))return result;
 
@@ -3573,6 +3597,21 @@ StructuredSolveResult runStructuredSolve(
             }
             result.rawExactText += ']';
         }
+        // A root that is only a number was found by a search, so there can be others. Not
+        // for a polynomial: its roots are isolated one by one, all of them. Nor with the unknown
+        // in one place: e^x = 0.5 is undone, only the number for x is a decimal.
+        const bool polynomial = std::all_of(equationGens.begin(), equationGens.end(), [](const giac::gen& equation) {
+            giac::gen left, right;
+            splitEquality(equation, left, right);
+            return isPolynomial(left) && isPolynomial(right);
+        });
+        if (!polynomial && result.coverage == SolveCoverage::Finite && variables.size() == 1 &&
+            written(equationGens.front(), variables.front()) > 1 &&
+            std::any_of(unique.begin(), unique.end(), [](const RawSolutionGroup& group) {
+                return std::any_of(group.values.begin(), group.values.end(),
+                                   [](const giac::gen& value) { return giac::has_num_coeff(value); });
+            }))
+            result.coverage = SolveCoverage::Searched;
         result.status = MathEngineStatus::Ok;
         result.setKind = result.groups.empty()?SolutionSetKind::NoSolution:SolutionSetKind::Solutions;
         return result;

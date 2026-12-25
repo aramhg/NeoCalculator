@@ -1359,6 +1359,25 @@ void rootsAreChecked() {
         check(!found.set || found.set->kind != S::NoSolution,
               std::string("S3-07: not \"no roots\" for ") + f + told(found.result));
     }
+    // Only a number: found by a search, but for a polynomial, whose roots are isolated.
+    for (const auto& [left, right] : {std::pair("sqrt(x)+x^5", "3"), std::pair("abs(x)^3+x", "frac(1,2)"), std::pair("x+ln(x)", "frac(1,2)")}) {
+        const auto found = roots({{left, right}}, {"x"});
+        check(found.set && found.result.completeness == Completeness::Partial,
+              std::string("S3-07: a number is not complete: ") + left + told(found.result));
+    }
+    check(roots({{"x^5-x", "1"}}, {"x"}).result.completeness == Completeness::Complete, "S3-07: all roots of a polynomial");
+    // Among complex numbers these have no end of roots.
+    auto complex = context();
+    complex.domain = SolveDomainPolicy::RealAndComplex;
+    for (const auto& [left, right] : {std::pair("e^x", "1"), std::pair("e^x", "0-1"), std::pair("2^x", "8"),
+                                      std::pair("e^(2*x)-3*e^x+2", "0"), std::pair("x*(e^x-1)", "0")}) {
+        const auto found = roots({{left, right}}, {"x"}, complex);
+        check(found.result.completeness != Completeness::Complete,
+              std::string("S3-07: not all complex roots of ") + left + " = " + right + ": " + found.all);
+    }
+    for (const auto& [left, right] : {std::pair("x^3", "1"), std::pair("ln(x)", "1"), std::pair("sqrt(x)", "2")})
+        check(roots({{left, right}}, {"x"}, complex).result.completeness == Completeness::Complete,
+              std::string("S3-07: these are all complex roots of ") + left);
     // A steep root is a root.
     for (const auto& [left, right, near] :
          {std::tuple("(x-20)*e^x", "1", 20.000000002), std::tuple("(x-3)*e^(5*x)", "1", 3.0000003059),
