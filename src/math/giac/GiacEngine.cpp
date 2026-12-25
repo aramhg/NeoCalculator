@@ -2197,7 +2197,14 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                 area = giac::evalf_double(area, 1, ctx);
                 return true;
             };
-            if (integralTooHard(giac::eval(authored, giac::eval_level(ctx), ctx), ctx)) {
+            // Between bounds Giac also looks for the places where the antiderivative has no value.
+            // With abs() beside nested roots, sqrt(abs(2*x+1)+sqrt(2*x+1)), that ends or not
+            // by what was calculated before.
+            const giac::gen integrand = giac::eval(authored, giac::eval_level(ctx), ctx);
+            const bool bounded = details && !details->lower.empty();
+            if (integralTooHard(integrand, ctx) ||
+                (bounded && nestedRoots(integrand) > 1 &&
+                 (!giac::lop(integrand, giac::at_abs).empty() || !giac::lop(integrand, giac::at_sign).empty()))) {
                 // No antiderivative in a reasonable time. An area is still a number.
                 if (!numericArea(out)) {
                     diagnostic = kInputTooComplex;
