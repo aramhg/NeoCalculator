@@ -149,7 +149,7 @@ enum class Message : uint8_t {
     SubstitutionPullback, SubstitutionFinish, SubstitutionSquare,
     ViewAuxiliary, ViewPullback, ViewSubstitutionRange,
     ViewDefineSubstitution, ViewAuxiliaryEquation, ViewAuxiliaryNumber,
-    ViewReturnEquation, SubstitutionFinishEmpty, ViewPeriodicGroupsHint, ViewPeriodicPage,
+    ViewReturnEquation, SubstitutionFinishEmpty, ViewPeriodicGroupsHint, ViewPeriodicPage, ViewNoneFound, ViewNotProven,
     Count
 };
 enum class ParameterKind : uint8_t { Expression, Variable, Row, Integer };

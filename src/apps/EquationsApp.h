@@ -126,6 +126,7 @@ private:
     void closeVariables();
     void solveEquations();
     void showResult();
+    bool emptyIsProven() const;
     void showSteps();
     void handleEditor(const KeyEvent& ev);
     int listItemCount() const;

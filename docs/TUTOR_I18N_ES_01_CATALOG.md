@@ -251,3 +251,5 @@ view.return_equation | src\apps\TutorStepsView.inc:116; src\apps\TutorStepsView.
 substitution.finish_empty | src\math\giac\GiacTutorComposition.inc:223; src\math\giac\GiacTutorComposition.inc:271;  | Every auxiliary value has been considered. None has a valid real preimage, so the original equation has no real solution. | Se han considerado todos los valores auxiliares. Ninguno tiene una preimagen real válida, por lo que la ecuación original no tiene solución real.
 view.periodic_groups_hint | src\apps\EquationsApp.cpp:574;  | Arrows Scroll/Pan  VAR Page  BACK  TOOLBOX Steps | ^v Despl. <> Horiz. VAR Página BACK TOOLBOX Pasos
 view.periodic_page | src\apps\EquationsApp.cpp:571; src\apps\TutorStepsView.inc:330; integer,integer | Periodic solutions {0}/{1} | Soluciones periódicas {0}/{1}
+view.none_found | src\apps\EquationsApp.cpp:623;  | No solution found | No se han encontrado soluciones
+view.not_proven | src\apps\EquationsApp.cpp:623;  | The search found no solution. This does not prove that there is none. | La búsqueda no ha encontrado ninguna solución. Esto no demuestra que no exista.

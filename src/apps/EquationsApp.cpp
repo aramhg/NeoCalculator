@@ -557,6 +557,11 @@ void EquationsApp::solveEquations() {
     _tutorStatus=_derivation.status==numos::tutor::Status::Complete?TutorStatus::Complete:TutorStatus::Unavailable;
     showResult(); probe.finish(_giacResult.ok()?"ok":"error","result","giac",0);
 }
+// A search that found nothing proves nothing, but the steps can.
+bool EquationsApp::emptyIsProven() const {
+    return _giacResult.coverage==numos::SolveCoverage::Finite || _giacResult.coverage==numos::SolveCoverage::PeriodicComplete ||
+        (_tutorStatus==TutorStatus::Complete && _derivation.states.back().conclusion==numos::tutor::Conclusion::Empty);
+}
 void EquationsApp::showResult() {
     using namespace numos::tutor;
     auto words=[&](Message key){return messageFallback(key,_stepLocale);};
@@ -615,6 +620,7 @@ void EquationsApp::showResult() {
         return;
     }
     if(_giacResult.setKind==numos::SolutionSetKind::NoSolution) {
+        if(!emptyIsProven()) { info(words(Message::ViewNoneFound),words(Message::ViewNotProven)); return; }
         info(words(Message::ViewNoSolution),setting_complex_enabled?words(Message::ViewNoComplex):words(Message::ViewNoReal)); return;
     }
     if(_giacResult.setKind==numos::SolutionSetKind::AllValues) {
@@ -688,7 +694,7 @@ const char* EquationsApp::debugEngineName() const {
 const char* EquationsApp::debugStatusName() const {
     if (_giacResult.status == numos::MathEngineStatus::Ok) {
         if (_giacResult.setKind == numos::SolutionSetKind::NoSolution)
-            return "no_solution";
+            return emptyIsProven() ? "no_solution" : "none_found";
         if (_giacResult.setKind == numos::SolutionSetKind::AllValues)
             return "all_values";
         if (_giacResult.setKind == numos::SolutionSetKind::Unsupported)

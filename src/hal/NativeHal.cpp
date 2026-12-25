@@ -2597,7 +2597,7 @@ static bool loadScript(const char* path)
                         "assert_equations_engine requiere giac");
                 sc.type = ScriptCmdType::AssertEquationsEngine;
             } else if (lc == "assert_equations_status") {
-                if (value != "ok" && value != "no_solution" &&
+                if (value != "ok" && value != "no_solution" && value != "none_found" &&
                     value != "all_values" && value != "parse_error" &&
                     value != "unsupported" && value != "undefined" &&
                     value != "evaluation_error" &&
