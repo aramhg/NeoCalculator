@@ -1514,6 +1514,33 @@ void rootsAreChecked() {
     }
 }
 
+// These ended at once before GIAC-13 and not at all after it.
+void integralsThatEnd() {
+    const auto value = [](const MathResult& r) {
+        const auto* v = std::get_if<Values>(&r.payload);
+        if (!v) return double(NAN);
+        const auto& text = v->items[0].approximateText.empty() ? v->items[0].exactText : v->items[0].approximateText;
+        return std::strtod(text.c_str(), nullptr);
+    };
+    const struct { const char *f, *from, *to; double a, b; double (*at)(double); } all[] = {
+        {"sqrt(abs(x-1))*sqrt(5-x)", "0", "4", 0, 4, [](double x) { return std::sqrt(std::fabs(x - 1) * (5 - x)); }},
+        {"sqrt(abs(2*x+1)+sqrt(2*x+1))", "0", "2", 0, 2,
+         [](double x) { return std::sqrt(std::fabs(2 * x + 1) + std::sqrt(2 * x + 1)); }},
+        {"sqrt(frac(9-2*x,4))*sqrt(abs(2*x+1))", "0-1", "1", -1, 1,
+         [](double x) { return std::sqrt((9 - 2 * x) / 4 * std::fabs(2 * x + 1)); }}};
+    for (const auto& one : all) {
+        const auto whole = run(IntegralOp{ex(one.f), "x"});
+        check(whole.status == MathStatus::Success, std::string("the integral of ") + one.f + told(whole));
+        // The midpoint rule
+        constexpr int n = 400000;
+        double sum = 0;
+        for (int i = 0; i < n; ++i) sum += one.at(one.a + (i + 0.5) * (one.b - one.a) / n);
+        const auto area = run(IntegralOp{ex(one.f), "x", ex(one.from), ex(one.to)});
+        check(std::fabs(value(area) - sum * (one.b - one.a) / n) < 1e-5,
+              std::string("its area: ") + one.f + ": " + std::to_string(value(area)) + told(area));
+    }
+}
+
 // Every operation with every kind of expression. The service publishes InternalFailure
 // in place of a result that breaks the contract, so there must be none.
 void everything() {
@@ -1714,6 +1741,7 @@ int main() {
         erfiAsked();
         limitsOfGiac();
         rootsAreChecked();
+        integralsThatEnd();
         cancelled();
         twoTasks();
     }

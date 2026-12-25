@@ -2208,6 +2208,18 @@ namespace giac {
 	  r=-b/a;
 	  vecteur l5(l4);
 #if 1
+	  // NumOS: the same before the limits, which do not end for
+	  // sqrt(abs(2*x+1)+sqrt(2*x+1)): beside r the function has values on one side only
+	  if (!complex_mode(contextptr) && !has_i(e) && has_evalf(r,b,1,contextptr)){
+	    const gen whole=complex_subst(res,l3,l4,contextptr),delta=1e-6*(1+std::abs(evalf_double(r,1,contextptr)._DOUBLE_val));
+	    bool outside=false;
+	    for (int side=-1;side<=1;side+=2){
+	      const gen near=evalf_double(subst(whole,gen_x,b+gen(side)*delta,false,contextptr),1,contextptr);
+	      outside=outside || (near.type==_CPLX && std::abs(evalf_double(im(near,contextptr),1,contextptr)._DOUBLE_val)>1e-9);
+	    }
+	    if (outside)
+	      continue;
+	  }
 	  l5[j]=1;
 	  gen limsup=subst(res,l3,l5,false,contextptr);
 	  l5[j]=-1;
