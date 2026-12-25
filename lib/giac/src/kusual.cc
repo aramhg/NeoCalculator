@@ -9197,6 +9197,60 @@ double my_tan(double arg){
 #endif
   define_unary_function_ptr5( at_erf ,alias_at_erf,&__erf,0,true);
 
+  // NumOS: erfi(x)=-i*erf(i*x), the antiderivative of 2*exp(x^2)/sqrt(pi)
+  static gen d_erfi(const gen & e,GIAC_CONTEXT){
+    return 2*exp(pow(e,2),contextptr)/sqrt(cst_pi,contextptr);
+  }
+  define_partial_derivative_onearg_genop( D_at_erfi," D_at_erfi",d_erfi);
+  gen erfi(const gen & x,GIAC_CONTEXT){
+    if (is_equal(x))
+      return apply_to_equal(x,erfi,contextptr);
+    if (is_undef(x) || x==plus_inf || x==minus_inf)
+      return x;
+    if (is_inf(x))
+      return undef;
+    if (is_zero(x,contextptr))
+      return x;
+    if (x.type==_CPLX && !is_exactly_zero(im(x,contextptr)))
+      return -cst_i*erf(cst_i*x,contextptr);
+    if (x.type==_DOUBLE_){
+      const double z=x._DOUBLE_val,z2=z*z;
+      if (z2>720) // exp(z2)/z is too large for a double
+	return z>0?plus_inf:minus_inf;
+      // x*sum((x^2)^n/n!/(2*n+1)): no term is negative, nothing cancels
+      double sum=0,term=1;
+      for (int n=0;;){
+	const double next=sum+term/(2*n+1);
+	if (next==sum)
+	  break;
+	sum=next;
+	++n;
+	term=term*z2/n;
+      }
+      return 2/std::sqrt(M_PI)*z*sum;
+    }
+    if (x.is_symb_of_sommet(at_neg))
+      return -erfi(x._SYMBptr->feuille,contextptr);
+    return symbolic(at_erfi,x);
+  }
+  gen _erfi(const gen & args,GIAC_CONTEXT){
+    if ( args.type==_STRNG && args.subtype==-1) return  args;
+    return apply(args,erfi,contextptr);
+  }
+  static gen taylor_erfi (const gen & lim_point,const int ordre,const unary_function_ptr & f, int direction,gen & shift_coeff,GIAC_CONTEXT){
+    if (ordre<0)
+      return 0;
+    shift_coeff=0;
+    return taylor(lim_point,ordre,f,0,shift_coeff,contextptr);
+  }
+  static const char _erfi_s []="erfi";
+#ifdef GIAC_HAS_STO_38
+  define_unary_function_eval_taylor( __erfi,&_erfi,(size_t)&D_at_erfiunary_function_ptr,&taylor_erfi,_erfi_s);
+#else
+  define_unary_function_eval_taylor( __erfi,&_erfi,D_at_erfi,&taylor_erfi,_erfi_s);
+#endif
+  define_unary_function_ptr5( at_erfi ,alias_at_erfi,&__erfi,0,true);
+
   static gen d_erfc(const gen & e,GIAC_CONTEXT){
     return -d_erf(e,contextptr);
   }

@@ -129,7 +129,7 @@ void prepare(const EvaluationContext& context, const std::vector<const MathExpre
             // Giac was asked and gave nothing that can be used.
             refuse(diagnostic == kNumberTooLarge    ? MathErrorCode::ResultTooLarge
                    : diagnostic == kInputTooComplex ? MathErrorCode::InputTooLarge
-                   : diagnostic == kRealNotProven   ? MathErrorCode::UnsupportedOperation
+                   : diagnostic == kRealNotProven || diagnostic == kNoRealForm ? MathErrorCode::UnsupportedOperation
                                                     : MathErrorCode::EngineFailure, diagnostic);
         case MathEngineStatus::Ok: break;
     }

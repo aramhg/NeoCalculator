@@ -81,6 +81,8 @@ inline constexpr char kInputTooComplex[] = "expression too complex";
 /// Undefined, for an integrand with complex values. The second is beside Unsupported: it
 /// could not be shown that every value is real or that the integral converges.
 inline constexpr char kIntegrandComplex[] = "the integrand is not real over the whole interval";
+/// Of an antiderivative: Giac has one, but with i in it, and no real way to write it.
+inline constexpr char kNoRealForm[] = "no real form of the antiderivative was found";
 inline constexpr char kRealNotProven[] = "unable to prove real-valued integrand over interval";
 
 struct MathEngineResult {

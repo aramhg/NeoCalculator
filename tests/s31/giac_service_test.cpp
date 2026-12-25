@@ -489,6 +489,58 @@ void valuesStay() {
           (v ? v->items[0].exactText : told(r)));
 }
 
+// GIAC-26: i may be a step on the way to a real answer, but not in it.
+void realForms() {
+    auto complexAllowed = context();
+    complexAllowed.domain = SolveDomainPolicy::RealAndComplex;
+    const auto exact = [](const MathResult& r) {
+        const auto* v = std::get_if<Values>(&r.payload);
+        return v ? v->items[0].exactText : told(r);
+    };
+    for (const auto& [f, wanted] : {std::pair("e^(x^2)", "sqrt(pi)/2*erfi(x)"), std::pair("e^(0-x^2)", "sqrt(pi)/2*erf(x)")}) {
+        const auto text = exact(run(IntegralOp{ex(f), "x"}));
+        check(text == wanted, std::string("the antiderivative of ") + f + ": " + text);
+    }
+    // Compared with the function: the slope between two near places.
+    for (const char* f : {"e^(x^2)", "e^(x^2+x)", "x^2*e^(x^2)", "e^(2*x^2)", "frac(e^x,sqrt(x))", "sinh(x^2)",
+                          "3*e^(frac(x^2,3))", "e^(x^2)+e^(0-x^2)+x", "x^4*e^(x^2)", "e^(3*x^2-x)"}) {
+        const auto text = exact(run(IntegralOp{ex(f), "x"}));
+        auto number = [&](const std::string& of, const char* x) {
+            const auto r = GiacEngine::instance().evaluate(("evalf(subst(" + of + ",x=" + x + "))").c_str(), Angle::RAD);
+            return std::strtod((r.approximateText.empty() ? r.exactText : r.approximateText).c_str(), nullptr);
+        };
+        const auto at = run(DerivativeOp{ex(std::string("x*(") + f + ")"), "x", {}});
+        const double slope = (number(text, "1.201") - number(text, "1.199")) / 0.002;
+        const auto area = run(IntegralOp{ex(f), "x", ex("frac(1199,1000)"), ex("frac(1201,1000)")});
+        const auto* v = std::get_if<Values>(&area.payload);
+        const double wanted = v ? std::strtod((v->items[0].approximateText.empty() ? v->items[0].exactText
+                                                                                   : v->items[0].approximateText).c_str(), nullptr) / 0.002 : NAN;
+        check(text.find("erfi(") != std::string::npos && std::fabs(slope - wanted) < 1e-6 * std::fabs(wanted),
+              std::string("a real formula with its slope: ") + f + ": " + text + ": " + std::to_string(slope) + ", " + std::to_string(wanted));
+        check(at.status == MathStatus::Success, "the product has a slope");
+    }
+    // Real, but without a way to write it here. Not real at all.
+    for (const char* f : {"sin(x^2)", "cos(x^2)", "frac((x+4)^(frac(1,3)),x+1)"}) {
+        refused(run(IntegralOp{ex(f), "x"}), MathErrorCode::UnsupportedOperation, std::string("no real form: ") + f);
+        check(std::holds_alternative<Values>(run(IntegralOp{ex(f), "x", ex("0"), ex("1")}).payload), std::string("but an area: ") + f);
+    }
+    refused(run(IntegralOp{ex("sqrt(0-1-x^2)"), "x"}), MathErrorCode::InvalidDomain, "the function has no real value");
+    // With complex values allowed nothing changes.
+    for (const char* f : {"e^(x^2)", "sin(x^2)", "sqrt(0-1-x^2)"}) {
+        const auto text = exact(run(IntegralOp{ex(f), "x"}, complexAllowed));
+        check(text.find('i') != std::string::npos && text.find("erfi") == std::string::npos, std::string("complex allowed: ") + f + ": " + text);
+    }
+    // The function itself
+    for (const auto& [x, wanted] : {std::pair("0.001", 0.00112837954322), std::pair("1", 1.6504257587975), std::pair("-1", -1.6504257587975),
+                                    std::pair("5", 8298273880.6768), std::pair("26", 7.4157e291)}) {
+        const auto r = GiacEngine::instance().evaluate((std::string("evalf(erfi(") + x + "))").c_str(), Angle::RAD);
+        const double got = std::strtod((r.approximateText.empty() ? r.exactText : r.approximateText).c_str(), nullptr);
+        const double z = std::strtod(x, nullptr);
+        check(std::fabs(z) > 20 ? std::fabs(got / (std::exp(z * z) / z / std::sqrt(M_PI) * (1 + 0.5 / z / z)) - 1) < 1e-5
+                                : std::fabs(got / wanted - 1) < 1e-11, std::string("erfi(") + x + "): " + r.exactText + " " + r.approximateText);
+    }
+}
+
 void smallNumbers() {
     // GIAC-15: abs() took it for 0.
     const auto absolute = run(EvaluateOp{ex("abs(frac(sqrt(2),10^13)-frac(1,10^14))")});
@@ -1232,6 +1284,7 @@ int main() {
         rootsOfSquares();
         rootsOfNumbers();
         valuesStay();
+        realForms();
         nestedRootsCrash();
         nestedRootsEnd();
         transforms();

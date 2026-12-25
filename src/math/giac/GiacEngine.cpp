@@ -1923,6 +1923,77 @@ giac::gen withoutAbs(giac::gen g, const giac::gen& variable, const giac::gen& po
     return g;
 }
 
+// w = i*u: gives u, without i in it. Only by algebra; false if that doesn't show it.
+bool dividedByI(const giac::gen& w, giac::gen& u, bool& negative, giac::context* ctx) {
+    if (w.is_symb_of_sommet(giac::at_neg)) {
+        negative = !negative;
+        return dividedByI(w._SYMBptr->feuille, u, negative, ctx);
+    }
+    giac::gen imaginary = w, rest = 1;
+    if (w.is_symb_of_sommet(giac::at_prod) && w._SYMBptr->feuille.type == giac::_VECT) {
+        imaginary = 1;
+        for (const auto& factor : *w._SYMBptr->feuille._VECTptr)
+            (giac::has_i(factor) ? imaginary : rest) = (giac::has_i(factor) ? imaginary : rest) * factor;
+    }
+    imaginary = giac::ratnormal(-giac::cst_i * imaginary, ctx);
+    if (giac::has_i(imaginary) || giac::has_i(rest)) return false;
+    if (isNumber(imaginary, ctx) && giac::is_strictly_positive(-imaginary, ctx)) {
+        negative = !negative;
+        imaginary = giac::ratnormal(-imaginary, ctx);
+    }
+    u = imaginary * rest;
+    return true;
+}
+
+// The same expression written without i, or false. An identity, not a guess, and nothing is
+// left out: erf(i*u) is i*erfi(u), then every i has to go by algebra alone.
+bool withoutI(const giac::gen& g, giac::gen& real, giac::context* ctx) {
+    if (!giac::has_i(g)) {
+        real = g;
+        return true;
+    }
+    giac::gen rest = g;
+    giac::vecteur names, values;
+    for (const auto& erf : giac::lop(g, giac::at_erf)) {
+        if (!giac::has_i(erf)) continue;
+        giac::gen u;
+        bool negative = false;
+        if (!dividedByI(erf._SYMBptr->feuille, u, negative, ctx)) return false;
+        const giac::gen name(giac::identificateur("numos_erfi" + std::to_string(names.size())));
+        rest = giac::subst(rest, erf, negative ? -giac::cst_i * name : giac::cst_i * name, false, ctx);
+        names.push_back(name);
+        values.push_back(giac::erfi(u, ctx));
+    }
+    const auto normal = [&](giac::gen& part) {
+        if (giac::has_i(part)) part = giac::normal(part, ctx);
+        return !giac::is_undef(part) && !giac::has_i(part);
+    };
+    // rest = r + c1*erfi(u1) + c2*erfi(u2) + ...
+    real = giac::eval(giac::subst(rest, names, giac::vecteur(names.size(), 0), false, ctx), giac::eval_level(ctx), ctx);
+    if (!normal(real)) return false;
+    for (size_t i = 0; i < names.size(); ++i) {
+        giac::gen factor = giac::eval(giac::derive(rest, names[i], ctx), giac::eval_level(ctx), ctx);
+        if (!normal(factor)) return false;
+        const giac::vecteur left = giac::lidnt(factor);
+        for (const auto& name : names)
+            if (std::find(left.begin(), left.end(), name) != left.end()) return false;
+        real = real + factor * values[i];
+    }
+    return true;
+}
+
+// Is a part of the function complex for every real number, and so is the function where it
+// is looked at? sqrt(-1-x^2), but not sqrt(x).
+bool neverReal(const giac::gen& function, const giac::gen& variable, giac::context* ctx) {
+    const giac::gen part(giac::identificateur("numos_part")), beyond = part / (giac::gen(1) - part);
+    for (const auto& place : {beyond, -beyond})
+        if (realdomain::Function(function, variable, place, part, ctx).over(0, 1).state != RealDomainCheck::Complex)
+            return false;
+    for (const double x : {-11.9, -2.6, -0.61, 0.17, 0.77, 5.3})
+        if (!complexAt(function, variable, x, ctx)) return false;
+    return true;
+}
+
 // A guard, not a proof: is the slope of the antiderivative the function, wherever both have a
 // value at some places? Giac can take the wrong branch of a root and says nothing.
 bool looksLikeAntiderivative(const giac::gen& formula, const giac::gen& function, const giac::gen& variable,
@@ -2142,6 +2213,21 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                 } catch (const std::runtime_error&) {
                     // An algorithm of Giac gave up. That says nothing about the area.
                     if (!numericArea(out)) throw;
+                }
+            }
+            // For reals i may be a step on the way, but not in the answer.
+            if (details && details->realOnly && !giac::is_undef(out) && giac::lop(out, giac::at_integrate).empty() &&
+                (giac::has_i(out) || !giac::lop(out, giac::at_rootof).empty())) {
+                giac::gen real;
+                const bool found = giac::lop(out, giac::at_rootof).empty() && withoutI(out, real, ctx);
+                if (found) {
+                    out = real;
+                } else if (details->lower.empty()) {
+                    const bool never = neverReal(authored, variable, ctx);
+                    diagnostic = never ? kIntegrandComplex : kNoRealForm;
+                    return never ? MathEngineStatus::Undefined : MathEngineStatus::Unsupported;
+                } else if (giac::gen number; giac::has_i(out) && numericArea(number) && isNumber(number, ctx)) {
+                    out = number;
                 }
             }
             if ((!details || details->lower.empty()) && !giac::is_undef(out) &&

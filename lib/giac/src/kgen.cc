@@ -3207,7 +3207,7 @@ namespace giac {
       }
       if ( equalposcomp(analytic_sommets,_SYMBptr->sommet) || _SYMBptr->sommet==at_surd
 #ifndef XLIGHT
-           || _SYMBptr->sommet==at_erf
+           || _SYMBptr->sommet==at_erf || _SYMBptr->sommet==at_erfi
 #endif
            )
 	return (symbolic(_SYMBptr->sommet,_SYMBptr->feuille.conj(contextptr)));
@@ -3543,7 +3543,7 @@ namespace giac {
       return;
     }
 #ifndef XLIGHT
-    if (u==at_erf){ // works for analytic functions
+    if (u==at_erf || u==at_erfi){ // works for analytic functions
       gen conjf=symbolic(u,gen(ref,-imf));//symbolic(u,ref-cst_i*imf);
       r=(s+conjf)/2;
       i=-cst_i*(s-conjf)/2;

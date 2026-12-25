@@ -540,6 +540,11 @@ namespace giac {
   gen _erfc(const gen & args,GIAC_CONTEXT);
   gen erfc(const gen & args,GIAC_CONTEXT);
   extern const unary_function_ptr * const  at_erfc ;
+
+  // NumOS: -i*erf(i*x), real for a real x
+  gen _erfi(const gen & args,GIAC_CONTEXT);
+  gen erfi(const gen & args,GIAC_CONTEXT);
+  extern const unary_function_ptr * const  at_erfi ;
   extern const unary_function_ptr * const  at_Psi_minus_ln;
   gen Psi(const gen & x,int n,GIAC_CONTEXT);
   gen _Psi(const gen & args,GIAC_CONTEXT) ;
