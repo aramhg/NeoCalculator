@@ -206,7 +206,11 @@ struct VariableValue {
     // The value, and the only source of it: the scalar repeats it and is made from it
     // by the one who makes the snapshot. It is written for the angle mode of the
     // request: a value stored in degrees, asin(1/3), is 180/pi*asin(1/3) in radians.
-    // A rational number is written -12 or -12/7. Empty only beside a quantity.
+    // A rational number is written -12 or -12/7. A rounded one is written as C prints a
+    // double: 0.5, 1.0, 1e+20, and -0 for the negative zero. Any other text that is
+    // only a number, such as 1/0, 007, +5 or 1e5, is refused by validate(). For a text
+    // that is an expression the maker of the snapshot answers. Empty only beside a
+    // quantity.
     std::string exactText;
     // For numeric engines, one of three:
     //   scalarIsExact          the same value as exactText
@@ -245,10 +249,11 @@ struct EvaluationContext {
 // there.
 //
 // A name is a free name: ASCII letters, digits and _, not a digit first, at most
-// limits::kMaxNameLength, not the name of a constant or a function (e, i, pi, sin, see
-// unknownName() in MathNames.h) and not a stored variable, because A is replaced by
-// its value. It need not stand in the expression: the derivative of 5 by x is 0. And
-// other free names may stand there: they are parameters, x + a = 0 gives x = -a.
+// limits::kMaxNameLength, not one of the constants and functions that unknownName() in
+// MathNames.h lists (e, i, pi, infinity, sin) and not a stored variable, because A is
+// replaced by its value. It need not stand in the expression: the derivative of 5 by x
+// is 0. And other free names may stand there: they are parameters, x + a = 0 gives
+// x = -a.
 
 struct EvaluateOp {
     MathExpression expression;
@@ -320,9 +325,11 @@ struct EvaluationRequest {
 ///   InputTooLarge    an expression is over inputNodes or inputDepth, or there are too
 ///                    many equations. inputBytes is known only when an engine writes
 ///                    the expression out
-/// Not checked: client. The service knows which clients are open.
 ///   ResultTooLarge   more points than samplePoints, or points that alone need
 ///                    more than resultBytes. The products are 64-bit
+///   OutOfMemory      at any place of this list: there was no memory to ask. It says
+///                    nothing about the request, which may be asked again
+/// Not checked: client. The service knows which clients are open.
 MathErrorCode validate(const EvaluationRequest& request) noexcept;
 
 // ── Result ──────────────────────────────────────────────────────────────
@@ -497,14 +504,22 @@ bool withinResultBudget(const MathResult& result, uint32_t resultBytes) noexcept
 ///                withinResultBudget()
 ///   Cancelled    code None, no payload
 ///   any other    a code of that status, no payload
-/// The worker publishes InternalError in place of a result that fails. Not
+/// The worker publishes an error in place of a result that fails, see faultOf(). Not
 /// checked, because the result alone does not show it: that exact and
 /// approximate are the same value, that a missing exact value was really not
 /// found, that a NaN is really a place without a value, that a break is where the
 /// curve really breaks, and that a line stays within the tolerance. That needs the
 /// function itself. Those are the engine's duty. The sign of a period is
 /// checked, see PeriodicMath.h: 7 - pi is accepted, 1 - 2 is not.
+///
+/// False too when there was no memory to ask. The worker needs to know which it was, so
+/// it asks faultOf().
 bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept;
+
+/// The code of the result that the worker publishes in place of this one: None when it
+/// is consistent(), OutOfMemory when there was no memory to ask, so that the engine is
+/// not blamed for it, otherwise InternalFailure.
+MathErrorCode faultOf(const EvaluationRequest& request, const MathResult& result) noexcept;
 
 // ── Service ─────────────────────────────────────────────────────────────
 

@@ -20,6 +20,10 @@
 #include <string>
 #include <thread>
 
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include "math/api/NumberBounds.h"
 #include "math/engines/MathEngines.h"
 #include "math/service/MathService.h"
@@ -42,6 +46,7 @@ static void check(bool ok, const char* what) {
 
 static thread_local long allocationsLeft = -1;   // -1: no end
 static thread_local bool strangeError = false;    // something else than bad_alloc
+static thread_local long blocks = 0;              // allocated and not released
 
 static void* allocate(std::size_t size) {
     if (allocationsLeft == 0) {
@@ -49,15 +54,22 @@ static void* allocate(std::size_t size) {
         throw std::bad_alloc();
     }
     if (allocationsLeft > 0) --allocationsLeft;
-    if (void* p = std::malloc(size ? size : 1)) return p;
+    if (void* p = std::malloc(size ? size : 1)) {
+        ++blocks;
+        return p;
+    }
     throw std::bad_alloc();
 }
+static void release(void* p) noexcept {
+    if (p) --blocks;
+    std::free(p);
+}
 void* operator new(std::size_t size) { return allocate(size); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p) noexcept { release(p); }
+void operator delete(void* p, std::size_t) noexcept { release(p); }
 namespace vpam {
 void* testNodeAllocate(std::size_t size) { return allocate(size); }
-void testNodeRelease(void* p) { std::free(p); }
+void testNodeRelease(void* p) { release(p); }
 }
 
 // ── Expressions ─────────────────────────────────────────────────────────
@@ -1112,6 +1124,24 @@ static void scalarMatrix() {
     check(requested(noScalar("2+3*i")) && requested(noScalar("[1,2]")) &&
               requested(noScalar(huge.c_str())) && !requested(noScalar("1/3")) && !requested(noScalar("7")),
           "API-03: a real number that a double can hold has a scalar");
+    // A text that is only a number has one spelling, or the text and the scalar are two values.
+    for (const char* text : {"1/0", "-1/0", "0/0", "007", "+5", "1/-2", "1/+2", "--5", "1/02", "1e5", "1E+20",
+                             "1e+5", ".5", "5.", "-.5", "00.5", "1/2/3", "1.5/2", "1//2", "1/", "/2", "1.2.3",
+                             "1e+20/3", "-007", "+0.5", "1e+"})
+        check(!requested(nearly(text, 0.5)) && !requested(nearly(text, 0.0)) && !requested(nearly(text, 5.0)) &&
+                  !requested(noScalar(text)) && !requested(exactly(text, 0)),
+              (std::string("S1-NUMBERS: not a number of the contract: ") + text).c_str());
+    // What VariableStore::textOf() and an engine write for a double
+    check(requested(nearly("0.5", 0.5)) && requested(nearly("-0", -0.0)) && requested(nearly("-0.0", -0.0)) &&
+              requested(nearly("1.0", 1.0)) && requested(nearly("1e+20", 1e20)) &&
+              requested(nearly("1.0000000000000001e-05", 1.0000000000000001e-05)) &&
+              requested(nearly("-1.7976931348623157e+308", -DBL_MAX)) && requested(nearly("4.9406564584124654e-324", 5e-324)),
+          "S1-NUMBERS: a rounded number is written as C prints it");
+    // Expressions, for which the maker of the snapshot answers
+    check(requested(nearly("1-2", -1.0)) && requested(nearly("((1)/(2))*pi^(1)", 1.5707963267948966)) &&
+              requested(nearly("2*3", 6.0)) && requested(nearly("exp(1)", 2.718281828459045)) &&
+              requested(noScalar("inf")) && requested(noScalar("hello(")) && requested(noScalar("5*x")),
+          "S1-NUMBERS: any other text is not looked at");
     auto both = nearly("1/3", 1.0 / 3);
     both.scalarIsExact = true;
     auto neither = exactly("1/3", 1, 3);
@@ -1599,6 +1629,13 @@ static void requestMatrix() {
         good = good && everywhere(name);
     for (const char* name : {"2x", "x+1", "a b", " x", "x;", "\xce\xb1", "A", "F", "M", "#", "$", "e", "i",
                              "pi", "sin", "integrate"})
+        bad = bad || everywhere(name);
+    // Commands of an engine are free names, its constants are not, however they are written.
+    for (const char* name : {"limit", "series", "derive", "gcd", "factor", "sum", "sign", "floor", "Infinity"})
+        good = good && everywhere(name);
+    for (const char* name : {"Pi", "PI", "I", "inf", "infinity", "plus_inf", "minus_inf", "unsigned_inf", "oo",
+                             "undef", "euler_gamma", "true", "false", "True", "False", "numos_Ans",
+                             "numos_PreAns", "numos_M"})
         bad = bad || everywhere(name);
     check(good && !bad && everywhere(longest) && !everywhere(longest + "a"),
           "Q03: a free name, not a stored variable, a constant or a function");
@@ -2613,6 +2650,448 @@ static void localeTests() {
     if (!comma) std::printf("no locale with a decimal comma here: not tested\n");
 }
 
+// ── Stage 1 of the acceptance plan ──────────────────────────────────────
+// S1-T01 .. S1-T12 are the "Required tests" of its section 2.
+
+static void expressionBounds() {
+    const auto e = frozenThird();
+    // Frozen with the usual limits and measured again with those of the request.
+    const auto judged = [](const vpam::NodePtr& tree, uint16_t nodes, uint16_t depth) {
+        auto request = ask(EvaluateOp{freeze(*tree).expression});
+        request.context.limits.inputNodes = nodes;
+        request.context.limits.inputDepth = depth;
+        const auto code = validate(request);
+        const auto again = freeze(*tree, request.context.limits);
+        return again.error == code && !again.expression == (code != MathErrorCode::None)
+                   ? code : MathErrorCode::InternalFailure;
+    };
+    const auto wide = uint16_t(limits::kMaxTreeNodes), deep = uint16_t(limits::kMaxTreeDepth);
+    SampleOp sample;
+    sample.range = {0, 1, 3};
+    check(validate(ask(DerivativeOp{})) == MathErrorCode::InvalidRequest &&
+              validate(ask(IntegralOp{})) == MathErrorCode::InvalidRequest &&
+              validate(ask(IntegralOp{{}, "x", e, e})) == MathErrorCode::InvalidRequest &&
+              validate(ask(sample)) == MathErrorCode::InvalidRequest,
+          "S1-T01: a derivative, an integral and a curve need an expression");
+
+    const auto rows = [](int count) {
+        auto out = vpam::makeRow();
+        for (int i = 1; i < count; ++i) out = row(std::move(out));
+        return out;
+    };
+    check(judged(rows(6), wide, 2) == MathErrorCode::None &&
+              judged(rows(7), wide, 2) == MathErrorCode::InputTooLarge,
+          "S1-T02: at most 2 * inputDepth + 2 nodes one inside another");
+    check(judged(third(), wide, 2) == MathErrorCode::None &&
+              judged(third(), wide, 1) == MathErrorCode::InputTooLarge,
+          "S1-T02: a request has its own inputDepth");
+
+    const auto signs = [](int count) {
+        auto out = vpam::makeRow();
+        for (int i = 0; i < count; ++i)
+            static_cast<vpam::NodeRow*>(out.get())->appendChild(vpam::makeOperator(vpam::OpKind::Sub));
+        return out;
+    };
+    check(judged(signs(6), 3, deep) == MathErrorCode::None &&
+              judged(signs(7), 3, deep) == MathErrorCode::InputTooLarge,
+          "S1-T03: at most 2 * inputNodes signs");
+    // Three rows, the fraction and two numbers.
+    check(judged(third(), 6, deep) == MathErrorCode::None &&
+              judged(third(), 5, deep) == MathErrorCode::InputTooLarge,
+          "S1-T03: a request has its own inputNodes");
+}
+
+static void numberBoundaries() {
+    char largest[400];
+    std::snprintf(largest, sizeof largest, "%.0f", DBL_MAX);
+    const std::string negative = std::string("-") + largest;
+    check(requested(nearly(largest, DBL_MAX)) && requested(nearly(negative.c_str(), -DBL_MAX)) &&
+              !requested(nearly(largest, -DBL_MAX)) && !requested(nearly(largest, INFINITY)) &&
+              !requested(nearly(largest, NAN)) && !requested(noScalar(largest)),
+          "S1-T04: the largest double is a value, an infinity is not");
+
+    // INT64_MAX * 2 does not fit, and wrapped it would be -2.
+    auto doubled = exactly("9223372036854775807", INT64_MAX);
+    doubled.scalar.outer = 2;
+    auto wrapped = exactly("-2", INT64_MAX);
+    wrapped.scalar.outer = 2;
+    check(!requested(doubled) && !requested(wrapped),
+          "S1-T05: a product over 64 bits is another number");
+    check(requested(exactly("-1", -1)) && !requested(exactly("-1", 1, -1)) && !requested(exactly("1", -1, -1)) &&
+              !requested(exactly("0", 0, 0)) && !requested(exactly("-1", 1, INT64_MIN)),
+          "S1-T05: the denominator of an exact scalar is positive");
+
+    const std::string tiny = "3/1" + std::string(324, '0');
+    check(requested(nearly(tiny.c_str(), 5e-324)) && !requested(nearly(tiny.c_str(), 2e-323)) &&
+              !requested(nearly(tiny.c_str(), -5e-324)),
+          "S1-T06: a fraction near the smallest double");
+    const auto moved = [](int steps) {
+        double value = 1.0 / 3;
+        for (int i = 0; i < std::abs(steps); ++i) value = std::nextafter(value, steps < 0 ? 0.0 : 1.0);
+        return requested(nearly("1/3", value));
+    };
+    check(moved(0) && moved(1) && moved(-1) && !moved(8) && !moved(-8),
+          "S1-T06: a rounded scalar is right to a few units in the last place");
+}
+
+static void fieldBoundaries() {
+    const auto e = frozenThird();
+    const auto digits = [&](uint8_t count) {
+        auto request = ask(EvaluateOp{e});
+        request.context.digits = count;
+        return validate(request);
+    };
+    check(digits(1) == MathErrorCode::None && digits(15) == MathErrorCode::None &&
+              digits(0) == MathErrorCode::InvalidRequest && digits(16) == MathErrorCode::InvalidRequest &&
+              digits(255) == MathErrorCode::InvalidRequest,
+          "S1-T07: from 1 to 15 digits");
+    bool refused = true;
+    for (auto field : {&EvaluationLimits::inputNodes, &EvaluationLimits::inputDepth,
+                       &EvaluationLimits::resultNodes, &EvaluationLimits::resultDepth}) {
+        auto request = ask(EvaluateOp{e});
+        request.context.limits.*field = 0;
+        refused = refused && validate(request) == MathErrorCode::InvalidRequest;
+    }
+    check(refused, "S1-T07: zero nodes or no depth is not 'no limit'");
+
+    SampleOp curve;
+    curve.expression = e;
+    curve.range = {0, 1, 3};
+    auto grid = curve;
+    grid.secondVariable = "y";
+    grid.secondRange = {0, 1, 3};
+    auto same = grid;
+    same.secondVariable = same.variable;
+    check(validate(ask(grid)) == MathErrorCode::None && validate(ask(same)) == MathErrorCode::InvalidRequest,
+          "S1-T07: a grid has two different variables");
+
+    const double inf = std::numeric_limits<double>::infinity(), nan = std::nan("");
+    bool finite = true;
+    for (const double bad : {nan, inf, -inf})
+        for (int place = 0; place < 4; ++place) {
+            auto op = grid;
+            auto& range = place < 2 ? op.range : op.secondRange;
+            (place % 2 ? range.to : range.from) = bad;
+            finite = finite && validate(ask(op)) == MathErrorCode::InvalidRequest;
+        }
+    check(finite, "S1-T08: both ends of a range are finite");
+    const auto tolerance = [&](double value) {
+        auto op = curve;
+        op.tolerance = value;
+        return validate(ask(op));
+    };
+    check(tolerance(0) == MathErrorCode::None && tolerance(0.1) == MathErrorCode::None &&
+              tolerance(-0.1) == MathErrorCode::InvalidRequest && tolerance(nan) == MathErrorCode::InvalidRequest &&
+              tolerance(inf) == MathErrorCode::InvalidRequest,
+          "S1-T08: a tolerance is finite and not negative");
+    const auto points = [&](uint16_t count) {
+        auto op = curve;
+        op.range.points = count;
+        return validate(ask(op));
+    };
+    check(points(2) == MathErrorCode::None && points(0) == MathErrorCode::InvalidRequest &&
+              points(1) == MathErrorCode::InvalidRequest,
+          "S1-T08: a curve has at least two points");
+}
+
+static void treeBoundaries() {
+    using K = EngineNodeKind;
+    const auto ok = [](EngineResultNode tree) {
+        Answer answer;
+        answer.exact = MathValue{std::move(tree), nullptr};
+        answer.exactText = "?";
+        return consistent(ask(EvaluateOp{frozenThird()}), success(Values{{std::move(answer)}}));
+    };
+    const auto one = integer("1").tree;
+    const auto terms = [&](size_t count) {
+        return node(K::Add, "", std::vector<EngineResultNode>(count, one));
+    };
+    check(ok(terms(limits::kMaxResultNodes - 1)) && !ok(terms(limits::kMaxResultNodes)),
+          "S1-T10: the sum counts as a node beside its terms");
+    check(ok(node(K::Add, "", {one, one})) && !ok(node(K(99))) && !ok(node(K::Add, "", {one, node(K(99))})),
+          "S1-T12: a kind without a name is not a node");
+}
+
+// Runs in a copy of the program, which may end by std::terminate(). 0: all is right.
+static int inChild(const std::function<int()>& test) {
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child < 0) return -1;
+    if (child == 0) {
+        const rlimit none{0, 0};
+        setrlimit(RLIMIT_CORE, &none);   // the end is expected here, no core file
+        _exit(test());
+    }
+    int status = 0;
+    if (waitpid(child, &status, 0) != child) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1000 + WTERMSIG(status);
+}
+static void survives(const std::function<int()>& test, const char* what) {
+    const int code = inChild(test);
+    if (code > 1000) std::printf("  ended by signal %d\n", code - 1000);
+    else if (code) std::printf("  ended with code %d\n", code);
+    check(code == 0, what);
+}
+
+// Memory may end at every allocation of a check too. validate() and consistent() are
+// noexcept, so a bad_alloc that leaves them ends the program. A check that needs no
+// memory passes as well.
+static void checksWithoutMemory() {
+    constexpr long kMost = 1000;
+    allocationsLeft = 0;
+    bool caught = false;
+    try {
+        const std::string text(40, '1');
+        caught = text.empty();
+    } catch (const std::bad_alloc&) {
+        caught = true;
+    }
+    allocationsLeft = -1;
+    check(caught, "S1-T06: the memory of a std::string can end in this test");
+
+    auto large = ask(EvaluateOp{frozenThird()});
+    large.context.variables.values = {nearly("100000000000000000000", 1e20)};
+    check(validate(large) == MathErrorCode::None, "S1-T06: a long number is a valid variable");
+    survives([&] {
+        for (long limit = 0; limit < kMost; ++limit) {
+            allocationsLeft = limit;
+            const auto code = validate(large);
+            allocationsLeft = -1;
+            if (code == MathErrorCode::None) return 0;
+            if (code != MathErrorCode::OutOfMemory) return 2;   // the request is not wrong
+        }
+        return 3;
+    }, "S1-T06: validate() without memory is OutOfMemory");
+
+    Answer decimal = exactAnswer("7");
+    decimal.approximate = MathValue{node(EngineNodeKind::Decimal, "3.14159265358979323846"), nullptr};
+    decimal.approximateText = "3.14159265358979323846";
+    const auto request = ask(EvaluateOp{frozenThird()});
+    const auto result = success(Values{{decimal}});
+    check(consistent(request, result), "S1-T09: a long decimal is a valid result");
+    survives([&] {
+        for (long limit = 0; limit < kMost; ++limit) {
+            allocationsLeft = limit;
+            const bool good = consistent(request, result);
+            allocationsLeft = -1;
+            if (good) return 0;
+        }
+        return 3;
+    }, "S1-T09: consistent() without memory is false");
+
+    // One result, whatever allocation of the worker fails.
+    const auto served = [](const EvaluationRequest& asked, const Answer& answer) {
+        for (long limit = 0; limit < kMost; ++limit) {
+            ScriptedEngine engine;
+            engine.answer = [&] { return success(Values{{answer}}); };
+            MathService service({&engine});
+            auto copy = asked;
+            copy.client = service.open();
+            const ClientId client = copy.client;
+            const RequestId id = service.submit(std::move(copy));
+            allocationsLeft = limit;
+            const bool ran = service.runOne();
+            allocationsLeft = -1;
+            MathResult out, more;
+            if (!ran || !service.poll(client, out) || out.id != id || service.poll(client, more)) return 4;
+            if (out.status == MathStatus::Success) return 0;
+            const auto code = out.diagnostics.code;
+            const bool memory = out.status == MathStatus::ResourceLimit && code == MathErrorCode::OutOfMemory;
+            if (!memory) return 5;
+        }
+        return 3;
+    };
+    survives([&] { return served(large, exactAnswer("7")); },
+             "S1-T09: a request that cannot be checked without memory gives one OutOfMemory");
+    survives([&] { return served(request, decimal); },
+             "S1-T09: a result that cannot be checked without memory gives one OutOfMemory");
+    survives([&] { return served(large, decimal); }, "S1-T09: so has a request where both need memory");
+    survives([&] {
+        for (long limit = 0; limit < kMost; ++limit) {
+            allocationsLeft = limit;
+            const auto fault = faultOf(request, result);
+            allocationsLeft = -1;
+            if (fault == MathErrorCode::None) return limit ? 0 : 6;
+            if (fault != MathErrorCode::OutOfMemory) return 2;
+        }
+        return 3;
+    }, "S1-T09: a result that could not be checked is not blamed on the engine");
+    auto wrong = result;
+    wrong.completeness = Completeness::Partial;
+    check(faultOf(request, wrong) == MathErrorCode::InternalFailure && !consistent(request, wrong),
+          "S1-T09: a wrong result is");
+    // A copy that failed leaves a variant without a value, and std::visit() throws on it.
+    survives([&] {
+        auto broken = result;
+        const Values source{{decimal}};
+        allocationsLeft = 0;
+        try {
+            broken.payload.emplace<Values>(source);
+        } catch (const std::bad_alloc&) {
+        }
+        allocationsLeft = -1;
+        if (!broken.payload.valueless_by_exception()) return 7;
+        return withinResultBudget(broken, UINT32_MAX) || consistent(request, broken) ? 8 : 0;
+    }, "S1-T09: a payload without a value is not a result");
+}
+
+// Every operation, with contents that need memory to be checked. The service stays the
+// same: what a failure leaves behind would be seen by the request after it.
+static void operationsWithoutMemory() {
+    using K = EngineNodeKind;
+    const auto e = frozenThird();
+    const std::string digits(120, '7');
+    const auto longer = [&](EngineNodeKind kind, std::string text) { return node(kind, text.c_str()); };
+    quantity::Value metre;
+    metre.coefficient = digits;
+    metre.dimension.powers[0] = 1;
+    metre.meaning = units::UnitId(1);
+    const auto owned = std::make_shared<const quantity::Value>(metre);
+
+    Answer sum;
+    sum.exact = MathValue{node(K::Add, "", {longer(K::Integer, digits), node(K::Pi)}), owned};
+    sum.approximate = MathValue{longer(K::Decimal, "3." + digits), owned};
+    sum.exactText = digits + "+pi";
+    sum.approximateText = "3." + digits;
+    const auto one = success(Values{{sum}});
+    RootSet periodic;
+    periodic.kind = SolutionSetKind::Periodic;
+    periodic.exactText = digits;
+    periodic.families.resize(2);
+    for (auto& family : periodic.families) {
+        family.variable = family.lhs = "x";
+        family.degrees = true;
+        family.binderScope = 5;
+        family.offset = family.period = digits;
+        family.offsetValue = longer(K::Integer, digits);
+        // 7 - pi: that it is positive has to be calculated.
+        family.periodValue = node(K::Add, "", {longer(K::Integer, "7"), node(K::Neg, "", {node(K::Pi)})});
+    }
+    RootSet pair;
+    pair.kind = SolutionSetKind::Solutions;
+    pair.groups.resize(3);
+    for (auto& group : pair.groups)
+        for (const char* name : {"x", "a_long_name_of_an_unknown"}) {
+            StructuredSolution root;
+            root.variable = name;
+            root.exactText = digits;
+            root.exactValue = longer(K::Integer, digits);
+            root.approximateText = "7.7e+119";
+            group.values.push_back(root);
+        }
+    SampleOp curve;
+    curve.expression = e;
+    curve.range = {0, 1, 3};
+    curve.findBreaks = false;
+    auto plane = curve;
+    plane.secondVariable = "a_long_name_of_an_unknown";
+    plane.secondRange = {0, 1, 2};
+    SampleGrid grid;
+    grid.rows = 2;
+    grid.columns = 3;
+    grid.xTo = grid.yTo = 1;
+    grid.values = {1, 2, 3, 4, 5, 6};
+
+    const struct { const char* what; Operation operation; MathResult result; } cases[] = {
+        {"Evaluate", EvaluateOp{e}, one},
+        {"Transform", TransformOp{AlgebraTransform::Factor, e}, one},
+        {"Solve, families", SolveOp{{{e, e}}, {"x"}}, success(periodic)},
+        {"Solve, a system", SolveOp{{{e, e}, {e, e}}, {"x", "a_long_name_of_an_unknown"}}, success(pair)},
+        {"Derivative", DerivativeOp{e, "a_long_name_of_an_unknown", e}, one},
+        {"Integral", IntegralOp{e, "a_long_name_of_an_unknown", e, e}, one},
+        {"Sample", curve, success(Samples{{0, .5, 1}, {1, 2, 3}, {}})},
+        {"Sample, a grid", plane, success(grid)}};
+    for (const auto& c : cases) {
+        auto request = ask(c.operation);
+        auto rational = nearly((digits + "/" + std::string(110, '3')).c_str(), 0);
+        rational.scalar.approxVal = 7.0 / 3 * 1e10;   // 0.777.. * 10^120 / (0.333.. * 10^110)
+        auto length = noScalar("");
+        length.name = 'B';
+        length.quantity = owned;
+        request.context.variables.values = {rational, length};
+        check(validate(request) == MathErrorCode::None && consistent(request, c.result),
+              (std::string("S1-T09: a request and its result: ") + c.what).c_str());
+        survives([&] {
+            ScriptedEngine engine;
+            engine.abilities = true;
+            engine.answer = [&] { return c.result; };
+            MathService service({&engine});
+            const ClientId client = service.open();
+            // 0 an error of memory, 1 the result, anything else is wrong.
+            const auto served = [&](long limit) {
+                auto copy = request;
+                copy.client = client;
+                const RequestId id = service.submit(std::move(copy));
+                allocationsLeft = limit;
+                const bool ran = service.runOne();
+                allocationsLeft = -1;
+                MathResult out, more;
+                if (!id || !ran || !service.poll(client, out) || out.id != id || service.poll(client, more) ||
+                    service.busy())
+                    return 4;
+                if (out.status == MathStatus::Success)
+                    return out.payload.index() == c.result.payload.index() ? 1 : 5;
+                return out.diagnostics.code == MathErrorCode::OutOfMemory && out.payload.index() == 0 ? 0 : 6;
+            };
+            if (served(-1) != 1) return 7;
+            const long before = blocks;
+            for (long limit = 0; limit < 5000; ++limit) {
+                const int one = served(limit);
+                if (one > 1) return one;
+                if (blocks != before) return 8;
+                if (one == 1) return limit > 2 ? 0 : 9;   // the cases must need memory
+                if (served(-1) != 1) return 10;
+                if (blocks != before) return 11;
+            }
+            return 3;
+        }, (std::string("S1-T09: one result, whatever allocation fails, and nothing is left: ") + c.what).c_str());
+    }
+}
+
+// Between submit() and the calculation everything the request was made from is gone.
+static void submittedSnapshot() {
+    struct Reader final : IMathEngine {
+        std::string tree;
+        VariableSnapshot variables;
+        const char* name() const override { return "reader"; }
+        MathResult evaluate(const EvaluateOp& op, const EvaluationContext& context) override {
+            tree = vpam::dumpTree(op.expression.get());
+            variables = context.variables;
+            return success(Values{{exactAnswer("7")}});
+        }
+        MathResult transform(const TransformOp&, const EvaluationContext&) override { return {}; }
+    } engine;
+    MathService service({&engine});
+    auto authored = third();
+    const std::string before = vpam::dumpTree(authored.get());
+    auto variables = std::make_unique<VariableSnapshot>();
+    variables->values = {exactly("1/3", 1, 3)};
+    EvaluationRequest request;
+    request.client = service.open();
+    request.operation = EvaluateOp{freeze(*authored).expression};
+    request.context.variables = *variables;
+    const ClientId client = request.client;
+    const RequestId id = service.submit(std::move(request));
+
+    static_cast<vpam::NodeRow*>(authored.get())->appendChild(vpam::makeNumber("7"));
+    const bool changed = vpam::dumpTree(authored.get()) != before;
+    authored.reset();
+    variables->values[0].exactText = "7";
+    variables->values[0].scalar.num = 7;
+    variables->values[0].scalar.den = 1;
+    variables->values.clear();
+    variables.reset();
+
+    MathResult result;
+    const bool ran = id && service.runOne() && service.poll(client, result) && result.id == id &&
+                     result.status == MathStatus::Success;
+    const auto& values = engine.variables.values;
+    check(changed && ran && engine.tree == before, "S1-T11: a submitted expression stays as it was");
+    check(values.size() == 1 && values[0].name == 'A' && values[0].exactText == "1/3" &&
+              values[0].scalarIsExact && values[0].scalar.num == 1 && values[0].scalar.den == 3,
+          "S1-T11: a submitted variable stays as it was");
+}
+
 int main() {
     freezeTests();
     ownershipTests();
@@ -2637,6 +3116,13 @@ int main() {
     serviceEnd();
     serviceAcceptance();
     serviceEngines();
+    expressionBounds();
+    numberBoundaries();
+    fieldBoundaries();
+    treeBoundaries();
+    submittedSnapshot();
+    checksWithoutMemory();
+    operationsWithoutMemory();
     {
         EchoEngine engine;
         MathService service({&engine});

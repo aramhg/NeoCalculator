@@ -436,6 +436,10 @@ public:
     /// Forgets a value that a name has in the context, so the name is free again.
     void release(const char* name);
 
+    /// Does a name in a text of Giac come back as that name? gcd is a function there, red
+    /// a number and _n a unit, though an unknown may have such a name.
+    bool readsAsName(const std::string& name);
+
     /// The same value written for another angle mode: asin(1/3) from degrees to radians
     /// is 180/pi*asin(1/3). A text without trigonometry comes back as it is, and
     /// "undef" when it cannot be done.

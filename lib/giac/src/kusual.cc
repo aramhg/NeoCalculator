@@ -3576,7 +3576,9 @@ double my_tan(double arg){
 	    series_flags(contextptr) ^= (1<<6);
 	}
       }
-      if (bl>=3){
+      // NumOS: an assumption says something about the name and is not its value. Between two
+      // bounds integrate() makes one, and for x_s it became a string and then the answer.
+      if (bl>=3 && !(a.type==_VECT && a.subtype==_ASSUME__VECT)){
 	if (name[bl-2]=='_'){
 	  switch (name[bl-1]){
 	  case 'd':

@@ -1719,20 +1719,6 @@ static MathEngineResult runTextual(giac::context* ctx, const char* expression,
     }
 }
 
-bool validCalculusVariable(const std::string& name) {
-    // CalculusApp currently authors one-character x/y variables. Keep the
-    // engine seam slightly more general without admitting command names.
-    if (!enginecontract::isPlainIdentifier(name, 31)) return false;
-    static const char* const kReserved[] = {
-        "pi", "e", "i", "oo", "undef", "diff", "derive", "integrate",
-        "solve", "limit", "series", "sin", "cos", "tan", "ln", "log",
-        "sqrt", "exp"
-    };
-    for (const char* reserved : kReserved)
-        if (name == reserved) return false;
-    return true;
-}
-
 bool calculusInputWithinBounds(const giac::gen& g, int depth, int& budget) {
     if (depth > kCalculusMaxDepth || --budget < 0) return false;
     switch (g.type) {
@@ -2083,7 +2069,7 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
         diagnostic = "calculus expression too long";
         return MathEngineStatus::Unsupported;
     }
-    if (!validCalculusVariable(request.variable)) {
+    if (!unknownName(request.variable)) {
         diagnostic = "invalid or reserved calculus variable";
         return MathEngineStatus::ParseError;
     }
@@ -2439,7 +2425,7 @@ StructuredEngineResult GiacEngine::taylorStructured(
         return sr;
     }
     if (request.expression.empty() || request.center.empty() ||
-        !validCalculusVariable(request.variable)) {
+        !unknownName(request.variable)) {
         sr.base.status = MathEngineStatus::ParseError;
         sr.base.diagnostic = "invalid Taylor request";
         return sr;
@@ -3334,16 +3320,8 @@ StructuredSolveResult runStructuredSolve(
         const bool authoredInDegrees = !giac::angle_radian(ctx);
         std::vector<giac::gen> variables;
         variables.reserve(variableNames.size());
-        for (const auto& name : variableNames) {
-            giac::gen variable(name, ctx);
-            if (variable.type != giac::_IDNT ||
-                variable.print(ctx) != name) {
-                result.status = MathEngineStatus::ParseError;
-                result.diagnostic = "solve variable is not a free identifier: " + name;
-                return result;
-            }
-            variables.push_back(variable);
-        }
+        // Made, not read: Giac reads gcd as a function and _n as a unit.
+        for (const auto& name : variableNames) variables.push_back(giac::identificateur(name));
 
         giac::vecteur equationGens;
         giac::gen authoredLeft,authoredRight;
@@ -3863,6 +3841,20 @@ void GiacEngine::debugRecordStructuredResultLayout(uint16_t width,
 void GiacEngine::release(const char* name) {
     CallGuard guard(_inCall);
     if (guard.entered() && begin() && _state->ctx->tabptr) _state->ctx->tabptr->erase(name);
+}
+
+bool GiacEngine::readsAsName(const std::string& name) {
+    CallGuard guard(_inCall);
+    if (!guard.entered() || !begin()) return false;
+    try {
+        DiagnosticCapture capture(_state->ctx);
+        const giac::gen read(name, _state->ctx);
+        return read.type == giac::_IDNT && read == giac::gen(giac::identificateur(name));
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (...) {
+        return false;
+    }
 }
 
 std::string GiacEngine::inAngleMode(const std::string& exactText, vpam::AngleMode from,

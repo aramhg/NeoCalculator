@@ -258,6 +258,41 @@ struct Fraction {
                std::isfinite(std::strtod(down.c_str(), nullptr));
     }
 };
+// Is the text one number and nothing else, right or not: 007, +5, 1/-2, 1e5? A sign after
+// a digit is a subtraction, and that is an expression.
+bool numeral(const std::string& text) {
+    bool digit = false;
+    char before = '/';   // as after a bar: a sign may follow, an exponent may not
+    for (const char c : text) {
+        const bool number = (before >= '0' && before <= '9') || before == '.';
+        if (c >= '0' && c <= '9') digit = true;
+        else if (c == 'e' || c == 'E' ? !number : c == '+' || c == '-' ? number : c != '.' && c != '/')
+            return false;
+        before = c;
+    }
+    return digit && before != 'e' && before != 'E';
+}
+// A double as printf("%g") writes it, and as an engine does: 0.5, 1.0, -0, 1e+20.
+bool rounded(const std::string& text) {
+    size_t at = 0;
+    const auto digits = [&] {
+        const size_t from = at;
+        while (at < text.size() && text[at] >= '0' && text[at] <= '9') ++at;
+        return at - from;
+    };
+    if (at < text.size() && text[at] == '-') ++at;
+    const size_t first = at;
+    const size_t whole = digits();
+    if (!whole || (whole > 1 && text[first] == '0')) return false;
+    if (at < text.size() && text[at] == '.' && (++at, !digits())) return false;
+    if (at < text.size() && text[at] == 'e') {
+        ++at;
+        if (at == text.size() || (text[at] != '+' && text[at] != '-')) return false;
+        ++at;
+        if (digits() < 2) return false;
+    }
+    return at == text.size();
+}
 bool whole(const std::string& text, int64_t& out) {
     errno = 0;
     out = std::strtoll(text.c_str(), nullptr, 10);
@@ -282,8 +317,10 @@ bool equal(const vpam::ExactVal& scalar, const Fraction& text) {
 // be compared by an engine, but a rational scalar never stands beside one.
 bool repeats(const VariableValue& value) {
     const auto& scalar = value.scalar;
-    if (value.quantity) return !scalar.ok;
     const auto fraction = Fraction::read(value.exactText);
+    // An engine would read the text in its own way, and the scalar says something else.
+    if (!fraction && numeral(value.exactText) && !rounded(value.exactText)) return false;
+    if (value.quantity) return !scalar.ok;
     if (!scalar.ok) return !fraction || !fraction->partsFit() || !std::isfinite(fraction->number());
     if (!scalar.approximate) return fraction ? scalar.isRational() && equal(scalar, *fraction)
                                              : !scalar.isRational();
@@ -657,6 +694,49 @@ struct Agrees {
     }
 };
 
+// The two questions below build texts, and that takes memory. Nothing that is thrown may
+// reach a noexcept function: it would end the program.
+template <class Ask>
+MathErrorCode answered(Ask ask) noexcept {
+    try {
+        return ask();
+    } catch (const std::bad_alloc&) {
+        return MathErrorCode::OutOfMemory;
+    } catch (...) {
+        return MathErrorCode::InternalFailure;
+    }
+}
+
+MathErrorCode checkRequest(const EvaluationRequest& request) {
+    const auto& context = request.context;
+    if (!filled(context.limits) || context.digits < 1 || context.digits > 15 ||
+        !known(context.angle) || !known(context.domain) || !known(context.mode) ||
+        !valid(context.variables) || request.operation.valueless_by_exception() ||
+        !std::visit(Valid{}, request.operation))
+        return MathErrorCode::InvalidRequest;
+    if (!std::visit(Fits{context.limits}, request.operation)) return MathErrorCode::InputTooLarge;
+    return pointsFit(request.operation, context.limits) ? MathErrorCode::None
+                                                        : MathErrorCode::ResultTooLarge;
+}
+
+bool follows(const EvaluationRequest& request, const MathResult& result) {
+    const auto& diagnostics = result.diagnostics;
+    if (!known(diagnostics.code) || !known(diagnostics.treeFallback) || !known(diagnostics.quantity))
+        return false;
+    if (result.status == MathStatus::Cancelled ? diagnostics.code != MathErrorCode::None
+                                               : result.status != statusOf(diagnostics.code))
+        return false;
+    if (result.status != MathStatus::Success)
+        return std::holds_alternative<std::monostate>(result.payload);
+    if (!known(result.completeness) || checkRequest(request) != MathErrorCode::None) return false;
+    Agrees agrees{request, result};
+    return std::visit([&](const auto& payload) { return agrees(payload); }, result.payload) &&
+           withinResultBudget(result, request.context.limits.resultBytes) &&
+           agrees.textInstead == (diagnostics.treeFallback != EngineFallbackReason::None) &&
+           (agrees.reason == EngineFallbackReason::None ||
+            agrees.reason == diagnostics.treeFallback);
+}
+
 } // namespace
 
 MathStatus statusOf(MathErrorCode code) noexcept {
@@ -709,38 +789,25 @@ Frozen freeze(const vpam::MathNode& authored, const EvaluationLimits& limits) no
 }
 
 MathErrorCode validate(const EvaluationRequest& request) noexcept {
-    const auto& context = request.context;
-    if (!filled(context.limits) || context.digits < 1 || context.digits > 15 ||
-        !known(context.angle) || !known(context.domain) || !known(context.mode) ||
-        !valid(context.variables) || !std::visit(Valid{}, request.operation))
-        return MathErrorCode::InvalidRequest;
-    if (!std::visit(Fits{context.limits}, request.operation)) return MathErrorCode::InputTooLarge;
-    return pointsFit(request.operation, context.limits) ? MathErrorCode::None
-                                                        : MathErrorCode::ResultTooLarge;
+    return answered([&] { return checkRequest(request); });
 }
 
 bool withinResultBudget(const MathResult& result, uint32_t resultBytes) noexcept {
+    // A copy that ran out of memory leaves a payload without a value.
+    if (result.payload.valueless_by_exception()) return false;
     Budget budget{resultBytes};
     return budget.take(result.diagnostics.text.size()) &&
            std::visit([&](const auto& payload) { return budget(payload); }, result.payload);
 }
 
+MathErrorCode faultOf(const EvaluationRequest& request, const MathResult& result) noexcept {
+    return answered([&] {
+        return follows(request, result) ? MathErrorCode::None : MathErrorCode::InternalFailure;
+    });
+}
+
 bool consistent(const EvaluationRequest& request, const MathResult& result) noexcept {
-    const auto& diagnostics = result.diagnostics;
-    if (!known(diagnostics.code) || !known(diagnostics.treeFallback) || !known(diagnostics.quantity))
-        return false;
-    if (result.status == MathStatus::Cancelled ? diagnostics.code != MathErrorCode::None
-                                               : result.status != statusOf(diagnostics.code))
-        return false;
-    if (result.status != MathStatus::Success)
-        return std::holds_alternative<std::monostate>(result.payload);
-    if (!known(result.completeness) || validate(request) != MathErrorCode::None) return false;
-    Agrees agrees{request, result};
-    return std::visit([&](const auto& payload) { return agrees(payload); }, result.payload) &&
-           withinResultBudget(result, request.context.limits.resultBytes) &&
-           agrees.textInstead == (diagnostics.treeFallback != EngineFallbackReason::None) &&
-           (agrees.reason == EngineFallbackReason::None ||
-            agrees.reason == diagnostics.treeFallback);
+    return faultOf(request, result) == MathErrorCode::None;
 }
 
 } // namespace numos::api

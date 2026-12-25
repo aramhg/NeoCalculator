@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <string>
 #include <thread>
@@ -1213,6 +1214,114 @@ void namesInside() {
     check(plain() == before, "S3-03: an answer after others");
 }
 
+// A name is refused by every operation, or every operation can use it for its unknown.
+// Giac reads some free names as a function, a number, a unit or half a command.
+void namesOfUnknowns() {
+    const auto every = [&](const std::string& name) {
+        SampleOp curve;
+        curve.expression = ex("5");
+        curve.variable = name;
+        curve.range = {0, 1, 3};
+        auto columns = curve, rows = curve;
+        columns.secondVariable = rows.variable = "y";
+        rows.secondVariable = name;
+        columns.secondRange = rows.secondRange = {0, 1, 3};
+        const auto five = ex("5"), y = ex("y");
+        return std::vector<Operation>{
+            SolveOp{{{five, five}}, {name}, false}, SolveOp{{{y, five}}, {name}, false},
+            SolveOp{{{y, five}, {ex("w"), ex("1")}}, {"y", name}, true},
+            DerivativeOp{five, name, {}}, DerivativeOp{y, name, ex("2")}, IntegralOp{five, name, {}, {}},
+            IntegralOp{five, name, ex("0"), ex("1")}, IntegralOp{five, name, ex("0"), y},
+            IntegralOp{ex("sqrt(y)"), name, ex("1"), ex("2")}, curve, columns, rows};
+    };
+    // What a result says, with the name of the unknown taken out.
+    const auto told = [](const MathResult& r, const std::string& name) {
+        std::string out = std::to_string(int(r.diagnostics.code)) + "/" + std::to_string(int(r.completeness)) + ":";
+        const std::function<void(const EngineResultNode&)> tree = [&](const EngineResultNode& node) {
+            out += std::to_string(int(node.kind)) + (node.kind == K::Symbol && node.text == name ? "N" : node.text) + "(";
+            for (const auto& child : node.children) tree(child);
+            out += ")";
+        };
+        if (const auto* v = std::get_if<Values>(&r.payload)) {
+            if (v->items[0].exact) tree(v->items[0].exact->tree);
+            if (v->items[0].approximate) tree(v->items[0].approximate->tree);
+        } else if (const auto* s = std::get_if<RootSet>(&r.payload)) {
+            out += "set " + std::to_string(int(s->kind));
+            for (const auto& group : s->groups)
+                for (const auto& root : group.values) tree(root.exactValue);
+        } else if (const auto* c = std::get_if<Samples>(&r.payload)) {
+            for (const double value : c->y) out += std::to_string(value) + ",";
+        } else if (const auto* g = std::get_if<SampleGrid>(&r.payload)) {
+            for (const double value : g->values) out += std::to_string(value) + ",";
+        }
+        return out;
+    };
+    std::vector<std::string> wanted;
+    for (const auto& operation : every("t")) wanted.push_back(told(run(operation), "t"));
+    for (const char* name :
+         {"limit", "series", "derive", "gcd", "factor", "sum", "sign", "floor", "red", "step", "to", "list", "mod",
+          "and", "if", "while", "Infinity", "theta", "G", "_n", "_m", "t_", "x_s", "x_d", "x_i", "x_l", "x_v", "x_f"}) {
+        const auto operations = every(name);
+        for (size_t i = 0; i < operations.size(); ++i) {
+            const auto got = told(run(operations[i]), name);
+            check(got == wanted[i], std::string("S1-NAMES: operation ") + std::to_string(i) + " by " + name + ": " + got +
+                                        ", wanted " + wanted[i]);
+        }
+    }
+    for (const char* name : {"infinity", "inf", "oo", "plus_inf", "minus_inf", "unsigned_inf", "undef", "pi", "Pi", "PI",
+                             "e", "i", "I", "euler_gamma", "true", "false", "True", "False", "numos_Ans",
+                             "numos_PreAns", "numos_M", "sin", "integrate"})
+        for (const auto& operation : every(name))
+            refused(run(operation), MathErrorCode::InvalidRequest, std::string("S1-NAMES: not a free name: ") + name);
+
+    values(run(IntegralOp{ex("5"), "t", ex("0"), ex("1")}), "5", nullptr, "S1-NAMES: the area under 5");
+    // 5*red is not an input: Giac would read 5*63488.
+    const auto reuse = [](const char* name) {
+        const auto r = run(IntegralOp{ex("5"), name, {}, {}});
+        const auto* v = std::get_if<Values>(&r.payload);
+        return v ? v->items[0].reuse : ResultReusePolicy::NonReusable;
+    };
+    check(reuse("t") == ResultReusePolicy::FullyRoundTrippable && reuse("theta") == ResultReusePolicy::FullyRoundTrippable &&
+              reuse("red") == ResultReusePolicy::DisplayOnly && reuse("gcd") == ResultReusePolicy::DisplayOnly &&
+              reuse("_n") == ResultReusePolicy::DisplayOnly,
+          "S1-NAMES: a name that Giac does not read back stays out of new expressions");
+    // Giac gives a type to a name that ends so, and a bound became a text.
+    for (const std::string name : {"x_s", "x_d", "x_i", "x_l", "x_v", "x_f"}) {
+        CalculusRequest request;
+        request.operation = CalculusOperation::IntegrateIndefinite;
+        request.expression = name + "^2+abs(" + name + ")";
+        request.variable = name;
+        CalculusDetails details;
+        details.lower = "-1";
+        details.upper = "1";
+        const auto r = GiacEngine::instance().calculus(request, details, Angle::RAD);
+        check(r.ok() && r.exactText == "5/3", "S1-NAMES: an area by " + name + ": " + r.exactText + " " + r.diagnostic);
+    }
+}
+
+// The letters of the keyboard, inside the expression too. e, i and I are constants of an
+// engine, A-F and M are stored.
+void everyLetter() {
+    for (char c = 'A'; c <= 'z'; ++c) {
+        if (!std::isalpha(static_cast<unsigned char>(c))) continue;
+        const std::string name(1, c), square = name + "^2";
+        const auto area = run(IntegralOp{ex(square), name, ex("0"), ex("3")});
+        const auto slope = run(DerivativeOp{ex(square), name, ex("3")});
+        const auto roots = run(SolveOp{{{ex(square), ex("4")}}, {name}, false});
+        if (std::string("ABCDEFMeiI").find(c) != std::string::npos) {
+            for (const auto* r : {&area, &slope, &roots})
+                refused(*r, MathErrorCode::InvalidRequest, "S1-NAMES: not an unknown: " + name);
+            continue;
+        }
+        values(area, "9", nullptr, "S1-NAMES: the area under the square of " + name);
+        values(slope, "6", nullptr, "S1-NAMES: the slope of the square of " + name);
+        const auto* set = std::get_if<RootSet>(&roots.payload);
+        check(set && roots.completeness == Completeness::Complete && set->groups.size() == 2 &&
+                  set->groups[0].values[0].exactText == "-2" && set->groups[1].values[0].exactText == "2",
+              "S1-NAMES: the roots of the square of " + name + told(roots));
+    }
+}
+
 // S3-04
 void erfiAsked() {
     auto both = context();
@@ -1790,6 +1899,8 @@ int main() {
         withUnits();
         everything();
         namesInside();
+        namesOfUnknowns();
+        everyLetter();
         erfiAsked();
         limitsOfGiac();
         rootsAreChecked();

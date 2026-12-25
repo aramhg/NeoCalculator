@@ -145,6 +145,11 @@ const EngineResultNode* find(const EngineResultNode& tree, K kind) {
         if (const auto* found = find(child, kind)) return found;
     return nullptr;
 }
+bool mentions(const EngineResultNode& tree, const std::string& name) {
+    return (tree.kind == K::Symbol && tree.text == name) ||
+           std::any_of(tree.children.begin(), tree.children.end(),
+                       [&](const EngineResultNode& child) { return mentions(child, name); });
+}
 bool within(const EngineResultNode& tree, const EvaluationLimits& limits, uint32_t& nodes, unsigned depth,
             EngineFallbackReason& reason) {
     if (depth > limits.resultDepth) reason = EngineFallbackReason::DepthLimit;
@@ -706,9 +711,15 @@ MathResult calculus(CalculusOperation operation, const MathExpression& expressio
     value.tree = std::move(r.tree);
     if (r.hasApproximateTree) value.approximateTree = std::move(r.approximateTree);
     else value.approximateTree.fallbackReason = EngineFallbackReason::UnsupportedType;
+    const bool named = mentions(value.tree, variable);
     std::vector<Found> items;
     items.push_back(allowed(std::move(value), context));
-    return values(std::move(items), context);
+    auto out = values(std::move(items), context);
+    // 5*red is right as a tree, but its text in a new expression would be 5*63488.
+    auto& reuse = std::get<Values>(out.payload).items[0].reuse;
+    if (named && reuse == ResultReusePolicy::FullyRoundTrippable && !GiacEngine::instance().readsAsName(variable))
+        reuse = ResultReusePolicy::DisplayOnly;
+    return out;
 }
 
 }  // namespace

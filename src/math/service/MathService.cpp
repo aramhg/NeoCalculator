@@ -74,9 +74,9 @@ MathResult checked(const EvaluationRequest& request, MathResult result) {
         result.diagnostics.text.clear();   // the code is enough
     }
     // Only the service cancels.
-    if (result.status == MathStatus::Cancelled || !consistent(request, result))
-        return failure(MathErrorCode::InternalFailure);
-    return result;
+    if (result.status == MathStatus::Cancelled) return failure(MathErrorCode::InternalFailure);
+    const auto fault = faultOf(request, result);
+    return fault == MathErrorCode::None ? std::move(result) : failure(fault);
 }
 
 // Another engine may still find an answer. After any other failure it could not: the

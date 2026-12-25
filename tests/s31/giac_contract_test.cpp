@@ -13,6 +13,7 @@
 #include "math/giac/GiacEngine.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -644,6 +645,31 @@ void snapshots() {
         scalars.setVariable('B', scalar);
         check(accepted(store.snapshot(RAD, reader), RAD),
               "a scalar alone: " + in(store.snapshot(RAD, reader), 'B').exactText);
+    }
+    // Every text of a number that the store makes, alone or from the engine. The texts of
+    // both are those of C, so -0 and 1e-05 are among them.
+    for (const double number : {0.5, -0.0, 0.0, 1.0, -3.0, 1e5, 1e-5, 123456.75, 1e15, 1e16, 1e17, -1e20, 1.0 / 3,
+                                1e100, DBL_MAX, -DBL_MAX, DBL_MIN, 5e-324, HUGE_VAL, -HUGE_VAL, std::nan("")}) {
+        vpam::ExactVal scalar;
+        scalar.approximate = true;
+        scalar.approxVal = number;
+        scalars.setVariable('B', scalar);
+        for (const auto mode : {DEG, RAD})
+            check(accepted(store.snapshot(mode, reader), mode),
+                  "S1-NUMBERS: a rounded scalar alone: " + in(store.snapshot(mode, reader), 'B').exactText);
+    }
+    for (const char* text : {"0.5", "evalf(1/3)", "evalf(-2)", "0.0", "-0.0", "1e5", "1e-5", "1.5e20", "evalf(10^20)",
+                             "evalf(-10^300)", "evalf(2^-1070)", "evalf(1/3)*10^12", "1e400", "10^400*1.0", "1/0",
+                             "-1/0", "0/0", "1/(-2)", "007", "-(1/2)", "10^30/7", "evalf(1+i)", "evalf(pi)*10^9",
+                             "2^31*1.0", "1.0", "6/4", "-0"}) {
+        const auto value = result(text, RAD);
+        if (!calculation.commitResultAns(value, value.exactValValid ? &value.exactVal : nullptr)) continue;
+        for (const auto mode : {DEG, RAD}) {
+            const auto variables = calculation.snapshot(mode);
+            check(accepted(variables, mode), std::string("S1-NUMBERS: what the engine gives for ") + text + ": " +
+                                                 in(variables, vpam::VAR_ANS).exactText);
+        }
+        if (std::getenv("NUMOS_SHOW")) std::printf("%s -> %s\n", text, in(calculation.snapshot(RAD), vpam::VAR_ANS).exactText.c_str());
     }
     std::filesystem::remove_all(folder);
 }

@@ -39,16 +39,25 @@ inline bool nameText(std::string_view text) {
     return true;
 }
 
-/// A name that an engine can use for an unknown: ASCII, at most kMaxNameLength, and
-/// not a constant or a command, which engines read as such.
+/// A name that every operation can use for its unknown: ASCII, at most kMaxNameLength,
+/// and not in the list. There stand
+///   the constants, in every spelling that an engine reads as one. infinity as an
+///   unknown would be the bound infinity in the middle of an integral;
+///   the names under which stored variables go to an engine;
+///   the functions that the calculator writes itself.
+/// Case counts: Pi and PI are constants, Infinity is a free name. Other commands of an
+/// engine (gcd, factor, limit) are free too: an engine makes the unknown from its name
+/// and does not read the name as an input.
 inline bool unknownName(std::string_view name) {
     if (!nameText(name) || name.size() > limits::kMaxNameLength) return false;
     for (const unsigned char c : name)
         if (c >= 0x80) return false;
     for (const std::string_view reserved :
-         {"pi", "e", "i", "oo", "undef", "solve", "csolve", "fsolve", "sin", "cos", "tan",
-          "asin", "acos", "atan", "ln", "log", "log10", "sqrt", "surd", "exp", "abs", "diff",
-          "integrate"})
+         {"pi", "Pi", "PI", "e", "i", "I", "euler_gamma", "oo", "inf", "infinity", "plus_inf",
+          "minus_inf", "unsigned_inf", "undef", "true", "True", "false", "False",
+          "numos_Ans", "numos_PreAns", "numos_M",
+          "solve", "csolve", "fsolve", "sin", "cos", "tan", "asin", "acos", "atan", "ln",
+          "log", "log10", "sqrt", "surd", "exp", "abs", "diff", "integrate"})
         if (name == reserved) return false;
     return true;
 }

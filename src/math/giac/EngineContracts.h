@@ -19,7 +19,7 @@ using namespace limits;   // the values live in the public API
 
 // WHY: all public adapters accept the same ASCII identifier grammar.  Maximum
 // length and reserved-name policy remain caller-owned because those contracts
-// genuinely differ (Neo: 63; Giac solve/calculus: 31 plus different keywords).
+// genuinely differ (Neo: 63; an unknown of Giac: unknownName() in MathNames.h).
 inline bool isPlainIdentifier(
     std::string_view name,
     std::size_t maxLength = static_cast<std::size_t>(-1)) {
