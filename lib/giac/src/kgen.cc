@@ -11240,7 +11240,16 @@ namespace giac {
 
   int giac_yyparse(void * scanner);
 
+  // The text of a parse is gone after it. A parse inside of another one (the lexer reads
+  // some names so) gives the outer one its text back, for its message.
+  struct scanned_keeper {
+    const context * contextptr;
+    const char * previous;
+    explicit scanned_keeper(GIAC_CONTEXT):contextptr(contextptr),previous(currently_scanned(contextptr)){}
+    ~scanned_keeper(){ currently_scanned(contextptr)=previous; }
+  };
   static int try_parse(const string & s_orig,GIAC_CONTEXT){
+    scanned_keeper keeper(contextptr);
     string s=s_orig;
     if (1 || abs_calc_mode(contextptr)!=38){
       // remove leading spaces

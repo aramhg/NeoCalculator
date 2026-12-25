@@ -485,20 +485,20 @@ throw(std::runtime_error("Stopped by user interruption.")); \
   typedef std::map<const char *, gen,ltstr> map_charptr_gen;
   typedef map_charptr_gen sym_tab;
 
-  struct parser_lexer {
-    int _index_status_; // 0 if [ -> T_VECT_DISPATCH, 1 if [ -> T_INDEX_BEGIN
-    int _opened_quote_; // 1 if we are inside a quote
-    int _in_rpn_; // 1 inside RPN expression
-    int _lexer_line_number_;
-    int _lexer_column_number_;
-    int _spread_formula_; // beginning = and meaning of :
-    int _initialisation_done_;
+  struct parser_lexer { // NumOS: with values, "new global" left what the memory held
+    int _index_status_ = 0; // 0 if [ -> T_VECT_DISPATCH, 1 if [ -> T_INDEX_BEGIN
+    int _opened_quote_ = 0; // 1 if we are inside a quote
+    int _in_rpn_ = 0; // 1 inside RPN expression
+    int _lexer_line_number_ = 0;
+    int _lexer_column_number_ = 0;
+    int _spread_formula_ = 0; // beginning = and meaning of :
+    int _initialisation_done_ = 0;
     std::string _comment_s_;
     std::string _parser_filename_;
     std::string _parser_error_;
-    int _first_error_line_;
+    int _first_error_line_ = 0;
     std::string _error_token_name_;
-    int _i_sqrt_minus1_;
+    int _i_sqrt_minus1_ = 0;
   };
   std::string gen2string(const gen & g);
   struct logo_turtle {
