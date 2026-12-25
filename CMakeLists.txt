@@ -213,7 +213,12 @@ add_executable(giac_service_test
     tests/s31/giac_service_test.cpp
     src/math/giac/GiacMathEngine.cpp
     src/math/service/MathService.cpp)
-foreach(test IN ITEMS giac_contract giac_service)
+# The solver against sets of roots known without Giac.
+add_executable(giac_stage3_test
+    tests/s31/giac_stage3_test.cpp
+    src/math/giac/GiacMathEngine.cpp
+    src/math/service/MathService.cpp)
+foreach(test IN ITEMS giac_contract giac_service giac_stage3)
     target_sources(${test}_test PRIVATE ${MATH_API_SOURCES} $<TARGET_OBJECTS:numos_app>)
     target_compile_options(${test}_test PRIVATE -O1 -g)
     target_link_options(${test}_test PRIVATE -Wl,--gc-sections)

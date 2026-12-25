@@ -1,0 +1,833 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Stage 3: the sets of roots that the solver gives, against sets known without Giac, and
+// the required tests S3-T09..T18 that no other file has.
+//
+// The rule for every equation: no wrong root is shown; Complete and Conditional have exactly
+// the true roots; "no roots" is not said where there is one. Partial or a refusal is allowed,
+// but not in controls(), where the whole answer is known to be within reach.
+//
+// Every case runs in a copy of the program with a time limit: Giac cannot be stopped.
+// This process starts no thread, or the copies could hold a lock of it for ever.
+// -v shows the answer to every case.
+
+#include "math/AngleModeRuntime.h"
+#include "math/giac/GiacEngine.h"
+#include "math/giac/GiacMathEngine.h"
+#include "math/service/MathService.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+using namespace numos;
+using namespace numos::api;
+using Angle = vpam::AngleMode;
+using vpam::NodePtr;
+using K = EngineNodeKind;
+
+namespace {
+constexpr unsigned kSeconds = 5;   // for one case
+bool g_verbose = false;
+
+// The copies count here too.
+struct Counts { int checks, failed; };
+Counts* const g_counts = static_cast<Counts*>(mmap(nullptr, sizeof(Counts), PROT_READ | PROT_WRITE,
+                                                   MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+void check(bool ok, const std::string& what) {
+    ++g_counts->checks;
+    if (ok) return;
+    ++g_counts->failed;
+    std::printf("FAIL %s\n", what.c_str());
+}
+
+void inCopy(const std::string& what, const std::function<void()>& test) {
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        const rlimit none{0, 0};
+        setrlimit(RLIMIT_CORE, &none);
+        alarm(kSeconds);
+        test();
+        std::fflush(nullptr);
+        _exit(0);
+    }
+    int status = -1;
+    if (child < 0 || waitpid(child, &status, 0) != child) return check(false, what + ": no copy of the program");
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          what + (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM ? ": did not end" : ": crashed"));
+}
+
+// One line for each cause, so that a repair is seen as one line that turns green.
+void group(const char* cause, void (*test)()) {
+    const int before = g_counts->failed;
+    test();
+    const int failed = g_counts->failed - before;
+    std::printf("%s %s%s\n", failed ? "RED  " : "green", cause,
+                failed ? (": " + std::to_string(failed) + " failed").c_str() : "");
+}
+
+// ── Expressions ─────────────────────────────────────────────────────────
+
+// Makes the tree that the editor makes, as in giac_service_test.cpp.
+class Reader {
+public:
+    explicit Reader(const std::string& text) : _text(text) {}
+    NodePtr row(const char* stop = "") {
+        auto out = vpam::makeRow();
+        auto& row = static_cast<vpam::NodeRow&>(*out);
+        for (; _at < _text.size() && std::string(stop).find(_text[_at]) == std::string::npos;) item(row);
+        return out;
+    }
+
+private:
+    static vpam::NodeRow& asRow(NodePtr& node) { return static_cast<vpam::NodeRow&>(*node); }
+    NodePtr inside() {   // ( ... )
+        ++_at;
+        auto out = row(")");
+        ++_at;
+        return out;
+    }
+    std::string word(bool number) {
+        std::string out;
+        while (_at < _text.size() && (number ? std::isdigit(_text[_at]) || _text[_at] == '.' : std::isalpha(_text[_at])))
+            out += _text[_at++];
+        return out;
+    }
+    void item(vpam::NodeRow& row) {
+        const char c = _text[_at];
+        if (std::isdigit(c)) row.appendChild(vpam::makeNumber(word(true)));
+        else if (std::isalpha(c)) name(row);
+        else if (c == '(') row.appendChild(vpam::makeParen(inside()));
+        else if (c == '^') {
+            ++_at;
+            auto base = vpam::makeRow(), exponent = vpam::makeRow();
+            asRow(base).appendChild(row.removeChild(row.childCount() - 1));
+            if (_text[_at] == '(') exponent = inside();
+            else item(asRow(exponent));
+            row.appendChild(vpam::makePower(std::move(base), std::move(exponent)));
+        } else {
+            ++_at;
+            row.appendChild(vpam::makeOperator(c == '+' ? vpam::OpKind::Add : c == '-' ? vpam::OpKind::Sub
+                                               : c == '*' ? vpam::OpKind::Mul : vpam::OpKind::Div));
+        }
+    }
+    void name(vpam::NodeRow& row) {
+        const std::string text = word(false);
+        static const struct { const char* name; vpam::FuncKind kind; } functions[] = {
+            {"sin", vpam::FuncKind::Sin}, {"cos", vpam::FuncKind::Cos}, {"tan", vpam::FuncKind::Tan},
+            {"asin", vpam::FuncKind::ArcSin}, {"acos", vpam::FuncKind::ArcCos}, {"atan", vpam::FuncKind::ArcTan},
+            {"ln", vpam::FuncKind::Ln}, {"log", vpam::FuncKind::Log}};
+        if (text == "pi") return row.appendChild(vpam::makeConstant(vpam::ConstKind::Pi));
+        if (text == "e") return row.appendChild(vpam::makeConstant(vpam::ConstKind::E));
+        if (text == "i") return row.appendChild(vpam::makeConstant(vpam::ConstKind::Imag));
+        if (text == "frac") {
+            ++_at;
+            auto top = this->row(",");
+            ++_at;
+            auto bottom = this->row(")");
+            ++_at;
+            return row.appendChild(vpam::makeFraction(std::move(top), std::move(bottom)));
+        }
+        if (text == "abs") return row.appendChild(vpam::makeBar(inside()));
+        if (text == "sqrt") return row.appendChild(vpam::makeRoot(inside()));
+        for (const auto& function : functions)
+            if (text == function.name) return row.appendChild(vpam::makeFunction(function.kind, inside()));
+        if (text.size() == 1) return row.appendChild(vpam::makeVariable(text[0]));
+        auto call = vpam::makeCall(text);
+        do {
+            ++_at;
+            static_cast<vpam::NodeCall&>(*call).appendArgument(this->row(",)"));
+        } while (_at < _text.size() && _text[_at] == ',');
+        ++_at;
+        row.appendChild(std::move(call));
+    }
+
+    std::string _text;
+    size_t _at = 0;
+};
+MathExpression ex(const std::string& text) {
+    if (text.empty()) return {};
+    const auto frozen = freeze(*Reader(text).row());
+    check(bool(frozen.expression), "the test expression " + text);
+    return frozen.expression;
+}
+
+// ── The service, with its worker ────────────────────────────────────────
+
+GiacMathEngine g_giac;
+
+struct Running {
+    MathService service{{&g_giac}};
+    std::thread worker{[this] { service.work(); }};
+    ClientId client = service.open();
+    ~Running() {
+        service.stop();
+        worker.join();
+    }
+};
+EvaluationContext context(Angle angle = Angle::RAD, AnswerMode mode = AnswerMode::Auto) {
+    EvaluationContext out;
+    out.angle = angle;
+    out.mode = mode;
+    return out;
+}
+// Only in a copy of the program: it starts the worker.
+MathResult run(Operation operation, EvaluationContext with = context()) {
+    static Running running;
+    EvaluationRequest request{running.client, std::move(with), std::move(operation)};
+    const auto id = running.service.submit(request);
+    MathResult out;
+    while (!running.service.poll(running.client, out)) std::this_thread::sleep_for(std::chrono::microseconds(50));
+    check(id && out.id == id && consistent(request, out) && out.status != MathStatus::InternalError,
+          "a result by the contract");
+    return out;
+}
+std::string told(const MathResult& r) {
+    return " (code " + std::to_string(int(r.diagnostics.code)) + " " + r.diagnostics.text + ")";
+}
+void refused(const MathResult& r, MathErrorCode code, const std::string& what) {
+    check(r.diagnostics.code == code && r.payload.index() == 0, what + told(r));
+}
+void value(const MathResult& r, const std::string& exact, const std::string& what) {
+    const auto* v = std::get_if<Values>(&r.payload);
+    check(v && v->items[0].exactText == exact && r.completeness == Completeness::Complete,
+          what + ": " + (v ? v->items[0].exactText : told(r)));
+}
+
+// ── Numbers of an answer ────────────────────────────────────────────────
+
+// Of a greater range than double: e^1000 is a root as any other.
+using Real = long double;
+const Real kPi = std::acos(-1.0L);
+
+// The value of a tree, calculated here and not by Giac. NAN: not known here, or not real.
+Real number(const EngineResultNode& node) {
+    const auto at = [&](size_t i) { return number(node.children[i]); };
+    Real out = node.kind == K::Mul ? 1 : 0;
+    switch (node.kind) {
+        case K::Integer: case K::Decimal: return std::strtold(node.text.c_str(), nullptr);
+        case K::Rational: return at(0) / at(1);
+        case K::Pi: return kPi;
+        case K::EulerE: return std::exp(1.0L);
+        case K::Neg: return -at(0);
+        case K::Inv: return 1 / at(0);
+        case K::Pow: return std::pow(at(0), at(1));
+        case K::Sqrt: return std::sqrt(at(0));
+        case K::Root: return std::pow(at(0), 1 / at(1));
+        case K::Add:
+            for (size_t i = 0; i < node.children.size(); ++i) out += at(i);
+            return out;
+        case K::Mul:
+            for (size_t i = 0; i < node.children.size(); ++i) out *= at(i);
+            return out;
+        case K::Function: {
+            static const struct { const char* name; Real (*f)(Real); } all[] = {
+                {"ln", std::log}, {"exp", std::exp}, {"abs", std::fabs}, {"sin", std::sin}, {"cos", std::cos},
+                {"tan", std::tan}, {"asin", std::asin}, {"acos", std::acos}, {"atan", std::atan}};
+            for (const auto& one : all)
+                if (node.children.size() == 1 && node.text == one.name) return one.f(at(0));
+            return NAN;
+        }
+        default: return NAN;
+    }
+}
+Real number(const StructuredSolution& root) {
+    const Real exact = number(root.exactValue);
+    return !std::isnan(exact) ? exact : root.hasApproximateReal ? root.approximateReal : NAN;
+}
+// The root 10^(-20) is not 0.
+bool same(Real a, Real b) { return std::fabs(a - b) <= (b == 0 ? 1e-12L : 1e-9L * std::fabs(b)); }
+
+// ── The judge ───────────────────────────────────────────────────────────
+
+struct Line { Real offset, period; };   // offset + n*period for every whole n
+struct Truth {
+    enum { Roots, All, Lines, Part } kind = Roots;
+    std::vector<Real> roots;                 // all of them, none if it is empty
+    std::vector<Line> lines;
+    std::function<bool(Real)> holds;         // Part: true for these, but not for every x
+};
+Truth only(std::vector<Real> roots) { return {Truth::Roots, std::move(roots), {}, {}}; }
+Truth none() { return only({}); }
+Truth every() { return {Truth::All, {}, {}, {}}; }
+Truth repeated(std::vector<Line> lines) { return {Truth::Lines, {}, std::move(lines), {}}; }
+Truth where(std::function<bool(Real)> holds) { return {Truth::Part, {}, {}, std::move(holds)}; }
+
+struct Case {
+    const char *left, *right;
+    Truth truth;
+    Angle angle = Angle::RAD;
+};
+
+bool isRoot(const Truth& truth, Real x) {
+    if (truth.kind == Truth::All) return true;
+    if (truth.kind == Truth::Part) return truth.holds(x);
+    if (truth.kind == Truth::Roots)
+        return std::any_of(truth.roots.begin(), truth.roots.end(), [&](Real root) { return same(x, root); });
+    return std::any_of(truth.lines.begin(), truth.lines.end(), [&](const Line& line) {
+        const Real n = (x - line.offset) / line.period;
+        return std::fabs(n - std::round(n)) * line.period < 1e-8;
+    });
+}
+
+std::string shown(const MathResult& r) {
+    static const char* const kinds[] = {"Solutions", "NoSolution", "AllValues", "Unsupported", "Periodic"};
+    static const char* const how[] = {"Complete", "Unevaluated", "Conditional", "Partial", "TextOnly"};
+    const auto* set = std::get_if<RootSet>(&r.payload);
+    if (!set) return "refused" + told(r);
+    std::string out = std::string(kinds[int(set->kind)]) + " " + how[int(r.completeness)];
+    for (const auto& group : set->groups) {
+        out += " [";
+        for (const auto& root : group.values)
+            out += " " + (root.exactText.empty() ? "~" + root.approximateText : root.exactText);
+        out += " ]";
+    }
+    for (const auto& line : set->families) out += " " + line.offset + "+n*" + line.period;
+    for (const auto& condition : set->restrictions) out += " if " + condition.exactText + "!=0";
+    return set->kind == SolutionSetKind::Unsupported ? out + " " + set->exactText : out;
+}
+
+void judge(const Case& one, bool whole = false) {
+    const std::string text = std::string(one.left) + " = " + one.right + (one.angle == Angle::DEG ? " in degrees" : "");
+    inCopy(text, [&] {
+        const auto r = run(SolveOp{{{ex(one.left), ex(one.right)}}, {"x"}}, context(one.angle));
+        const std::string got = text + ": " + shown(r);
+        if (g_verbose) std::printf("     %s\n", got.c_str());
+        const auto* set = std::get_if<RootSet>(&r.payload);
+        const auto& truth = one.truth;
+        const bool all = set && (r.completeness == Completeness::Complete || r.completeness == Completeness::Conditional);
+        if (whole) check(all, "all roots are within reach: " + got);
+        if (!set || set->kind == SolutionSetKind::Unsupported) return;
+        if (set->kind == SolutionSetKind::NoSolution)
+            return check(truth.kind == Truth::Roots && truth.roots.empty(), "there is a root: " + got);
+        if (set->kind == SolutionSetKind::AllValues) return check(truth.kind == Truth::All, "not every x: " + got);
+
+        // The members of a family near 0; they say all about it, the periods are few.
+        std::vector<Real> found;
+        Real longest = 0;
+        for (const auto& line : set->families) longest = std::max(longest, std::fabs(number(line.periodValue)));
+        for (const auto& line : truth.lines) longest = std::max(longest, line.period);
+        const Real window = 6 * longest;
+        const auto members = [&](Real offset, Real period, std::vector<Real>& out) {
+            for (Real n = std::ceil((-window - offset) / period); offset + n * period <= window; ++n)
+                out.push_back(offset + n * period);
+        };
+        for (const auto& group : set->groups) found.push_back(number(group.values[0]));
+        for (const auto& line : set->families) {
+            const Real offset = number(line.offsetValue), period = std::fabs(number(line.periodValue));
+            if (!std::isfinite(offset) || !(period > 0)) return check(false, "a family without numbers: " + got);
+            members(offset, period, found);
+        }
+        for (const Real x : found)
+            if (!std::isfinite(x) || !isRoot(truth, x)) return check(false, "a wrong root: " + got);
+        if (!all) return;
+        std::vector<Real> wanted = truth.roots;
+        for (const auto& line : truth.lines) members(line.offset, line.period, wanted);
+        check(truth.kind == Truth::Roots || truth.kind == Truth::Lines, "these are not all: " + got);
+        for (const Real x : wanted)
+            if (std::none_of(found.begin(), found.end(), [&](Real y) { return std::fabs(y - x) < 1e-8L || same(y, x); }))
+                return check(false, "a root is missing: " + got);
+        // Two roots nearer than same() are still two, and one is not two.
+        if (truth.kind == Truth::Roots)
+            check(found.size() == wanted.size(), std::to_string(wanted.size()) + " roots, not " +
+                                                     std::to_string(found.size()) + ": " + got);
+    });
+}
+void judge(const std::vector<Case>& all) {
+    for (const auto& one : all) judge(one);
+}
+
+// A system for x and y; points are all its solutions.
+void judge(const std::vector<std::pair<const char*, const char*>>& equations, const std::vector<std::array<Real, 2>>& points) {
+    std::string text = "the system";
+    for (const auto& [left, right] : equations) text += std::string(" ") + left + " = " + right + ",";
+    inCopy(text, [&] {
+        SolveOp op;
+        for (const auto& [left, right] : equations) op.equations.push_back({ex(left), ex(right)});
+        op.unknowns = {"x", "y"};
+        const auto r = run(op);
+        const std::string got = text + " " + shown(r);
+        if (g_verbose) std::printf("     %s\n", got.c_str());
+        const auto* set = std::get_if<RootSet>(&r.payload);
+        if (!set || set->kind == SolutionSetKind::Unsupported) return;
+        check(set->kind != SolutionSetKind::AllValues, "not every pair: " + got);
+        check(set->kind != SolutionSetKind::NoSolution || points.empty(), "there is a root: " + got);
+        for (const auto& group : set->groups)
+            if (std::none_of(points.begin(), points.end(), [&](const auto& point) {
+                    return same(number(group.values[0]), point[0]) && same(number(group.values[1]), point[1]);
+                })) return check(false, "a wrong root: " + got);
+        if (r.completeness == Completeness::Complete && set->kind == SolutionSetKind::Solutions)
+            check(set->groups.size() == points.size(), "these are not all: " + got);
+    });
+}
+
+// ── False complete answers, by their causes ─────────────────────────────
+// Every set was found by hand, the numbers in it with 60 digits.
+
+const Real kLn2 = std::log(2.0L), kLn3 = std::log(3.0L), kLn10 = std::log(10.0L);
+
+// The unknown stands in one place. Giac looks for the root by numbers and only near 0, and
+// that it found nothing is taken for a proof.
+void farRoots() {
+    judge({{"e^(2*x+1)", "10^30", only({(30 * kLn10 - 1) / 2})},
+           {"e^(2*x)", "10^30", only({15 * kLn10})},
+           {"2^(x+1)", "10^12", only({12 * kLn10 / kLn2 - 1})},
+           {"2^(x+1)", "10^12", only({12 * kLn10 / kLn2 - 1}), Angle::DEG},
+           {"2^(x+1)", "10^9", only({9 * kLn10 / kLn2 - 1})},
+           {"3^(x+2)", "10^15", only({15 * kLn10 / kLn3 - 2})},
+           {"e^(1-x)", "10^30", only({1 - 30 * kLn10})},
+           {"2^(x+1)", "2^2000", only({1999})},
+           {"e^(x+1)", "10^400", only({400 * kLn10 - 1})},
+           {"cosh(x)", "10^20", only({-kLn2 - 20 * kLn10, kLn2 + 20 * kLn10})},
+           {"sinh(x+1)", "10^20", only({kLn2 + 20 * kLn10 - 1})},
+           {"tanh(x)", "1-10^(0-20)", only({(kLn2 + 20 * kLn10) / 2})},
+           {"ln(x)", "1000", only({std::exp(1000.0L)})},
+           {"ln(2*x+1)", "1000", only({(std::exp(1000.0L) - 1) / 2})},
+           {"ln(x^2)", "60", only({-std::exp(30.0L), std::exp(30.0L)})},
+           {"log(x)", "400", only({1e400L})}});
+    judge({{"2^(x+1)", "10^12"}, {"y", "x"}}, {{12 * kLn10 / kLn2 - 1, 12 * kLn10 / kLn2 - 1}});
+}
+
+// Powers and roots of the unknown, and no other function of it.
+void largeAlgebraic() {
+    judge({{"x^3-x", "10^15", only({100000.0000033333333L})},
+           {"x^3+x", "10^12", only({9999.99996666666667L})},
+           {"x^5-x", "10^20", only({10000})},
+           {"x^7+x", "10^40", only({517947.467923121110L})},
+           {"x^2-x", "10^30", only({-1e15L + 0.5L, 1e15L + 0.5L})},
+           {"5*sqrt(x)", "3*x-10^12", only({333334295585.1708726L})},   // 3*s^2-5*s-10^12 = 0, s >= 0
+           {"5*sqrt(x)", "3*x-10^6", only({334296.973673215294L})},
+           {"sqrt(x)", "x-10^9", only({1000031623.27659L})},
+           {"sqrt(x)", "x^2-10^12", only({1000000.000500000L})},
+           {"x^(frac(1,3))", "x-10^6", only({1000100.00333344L})},
+           {"sqrt(x)", "10^10", only({1e20L})}});
+    judge({{"x^5-x", "10^20"}, {"y", "x"}}, {{10000, 10000}});
+}
+
+// One exact root is taken for the whole answer.
+void lostBesideAnother() {
+    judge({{"(x-1)*(2^(x+1)-10^12)", "0", only({1, 12 * kLn10 / kLn2 - 1})},
+           {"(x-1)*(e^x-10^30)", "0", only({1, 30 * kLn10})},
+           {"e^(x^2)", "10^10", only({-std::sqrt(10 * kLn10), std::sqrt(10 * kLn10)})},
+           {"e^(x^2)", "5", only({-std::sqrt(std::log(5.0L)), std::sqrt(std::log(5.0L))})}});
+}
+
+// f^g = 1 where f = 1, where g = 0 and f is not, and where f = -1 and g is even.
+void powersOfOne() {
+    judge({{"(x+1)^x", "1", only({-2, 0})},
+           {"(x^2-5*x+5)^(x^2-9*x+20)", "1", only({1, 2, 3, 4, 5})},
+           {"(x-2)^(x+1)", "1", only({-1, 1, 3})},
+           {"(x-3)^x", "1", only({0, 2, 4})},
+           {"(2*x+1)^(x+3)", "1", only({-3, -1, 0})},
+           {"x^(x-1)", "1", only({-1, 1})},
+           {"(0-1)^x", "1", repeated({{0, 2}})},
+           {"(0-1)^x", "0-1", repeated({{1, 2}})},
+           {"(0-1)^(2*x)", "1", repeated({{0, 1}})},
+           {"x^x", "1", only({1})},                   // (-1)^(-1) is -1
+           {"(x^2)^x", "1", only({-1, 1})},           // 0^0 has no value
+           {"abs(x)^(x-2)", "1", only({-1, 1, 2})},
+           {"(0-2)^x", "4", only({2})}});
+    judge({{"(x+1)^x", "1"}, {"y", "x"}}, {{-2, -2}, {0, 0}});
+}
+
+// A constant that is 0 and does not look so.
+void hiddenZeros() {
+    judge({{"x+ln(6)", "x+ln(2)+ln(3)", every()},
+           {"x+ln(4)", "x+2*ln(2)", every()},
+           {"x+log(2)+log(5)", "x+1", every()},
+           {"x+sqrt(6)", "x+sqrt(2)*sqrt(3)", every()},
+           {"x+atan(frac(1,2))+atan(frac(1,3))", "x+frac(pi,4)", every()},
+           {"x+sin(1)^2+cos(1)^2", "x+1", every()},
+           {"x+sqrt(2)", "x+1.41421356237", none()},
+           {"x+10^(0-20)", "x", none()}});
+}
+// The same as the coefficient of the highest power: the unknown has no such power.
+void hiddenZeroFactors() {
+    judge({{"(ln(6)-ln(2)-ln(3))*x", "0", every()},
+           {"x*ln(4)", "2*x*ln(2)", every()},
+           {"(ln(6)-ln(2)-ln(3))*x", "1", none()},
+           {"frac(1,x)", "ln(6)-ln(2)-ln(3)", none()},
+           {"x*(sin(1)^2+cos(1)^2-1)", "1", none()},
+           {"x*(atan(frac(1,2))+atan(frac(1,3))-frac(pi,4))", "1", none()},
+           {"(sqrt(3+2*sqrt(2))-1-sqrt(2))*x", "1", none()},
+           {"(ln(6)-ln(2)-ln(3))*x^2+x", "1", only({1})},
+           {"(ln(6)-ln(2)-ln(3))*x^3+x^2", "4", only({-2, 2})}});
+    judge({{"(ln(6)-ln(2)-ln(3))*x", "1"}, {"y", "1"}}, {});
+}
+// The same as a discriminant: the root is a double one, not none.
+void hiddenDoubleRoots() {
+    judge({{"x^2-2*ln(6)*x+(ln(2)+ln(3))^2", "0", only({std::log(6.0L)})},
+           {"x^2+ln(4)*x+ln(2)^2", "0", only({-kLn2})},
+           {"x^2", "ln(6)-ln(2)-ln(3)", only({0})},
+           {"x^2-2*x+1", "ln(6)-ln(2)-ln(3)", only({1})},
+           {"x^2-2*sqrt(6)*x+(sqrt(2)*sqrt(3))^2", "0", only({std::sqrt(6.0L)})},
+           {"x^2-2*ln(2)*x+ln(2)^2", "0", only({kLn2})}});
+}
+
+// A small number in a polynomial is not 0.
+void nearlyDouble() {
+    judge({{"x^3-3*x+2", "0-10^(0-20)", only({-2})},             // (x-1)^2*(x+2), and -2-1.1e-21
+           {"x^3-3*x+2", "0-10^(0-16)", only({-2})},
+           {"x^3-3*x+2", "0-10^(0-12)", only({-2})},
+           {"x^5-5*x+4", "0-10^(0-20)", only({-1.65062919143938822L})},   // (x-1)^2*(x^3+2*x^2+3*x+4)
+           {"(x^3-x-1)^2", "0-10^(0-20)", none()},
+           {"x^6-3*x^2+2", "0-10^(0-20)", none()},               // the first one, for x^2
+           {"x^2-2*x+1", "0-10^(0-20)", none()},
+           {"x^2-2*x+1", "10^(0-20)", only({1 - 1e-10L, 1 + 1e-10L})},
+           {"x^4-2*x^2+1", "0-10^(0-20)", none()},
+           {"x^4", "0-10^(0-40)", none()},
+           {"x^2", "10^(0-40)", only({-1e-20L, 1e-20L})}});
+    judge({{"x^3-3*x+2", "0-10^(0-20)"}, {"y", "x"}}, {{-2, -2}});
+    judge({{"x^2-2*x+1", "0-10^(0-20)"}, {"y", "x"}}, {});
+}
+// The right number of roots, but 12 digits are shown and not all of them are right.
+void wrongDigits() {
+    judge({{"x^3-3*x+2", "10^(0-20)", only({-2, 1 - 5.7735026919e-11L, 1 + 5.7735026918e-11L})},
+           {"x^2-10^20*x+1", "0", only({1e-20L, 1e20L})}});      // 0 is no root
+}
+
+// A denominator inside a denominator, or beside a factor that cancels it.
+void innerDenominators() {
+    judge({{"frac(1,1+frac(1,x))", "frac(x,2)", only({1})},
+           {"frac(x,frac(1,x))", "0", none()},
+           {"frac(x,ln(x))", "0", none()},
+           {"x*frac(1,ln(x))", "0", none()},
+           {"frac(x-1,frac(1,x-1))", "0", none()},
+           {"frac(x^2-1,frac(1,x+1))", "0", only({1})},
+           {"frac(x,x+frac(1,x))", "0", none()},
+           {"frac(x-3,1+frac(1,x-3))", "0", none()},
+           {"frac(x,1-frac(1,1-frac(1,x)))", "0", none()},
+           {"sqrt(x)*frac(1,frac(1,x))", "0", none()},
+           {"frac(x,tan(x))", "0", none()},           // where tan(x) has a pole it has no value
+           {"frac(1,1+frac(1,x))", "0", none()},
+           {"frac(1,frac(1,x))", "0", none()},
+           {"frac(x-1,ln(x))", "0", none()},
+           {"x+frac(1,x)-frac(1,x)", "0", none()},
+           {"x*(1+frac(1,x))", "1", none()},
+           {"(x-2)*frac(x,x)", "0", only({2})},
+           {"x*frac(x,x)", "0", none()},
+           {"x*x^(0-1)", "x", only({1})}});
+    judge({{"frac(x,frac(1,x))", "0"}, {"y", "x+1"}}, {});
+    judge({{"frac(1,1+frac(1,x))", "frac(x,2)"}, {"y", "x"}}, {{1, 1}});
+}
+
+// 0/0 in 0, and beside it a number found by the search looks like a root. Or the search
+// does not see a small number.
+void onlyLikeRoots() {
+    judge({{"frac(sin(x),x)", "1", none()},           // |sin(x)| < |x|
+           {"frac(e^x-1,x)", "1", none()},            // e^x > 1+x
+           {"frac(x,ln(x+1))", "1", none()},
+           {"frac(1-cos(x),x^2)", "frac(1,2)", none()},
+           {"sin(x)^2", "1+10^(0-20)", none()},
+           {"sin(x)", "1+10^(0-20)", none()},
+           {"e^(x-1)", "x-10^(0-9)", none()},
+           {"frac(ln(x),x-1)", "1", none()}});
+}
+
+// True for many x, but not for every x: a function has no real value for the others.
+void trueOnlyInPart() {
+    const auto positive = [](Real x) { return x > 0; };
+    const auto notNegative = [](Real x) { return x >= 0; };
+    const auto notZero = [](Real x) { return x != 0; };
+    judge({{"x^0", "1", where(notZero)},              // EvaluateOp has no value for 0^0 either
+           {"(x-1)^0", "1", where([](Real x) { return x != 1; })},
+           {"sqrt(x)*sqrt(x+1)", "sqrt(x^2+x)", where(notNegative)},
+           {"sqrt(x)^2", "x", where(notNegative)},
+           {"e^(ln(x))", "x", where(positive)},
+           {"ln(x^2)", "2*ln(x)", where(positive)},
+           {"frac(1,frac(1,x))", "x", where(notZero)},
+           {"0*ln(x)", "0", where(positive)},
+           {"abs(x)", "x", where(notNegative)},
+           {"abs(x-1)+abs(x+1)", "2", where([](Real x) { return std::fabs(x) <= 1; })},
+           {"sin(asin(x))", "x", where([](Real x) { return std::fabs(x) <= 1; })},
+           {"tan(x)*cos(x)", "sin(x)", where([](Real x) { return std::fabs(std::cos(x)) > 1e-9L; })}});
+}
+
+// tan(89.99 degrees) is large, but it is no pole.
+void steepTangents() {
+    const Real steep = std::atan(1e4L), degree = 180 / kPi;
+    judge({{"tan(x)^2", "10000*tan(x)", repeated({{0, 180}, {steep * degree, 180}}), Angle::DEG},
+           {"tan(x)^2", "100000000", repeated({{steep * degree, 180}, {-steep * degree, 180}}), Angle::DEG},
+           {"tan(x)^2-10001*tan(x)+10000", "0", repeated({{45, 180}, {steep * degree, 180}}), Angle::DEG},
+           {"tan(x)^2", "2*tan(x)", repeated({{0, 180}, {std::atan(2.0L) * degree, 180}}), Angle::DEG},
+           {"tan(x)", "10000", repeated({{steep * degree, 180}}), Angle::DEG},
+           {"tan(x)^2", "10000*tan(x)", repeated({{0, kPi}, {steep, kPi}})},
+           {"tan(x)^2", "100000000", repeated({{steep, kPi}, {-steep, kPi}})}});
+}
+
+// Functions that come near a value and never have it. Infinity is no root.
+void neverReached() {
+    judge({{"e^x", "0", none()}, {"2^x", "0", none()}, {"e^(0-x^2)", "0", none()},
+           {"atan(x)", "frac(pi,2)", none()}, {"atan(x)", "2", none()},
+           {"atan(x)", "90", none(), Angle::DEG}, {"asin(x)", "91", none(), Angle::DEG},
+           {"acos(x)", "181", none(), Angle::DEG},
+           {"tanh(x)", "1", none()}, {"cosh(x)", "frac(1,2)", none()},
+           {"frac(1,ln(x))", "0", none()}, {"frac(1,x^2+1)", "0", none()}, {"e^(e^x)", "1", none()},
+           {"(x-2)*(atan(x)-frac(pi,2))", "0", only({2})},
+           {"x*e^x", "0", only({0})}, {"e^x", "e^(2*x)", only({0})}});
+}
+
+void families() {
+    judge({{"tan(x)^2", "3", repeated({{60, 180}, {-60, 180}}), Angle::DEG},
+           {"sin(x)^2", "0-10^(0-20)", none()}, {"cos(x)^2+1", "0", none()},
+           {"sin(x)", "1", repeated({{kPi / 2, 2 * kPi}})}, {"cos(x)", "0-1", repeated({{180, 360}}), Angle::DEG},
+           {"sin(x)^2", "sin(x)", repeated({{0, kPi}, {kPi / 2, 2 * kPi}})},
+           {"cos(x)^2", "1", repeated({{0, kPi}})},
+           {"2*sin(x)^2-sin(x)-1", "0", repeated({{kPi / 2, 2 * kPi}, {-kPi / 6, 2 * kPi}, {7 * kPi / 6, 2 * kPi}})},
+           {"sin(x)^2", "frac(1,3)*sin(x)", repeated({{0, 180}, {std::asin(1 / 3.0L) * 180 / kPi, 360},
+                                                     {180 - std::asin(1 / 3.0L) * 180 / kPi, 360}}), Angle::DEG},
+           {"sin(x)*cos(x)", "0", repeated({{0, kPi / 2}})},
+           {"tan(x)*cos(x)", "1", none()},           // only where tan(x) has a pole
+           {"frac(sin(2*x),cos(x))", "0", repeated({{0, kPi}})}});
+}
+
+void moreEquations() {
+    judge({{"x^3+sqrt(x)", "ln(2)", only({0.397392411269356060L})},
+           {"x^3+x", "ln(2)", only({0.537692857762991282L})},
+           {"abs(abs(x)-2)", "1", only({-3, -1, 1, 3})},
+           {"x^(frac(2,3))", "4", only({8})},        // (-8)^(1/3) is not real here, see giac_service_test
+           {"4^x-2^(x+1)", "8", only({2})},
+           {"x^(ln(x))", "e", only({std::exp(-1.0L), std::exp(1.0L)})},
+           {"log(x)^2", "log(x)", only({1, 10})},
+           {"asin(x)", "acos(x)", only({std::sqrt(0.5L)})}});
+    judge({{"x*y", "0"}, {"x+y", "1"}}, {{0, 1}, {1, 0}});
+    judge({{"x+y", "3"}, {"x-y", "1"}, {"x*y", "2"}}, {{2, 1}});   // one equation more
+    judge({{"x+y", "3"}, {"x-y", "1"}, {"x*y", "5"}}, {});
+}
+
+// ln, sqrt and powers of complex numbers have one value each.
+void principalValues() {
+    const struct { const char *left, *right; std::vector<const char*> roots; } all[] = {
+        {"ln(x)", "5*i", {}}, {"ln(x)", "4*i", {}}, {"ln(x)", "0-pi*i", {}}, {"ln(x)", "1+4*i", {}},
+        {"sqrt(x)", "0-1", {}}, {"sqrt(x)", "0-i", {}}, {"e^x", "0", {}},
+        {"ln(x)", "pi*i", {"-1"}}, {"sqrt(x)", "i", {"-1"}}};
+    for (const auto& one : all) {
+        const std::string text = std::string(one.left) + " = " + one.right + " with complex values";
+        inCopy(text, [&] {
+            auto with = context();
+            with.domain = SolveDomainPolicy::RealAndComplex;
+            const auto r = run(SolveOp{{{ex(one.left), ex(one.right)}}, {"x"}}, with);
+            const std::string got = text + ": " + shown(r);
+            if (g_verbose) std::printf("     %s\n", got.c_str());
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            if (!set || set->kind == SolutionSetKind::Unsupported) return;
+            check(set->kind == SolutionSetKind::Solutions || one.roots.empty(), "there is a root: " + got);
+            for (const auto& group : set->groups)
+                check(std::any_of(one.roots.begin(), one.roots.end(), [&](const char* root) {
+                    return group.values[0].exactText == root;
+                }), "a wrong root: " + got);
+            if (r.completeness == Completeness::Complete)
+                check(set->groups.size() == one.roots.size(), "these are not all: " + got);
+        });
+    }
+}
+
+// These stay whole and right, whatever is repaired above.
+void controls() {
+    const Real third = kPi / 3;
+    for (const Case& one : std::initializer_list<Case>{
+             {"2^x", "8", only({3})}, {"e^x", "0-1", none()}, {"sqrt(x+2)", "x", only({2})},
+             {"x^5-x", "1", only({1.16730397826141868L})}, {"tan(x)^2", "3", repeated({{third, kPi}, {-third, kPi}})},
+             {"x*ln(x)", "0", only({1})}, {"x+1", "x+2", none()}, {"x", "x", every()}, {"sin(x)^2", "4", none()},
+             {"sin(x)", "frac(1,2)", repeated({{30, 360}, {150, 360}}), Angle::DEG},
+             {"atan(x)", "45", only({1}), Angle::DEG}, {"acos(x)", "180", only({-1}), Angle::DEG},
+             {"e^(2*x+1)", "5", only({(std::log(5.0L) - 1) / 2})}, {"x^2-2*x+1", "0", only({1})}})
+        judge(one, true);
+}
+
+// ── Required tests of the plan ──────────────────────────────────────────
+
+// S3-T09: every class of the engine as GiacMathEngine gives it out.
+void classes() {
+    using C = Completeness;
+    using S = SolutionSetKind;
+    const struct { const char *left, *right; S kind; C completeness; bool roots; } all[] = {
+        {"x^2", "2", S::Solutions, C::Complete, true},                 // Finite
+        {"x^2", "0-1", S::NoSolution, C::Complete, false},
+        {"x", "x", S::AllValues, C::Complete, false},
+        {"sin(x)", "frac(1,2)", S::Periodic, C::Complete, false},      // PeriodicComplete
+        {"sin(x)", "2", S::NoSolution, C::Complete, false},
+        {"tan(x)", "1", S::Periodic, C::Conditional, false},           // with a condition
+        {"sin(x^2)", "0", S::Solutions, C::Partial, true},             // Representatives
+        {"cos(x)", "x", S::Solutions, C::Partial, true},               // Searched
+        {"ln(abs(x-50))", "0-sqrt(abs(x))", S::Solutions, C::Partial, false},   // and nothing found
+        {"a*x", "1", S::Solutions, C::Partial, true}};
+    for (const auto& one : all) {
+        const std::string text = std::string("S3-T09: ") + one.left + " = " + one.right;
+        inCopy(text, [&] {
+            const auto r = run(SolveOp{{{ex(one.left), ex(one.right)}}, {"x"}});
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            check(set && set->kind == one.kind && r.completeness == one.completeness &&
+                      set->groups.empty() != one.roots &&
+                      set->restrictions.empty() == (one.completeness != C::Conditional) &&
+                      set->families.empty() == (one.kind != S::Periodic), text + ": " + shown(r));
+        });
+    }
+    inCopy("S3-T09: a line", [] {
+        const auto r = run(SolveOp{{{ex("x+y"), ex("1")}, {ex("2*x+2*y"), ex("2")}}, {"x", "y"}});
+        const auto* set = std::get_if<RootSet>(&r.payload);
+        check(!set || (set->kind == S::Unsupported && r.completeness == C::TextOnly), "S3-T09: a line is a text: " + shown(r));
+    });
+}
+
+// S3-T10: a root beside a pole, a jump or the end of a logarithm.
+void besideBreaks() {
+    const Real small = std::exp(-10.0L);
+    judge({{"frac(1,x-1)", "1000", only({1.001L})}, {"frac(1,x)", "x", only({-1, 1})},
+           {"ln(abs(x-2))", "0-10", only({2 - small, 2 + small})},
+           {"frac(1,x-1)", "10^9", only({1 + 1e-9L})}, {"frac(1,x)", "10^12", only({1e-12L})},
+           {"frac(1,x)+frac(1,x-1)", "0", only({0.5})},
+           {"frac(1,(x-1)^2)", "10^6", only({0.999L, 1.001L})},
+           {"frac(abs(x),x)", "1", where([](Real x) { return x > 0; })},
+           {"frac(abs(x),x)", "0", none()},                        // it jumps over 0
+           {"frac(abs(x),x)+x", "0", none()}, {"frac(abs(x),x)*2+x", "1", none()},
+           {"e^(frac(1,x))", "0", none()}, {"e^(frac(1,x))", "2", only({1 / kLn2})},
+           {"atan(frac(1,x))", "0", none()}});
+    // All values, so nothing in the answer hides behind same().
+    for (const auto& [left, right, wanted] : {std::tuple("frac(1,x-1)", "1000", "1001/1000"),
+                                              std::tuple("frac(1,x)", "10^12", "1/1000000000000")})
+        inCopy(left, [&, left = left, right = right, wanted = wanted] {
+            const auto r = run(SolveOp{{{ex(left), ex(right)}}, {"x"}});
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            check(set && set->groups.size() == 1 && set->groups[0].values[0].exactText == wanted &&
+                      r.completeness == Completeness::Complete, std::string("S3-T10: ") + left + ": " + shown(r));
+        });
+}
+
+// S3-T14: nothing of a refused area stays for the next one.
+void integralAfterRefusal() {
+    inCopy("S3-T14", [] {
+        for (int i = 0; i < 3; ++i) {
+            refused(run(IntegralOp{ex("sqrt(x)"), "x", ex("0-1"), ex("1")}), MathErrorCode::InvalidDomain,
+                    "S3-T14: sqrt(x) from -1");
+            value(run(IntegralOp{ex("x^2"), "x", ex("0"), ex("3")}), "9", "S3-T14: x^2 after it");
+        }
+        value(run(IntegralOp{ex("sqrt(x)"), "x", ex("0"), ex("1")}), "2/3", "S3-T14: sqrt(x) itself from 0");
+    });
+}
+
+// S3-T15: families that are damaged on the way from Giac are never given out as all roots,
+// and the next answer is whole. The hook is in the periodic solver only.
+void damagedOutput() {
+    // sin gives two families, so 3 takes one of them away; 5 takes the condition of tan.
+    for (unsigned fault = 1; fault <= 13; ++fault) {
+        const std::string text = "S3-T15: fault " + std::to_string(fault);
+        inCopy(text, [&] {
+            const char* const left = fault == 5 ? "tan(x)" : "sin(x)";
+            const Real root = fault == 5 ? std::atan(0.5L) : kPi / 6;
+            const auto solve = [&] { return run(SolveOp{{{ex(left), ex("frac(1,2)")}}, {"x"}}); };
+            GiacEngine::instance().debugPeriodicFault(fault);
+            const auto bad = solve();
+            GiacEngine::instance().debugPeriodicFault(0);
+            if (g_verbose) std::printf("     %s: %s\n", text.c_str(), shown(bad).c_str());
+            if (const auto* set = std::get_if<RootSet>(&bad.payload)) {
+                check(set->families.empty() && set->kind != SolutionSetKind::NoSolution &&
+                          bad.completeness != Completeness::Complete && bad.completeness != Completeness::Conditional,
+                      text + " is not whole: " + shown(bad));
+                for (const auto& group : set->groups)
+                    check(std::fabs((fault == 5 ? std::tan(number(group.values[0])) : std::sin(number(group.values[0]))) - 0.5) < 1e-9,
+                          text + ", a wrong root: " + shown(bad));
+            } else {
+                check(bad.diagnostics.code != MathErrorCode::None, text + " has a reason" + told(bad));
+            }
+            const auto good = solve();
+            const auto* set = std::get_if<RootSet>(&good.payload);
+            check(set && set->kind == SolutionSetKind::Periodic && !set->families.empty() &&
+                      std::any_of(set->families.begin(), set->families.end(),
+                                  [&](const auto& line) { return same(number(line.offsetValue), root); }),
+                  text + ", then whole again: " + shown(good));
+        });
+    }
+}
+
+// S3-T16: after every kind of failure the same questions have the same answers.
+void afterErrors() {
+    const struct { const char* name; MathErrorCode code; Operation operation; AnswerMode mode; } all[] = {
+        {"ParseError", MathErrorCode::ParseError, EvaluateOp{ex("2+")}, AnswerMode::Auto},
+        {"InvalidDomain", MathErrorCode::InvalidDomain, EvaluateOp{ex("ln(0-1)")}, AnswerMode::Auto},
+        {"ResultTooLarge", MathErrorCode::ResultTooLarge, EvaluateOp{ex("10^400000+0.5")}, AnswerMode::Auto},
+        {"EngineFailure", MathErrorCode::EngineFailure, SolveOp{{{ex("cos(x)"), ex("x")}}, {"x"}}, AnswerMode::Exact},
+        {"a reset", MathErrorCode::None, EvaluateOp{ex("1")}, AnswerMode::Auto}};
+    inCopy("S3-T16", [&] {
+        const auto answers = [](const std::string& when) {
+            value(run(EvaluateOp{ex("2+2")}), "4", "S3-T16: 2+2 " + when);
+            const auto r = run(SolveOp{{{ex("x^2"), ex("2")}}, {"x"}});
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            check(set && set->groups.size() == 2 && r.completeness == Completeness::Complete &&
+                      set->groups[0].values[0].exactText == "-sqrt(2)" && set->groups[1].values[0].exactText == "sqrt(2)" &&
+                      set->groups[1].values[0].approximateText == "1.41421356237", "S3-T16: x^2 = 2 " + when + ": " + shown(r));
+        };
+        answers("at first");
+        for (int round = 0; round < 2; ++round)
+            for (const auto& one : all) {
+                if (one.code == MathErrorCode::None) GiacEngine::instance().reset();
+                else refused(run(one.operation, context(Angle::RAD, one.mode)), one.code, std::string("S3-T16: ") + one.name);
+                answers(std::string("after ") + one.name);
+            }
+    });
+}
+
+// S3-T18: what the solver cannot do is refused, and it says why.
+void unsupported() {
+    for (const auto& [left, right] : {std::pair("floor(x)", "2"), std::pair("erf(x)", "frac(1,2)")})
+        inCopy(left, [left = left, right = right] {
+            const auto r = run(SolveOp{{{ex(left), ex(right)}}, {"x"}});
+            if (g_verbose) std::printf("     %s = %s: %s\n", left, right, shown(r).c_str());
+            check(r.payload.index() == 0 && r.diagnostics.code != MathErrorCode::None && !r.diagnostics.text.empty(),
+                  std::string("S3-T18: refused with a reason: ") + left + ": " + shown(r));
+        });
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    g_verbose = argc > 1 && !std::strcmp(argv[1], "-v");
+    const auto start = std::chrono::steady_clock::now();
+    // Giac is made once, here, and every copy has it. Without the service: no thread.
+    setAngleMode(Angle::DEG);   // the other one: an engine that reads it is found out
+    check(static_cast<IMathEngine&>(g_giac).evaluate(EvaluateOp{ex("1+1")}, context()).status == MathStatus::Success,
+          "Giac starts");
+
+    group("a root far from 0, the unknown in one place", farRoots);
+    group("large numbers in polynomials and roots", largeAlgebraic);
+    group("a root lost beside another one", lostBesideAnother);
+    group("f^g = 1 with f = -1", powersOfOne);
+    group("a constant that is 0 and does not look so", hiddenZeros);
+    group("a factor of the unknown that is 0 and does not look so", hiddenZeroFactors);
+    group("a discriminant that is 0 and does not look so", hiddenDoubleRoots);
+    group("a small number in a polynomial taken for 0", nearlyDouble);
+    group("roots shown with wrong digits", wrongDigits);
+    group("a denominator inside another part", innerDenominators);
+    group("numbers that only look like roots", onlyLikeRoots);
+    group("an equation that is true only where it is defined", trueOnlyInPart);
+    group("steep tangents in degrees", steepTangents);
+    group("values that are never reached", neverReached);
+    group("families of roots", families);
+    group("other equations and systems", moreEquations);
+    group("principal values of complex numbers", principalValues);
+    group("controls", controls);
+    group("S3-T09 classes of completeness", classes);
+    group("S3-T10 roots beside a break", besideBreaks);
+    group("S3-T14 an integral after a refused one", integralAfterRefusal);
+    group("S3-T15 damaged output of Giac", damagedOutput);
+    group("S3-T16 the same answers after an error", afterErrors);
+    group("S3-T18 unsupported operations", unsupported);
+
+    std::printf("%d checks, %d failed, %.1f s\n", g_counts->checks, g_counts->failed,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    std::fflush(stdout);
+    std::_Exit(g_counts->failed ? 1 : 0);
+}
