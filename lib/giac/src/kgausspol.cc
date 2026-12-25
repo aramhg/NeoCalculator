@@ -4873,6 +4873,14 @@ namespace giac {
     if (debug_infolevel>5)
       CERR << "sqfffactor gcddeg " << d << endl;
     if (d<=1){
+      // NumOS: the factors are searched modulo primes, with the coefficients as machine
+      // integers. A pointer to pi was read as one of them. The
+      // callers go on without end after false.
+      for (size_t i=0;i<p.coord.size();++i){
+	int t=p.coord[i].value.type;
+	if (t!=_INT_ && t!=_ZINT && t!=_CPLX && t!=_MOD)
+	  throw std::runtime_error("factorization over unknown coefficients");
+      }
       // find linear factors now!
       environment * env=new environment;
       polynome temp(1);

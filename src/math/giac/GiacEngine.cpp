@@ -1921,10 +1921,17 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                     diagnostic = kInputTooComplex;
                     return MathEngineStatus::Unsupported;
                 }
-            } else out = details && !details->lower.empty()
-                      ? compactNumber(giac::_integrate(giac::makesequence(authored, variable, places[1],
-                                                                          places[2]), ctx), ctx)
-                      : giac::_integrate(giac::makesequence(authored, variable), ctx);
+            } else {
+                try {
+                    out = details && !details->lower.empty()
+                              ? compactNumber(giac::_integrate(giac::makesequence(authored, variable, places[1],
+                                                                                  places[2]), ctx), ctx)
+                              : giac::_integrate(giac::makesequence(authored, variable), ctx);
+                } catch (const std::runtime_error&) {
+                    // An algorithm of Giac gave up. That says nothing about the area.
+                    if (!numericArea(out)) throw;
+                }
+            }
             // With rootof() in it, the area has neither a tree nor a number.
             if (giac::gen number; !giac::lop(out, giac::at_rootof).empty() && numericArea(number) &&
                                   isNumber(number, ctx))

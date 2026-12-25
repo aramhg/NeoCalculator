@@ -6,6 +6,7 @@
 
 // -*- mode:C++ ; compile-command: "g++ -I.. -I../include -DHAVE_CONFIG_H -DIN_GIAC -DGIAC_GENERIC_CONSTANTS -fno-strict-aliasing -g -c gen.cc -Wall" -*-
 #include "giacPCH.h"
+#include <limits>
 #include <cstddef>
 #if 0 // def KMALLOC // mem config, start at 0x88052800 end at 0x8807d000
 const size_t stackptr=0x38000,stack_mask=0x3ffff;
@@ -7048,7 +7049,7 @@ namespace giac {
       return plus_inf;
     }
     if (exponent<0){
-      if (-exponent<0)
+      if (exponent==std::numeric_limits<int>::min()) // NumOS: -exponent<0 was optimized away
 	return gensizeerr("pow: int exponent underflow");
       return inv(pow(base,-exponent),context0);
     }

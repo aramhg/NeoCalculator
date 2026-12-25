@@ -2002,6 +2002,18 @@ namespace giac {
       rem=th;
       B=other;
     }
+    if (env && env->moduloon && env->modulo.type==_INT_){
+      // NumOS: the loop below works on the machine integers of the coefficients. A larger
+      // number that came in unreduced lost its pointer there.
+      for (int k=0;k<int(rem.size());++k){
+	if (rem[k].type!=_INT_)
+	  rem[k]=smod(rem[k],env->modulo);
+      }
+      for (int k=0;k<int(B.size());++k){
+	if (B[k].type!=_INT_)
+	  B[k]=smod(B[k],env->modulo);
+      }
+    }
     // copy rem to an array
     modpoly::const_iterator remit=rem.begin(); // ,remend=rem.end();
     gen * tmp=new gen[a+1]; // must use new/delete
