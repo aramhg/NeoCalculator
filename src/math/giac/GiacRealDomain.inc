@@ -811,3 +811,75 @@ bool onlyRootIsZero(const giac::gen& function, const giac::gen& variable, double
     }
     return false;
 }
+
+// All roots from -reach to reach, proven. In doubles 1+10^-20 is 1, so f(0), f'(0) and f''(0)
+// are taken exactly, and the third derivative by its bounds: f = c0+c1*x+c2*x^2/2+c3*x^3/6.
+// false: not proven, or no root there.
+bool rootsBesideZero(const giac::gen& function, const giac::gen& variable, double reach,
+                     std::vector<double>& roots, giac::context* ctx) {
+    giac::gen exact[3];
+    double c[3];
+    giac::gen f = function;
+    for (int i = 0; i < 4; ++i) {
+        int budget = kCalculusInputNodeBudget;
+        if (giac::is_undef(f) || !smooth(f, 0, budget)) return false;
+        if (i == 3) break;
+        exact[i] = giac::ratnormal(giac::eval(giac::subst(f, variable, giac::gen(0), false, ctx),
+                                              giac::eval_level(ctx), ctx), ctx);
+        const giac::gen number = giac::evalf_double(exact[i], 1, ctx);
+        if (giac::has_num_coeff(exact[i]) || number.type != giac::_DOUBLE_ || !std::isfinite(number._DOUBLE_val)) return false;
+        c[i] = number._DOUBLE_val;
+        f = giac::eval(giac::derive(f, variable, ctx), giac::eval_level(ctx), ctx);
+    }
+    const giac::gen part(giac::identificateur("numos_part"));
+    const auto third = realdomain::Function(f, variable, giac::gen(reach) * (giac::gen(2) * part - giac::gen(1)),
+                                            part, ctx).over(0, 1);
+    if (third.state != RealDomainCheck::Real || third.pole || !std::isfinite(third.lo) || !std::isfinite(third.hi)) return false;
+    const double middle = third.lo / 2 + third.hi / 2, width = (third.hi - third.lo) * 0.51;
+
+    // The roots of the first three terms.
+    double t[2];
+    int count = 0;
+    const giac::gen discriminant = giac::ratnormal(exact[1] * exact[1] - giac::gen(2) * exact[0] * exact[2], ctx);
+    const giac::gen d = giac::evalf_double(discriminant, 1, ctx);
+    if (d.type != giac::_DOUBLE_ || !(d._DOUBLE_val > 0)) return false;
+    if (c[2] == 0) {
+        t[count++] = -c[0] / c[1];
+    } else {
+        const double sum = -(c[1] + std::copysign(std::sqrt(d._DOUBLE_val), c[1]));
+        t[count++] = sum / c[2];
+        t[count++] = 2 * c[0] / sum;
+    }
+    const auto value = [&](double x) {
+        double out = c[2] == 0 ? c[1] : c[2] / 2;
+        for (int i = 0; i < count; ++i) out *= x - t[i];
+        return out + middle * x * x * x / 6;
+    };
+    const auto error = [&](double x) {
+        return width * std::fabs(x * x * x) / 6 + 1e-14 * (std::fabs(value(x)) + std::fabs(middle * x * x * x));
+    };
+    const auto sign = [&](double x) { return std::fabs(value(x)) <= 2 * error(x) ? 0 : value(x) > 0 ? 1 : -1; };
+
+    for (int i = 0; i < count; ++i) {
+        if (std::fabs(t[i]) > 2 * reach) continue;
+        if (std::fabs(t[i]) > reach / 2) return false;   // in or out: not clear
+        double x = t[i];
+        if (!giac::is_exactly_zero(exact[0]) || x != 0) {
+            for (int k = 0; k < 4; ++k) {
+                const double slope = c[1] + c[2] * x + middle * x * x / 2;
+                if (slope != 0) x -= value(x) / slope;
+            }
+            // The function changes its sign beside it.
+            const double near = 1e-11 * std::fabs(x);
+            if (!std::isfinite(x) || near == 0 || sign(x - near) * sign(x + near) >= 0) return false;
+        }
+        roots.push_back(x);
+    }
+    // Not more of them: f' has one sign, or f'' has one and there are two, or one between
+    // two ends with different signs.
+    const double most = std::max(std::fabs(third.lo), std::fabs(third.hi)) * reach;
+    const bool oneAtMost = std::fabs(c[1]) > 1.01 * (std::fabs(c[2]) + most) * reach;
+    const bool twoAtMost = std::fabs(c[2]) > 1.01 * most;
+    if (roots.size() == 1) return oneAtMost || (twoAtMost && sign(-reach) * sign(reach) < 0);
+    return roots.size() == 2 && twoAtMost;
+}

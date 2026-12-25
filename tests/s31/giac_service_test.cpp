@@ -623,7 +623,7 @@ void equations() {
             }
         std::sort(near.begin(), near.end());
         bool same = near.size() == wanted.size();
-        for (size_t i = 0; same && i < near.size(); ++i) same = std::fabs(near[i] - wanted[i]) <= 1e-5 * std::fabs(wanted[i]);
+        for (size_t i = 0; same && i < near.size(); ++i) same = std::fabs(near[i] - wanted[i]) <= 1e-9 * std::fabs(wanted[i]);
         std::string all;
         for (const double number : near) {
             char one[40];
@@ -632,6 +632,14 @@ void equations() {
         }
         check(same, std::string("the roots beside 0 of ") + left + " = " + right + ": " + all);
     };
+    // and a root of its own is not 0, and not noise
+    beside("e^x+x", "1+10^(0-20)", {5e-21});
+    beside("cos(x)+x", "1+10^(0-18)", {1e-18});
+    beside("x*e^x", "10^(0-30)", {1e-30});
+    beside("sin(x)", "10^(0-10)*x+10^(0-20)", {1.0000000001e-20});
+    beside("e^x-1-x", "10^(0-20)", {-1.41421356235e-10, 1.41421356239e-10});
+    beside("x^2", "10^(0-10)*sin(x)", {0, 1e-10});
+    beside("sin(x)", "frac(x,3)", {0});
     beside("sin(x)", "10^(0-10)*x", {0});
     beside("sin(x)", "0.0000000001*x", {0});
     beside("sin(x)", "3*10^(0-20)*x", {0});

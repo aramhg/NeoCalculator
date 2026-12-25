@@ -2806,7 +2806,22 @@ bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
     }
     if (!approximate) return false;   // exact roots are the whole answer
 
+    // What is found beside 0 is only noise when the numbers in the equation are small.
+    constexpr double kBesideZero = 1e-6;
+    std::vector<double> small;
+    const bool proven = rootsBesideZero(expression, variable, kBesideZero, small, ctx);
+    if (proven) {
+        const auto beside = [&](const giac::gen& item) {
+            giac::gen value;
+            if (!unwrapSingleValue(item, variable, value)) return false;
+            const auto number = giac::evalf_double(value, 1, ctx);
+            return number.type == giac::_DOUBLE_ && std::fabs(number._DOUBLE_val) <= kBesideZero;
+        };
+        raw.erase(std::remove_if(raw.begin(), raw.end(), beside), raw.end());
+        for (const double root : small) raw.push_back(root == 0 ? giac::gen(0) : giac::gen(root));
+    }
     const auto add = [&](double root) {
+        if (proven && std::fabs(root) <= kBesideZero) return;
         const bool zero = isZero(root);
         if (zero) root = 0.0;
         for (const double other : known)
@@ -2838,7 +2853,7 @@ bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, boo
         leftValue = rightValue;
     }
     // e^x = 0.5 is solved exactly for x, only its number is a decimal.
-    return raw.size() > found || (!raw.empty() && !giac::has_num_coeff(expression));
+    return proven || raw.size() > found || (!raw.empty() && !giac::has_num_coeff(expression));
 }
 
 StructuredSolveResult runStructuredSolve(
