@@ -219,3 +219,46 @@ Known limit: with another root R, `R*sin(t)^2+R*cos(t)^2-R+x` keeps its terms an
 
 Tests: `slopesInDegreesEnd()` and `rootsOfUnityEnd()` in `tests/s31/giac_service_test.cpp`.
 GPL-3.0-or-later provenance is unchanged.
+
+## Roots far from 0 (`ksolve.cc`)
+
+`solve` checked its candidates with a fixed residual (1e-6) in doubles, and `proot` stops at
+fixed limits made for roots near 1. True roots far from 0 were dropped: `e^x=10^20`.
+
+- `numos_proot()`: when `proot` does not give all roots of a polynomial, they are improved
+  together (Aberth) from circles given by the sizes of the coefficients. If roots can still be
+  missing, "switching to approx. solutions" is logged, and the answer is not called complete.
+  A complex pair closer to the axis than 1e-12 is not taken for real roots.
+- `numos_algebraic_value()`: with only whole numbers and roots inside, a residual is calculated
+  to 256 and 512 bits; that of a root falls with the precision.
+- `numos_box`, `numos_bounds`: any other residual is compared with its rounding. Every part of
+  the equation gets the bounds of its real and imaginary part, from the error of the root and
+  of each step. So `sqrt(u)=-1` has no root where u is only rounding, and `x^3-sqrt(2)*x=10^12`
+  keeps its complex roots. Where a denominator can be 0 the point is no root; of a function of
+  x with rational coefficients this is decided by the common divisor. In real mode a part
+  outside of its domain excludes the point. At the end of a domain the root stays, with
+  the text above.
+- `numos_abs_root()`: the sign of g in `abs(g)` comes from the same bounds, not from `evalf`,
+  which gives `abs(x+3*sqrt(x)-8*10^13)=-1/1000` two roots.
+- `numos_accurate()`: a root whose `evalf` is wrong, as `sqrt(10^30+1)-10^15`, becomes a number.
+
+Known limits: a residual below 1e-6 is still accepted, unless a denominator or a domain
+excludes the point: `x+10^(-6)*sqrt(x)=0` has a false root. `2^(x+1)-10^30` over its own square still has a false root.
+
+## Real roots of polynomials with rational coefficients (`kcsturm.cc`, `csturm.h`, `ksolve.cc`)
+
+`solve` rounded the coefficients before it looked for the roots, so `x^3-3x+2=-10^(-20)` got two
+roots that do not exist. In real mode `numos_real_roots()` now isolates the roots in whole
+numbers by the method of Vincent, Akritas and Strzebonski.
+
+- The method follows `VAS_positive_roots` of `csturm.cc`, (C) B. Parisse, Institut Fourier, with
+  credits to A. G. Akritas and S. Kehagias, GPL-3.0-or-later; read in KhiCAS for Casio 1.4.9-57
+  (`zcsturm.cc`, 2022-04-27) and Giac 2.1.0 (`csturm.cc`, 2026-12-15). Written anew for NumOS:
+  bounds in bits instead of doubles, precision relative to the root, no recursion, a limit on the
+  work, and an unresolved interval is a failure.
+- After a failure `numos_proot()` answers, and the answer is not called complete.
+- The same function corrects quadratics whose square root was rounded, and composite polynomials
+  where the sign of a-sqrt(b) was lost.
+- Complex mode is unchanged: two close roots can still be wrong there.
+
+Tests of both parts: `tests/s31/giac_stage3_test.cpp`.
