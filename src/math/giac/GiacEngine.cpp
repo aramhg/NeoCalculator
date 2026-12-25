@@ -2870,6 +2870,30 @@ bool dependsOnNames(const giac::vecteur& equations, const std::vector<giac::gen>
     return false;
 }
 
+// Whether the two sides are two different numbers there: sqrt(ln(x)) = -1 gives e, where the
+// left side is 1. unsure: they differ, but not clearly more than the rounding.
+bool differ(const giac::gen& lhs, const giac::gen& rhs, bool& unsure, giac::context* ctx) {
+    std::complex<double> left, right;
+    if (!complexValue(lhs, left, ctx) || !complexValue(rhs, right, ctx)) {
+        unsure = true;
+        return false;
+    }
+    const double apart = std::abs(left - right), size = 1 + std::abs(left) + std::abs(right);
+    if (apart <= 1e-9 * size) return false;
+    const Measured l = measure(lhs, ctx), r = measure(rhs, ctx);
+    if (l.number && r.number && apart > 8 * (l.error + r.error)) return true;
+    unsure = true;
+    return false;
+}
+
+// A name that the equation does not have: c__4 in sin(x) = sqrt(1-cos(x)^2).
+bool hasOtherNames(const giac::gen& value, const giac::vecteur& known) {
+    const giac::vecteur names = giac::lidnt(value);
+    return std::any_of(names.begin(), names.end(), [&](const giac::gen& name) {
+        return !(name == giac::cst_pi) && std::find(known.begin(), known.end(), name) == known.end();
+    });
+}
+
 struct RawSolutionGroup {
     std::vector<giac::gen> values;
     std::vector<double> realOrder;
@@ -3290,6 +3314,10 @@ StructuredSolveResult runStructuredSolve(
 
         std::vector<RawSolutionGroup> normalized;
         normalized.reserve(raw.size());
+        giac::vecteur known;
+        for (const auto& equation : equationGens)
+            for (const auto& name : giac::lidnt(equation)) known.push_back(name);
+        bool dropped = false;
         for (const auto& rawItem : raw) {
             RawSolutionGroup group;
             bool excludedCandidate=false;
@@ -3306,6 +3334,16 @@ StructuredSolveResult runStructuredSolve(
                 result.status = MathEngineStatus::Unsupported;
                 result.setKind = SolutionSetKind::Unsupported;
                 result.diagnostic = "unsupported Giac system solution shape";
+                return result;
+            }
+
+            if (std::any_of(group.values.begin(), group.values.end(),
+                            [&](const giac::gen& value) { return hasOtherNames(value, known); })) {
+                result.status = MathEngineStatus::Unsupported;
+                result.setKind = SolutionSetKind::Unsupported;
+                result.groups.clear();
+                result.rawExactText.clear();
+                result.diagnostic = "Giac described the roots with a parameter of its own";
                 return result;
             }
 
@@ -3356,6 +3394,16 @@ StructuredSolveResult runStructuredSolve(
                         excludedCandidate=true;
                         break;
                     }
+                    // Not for numbers found by a search: they are near a root, not on it.
+                    if(!familyCandidate && std::none_of(vals.begin(),vals.end(),[](const giac::gen& v){return giac::has_num_coeff(v)||hasNames(v);}) &&
+                       !hasNames(lhs) && !hasNames(rhs)) {
+                        bool unsure=false;
+                        if(differ(lhs,rhs,unsure,ctx)) excludedCandidate=true;
+                        // Giac gave a number that is no root, so it may not have them all.
+                        if((excludedCandidate||unsure) && result.coverage==SolveCoverage::Finite)
+                            result.coverage=SolveCoverage::Searched;
+                        if(excludedCandidate)break;
+                    }
                     if(familyCandidate && (giac::is_undef(lhs) || giac::is_undef(rhs) || !exactEquivalent(lhs,rhs,ctx))) {
                         result.status=MathEngineStatus::Unsupported;
                         result.setKind=SolutionSetKind::Unsupported;
@@ -3365,14 +3413,16 @@ StructuredSolveResult runStructuredSolve(
                     }
                 }
             }
-            if(excludedCandidate)continue;
+            if(excludedCandidate){dropped=true;continue;}
             for (auto& value : group.values)
                 if (!inOwnMode(value)) return tooComplex();
             // The search can also find a complex root: x^x = 0.1.
             if (policy == SolveDomainPolicy::RealOnly &&
                 std::any_of(group.values.begin(), group.values.end(),
-                            [&](const giac::gen& value) { return clearlyComplex(value, ctx); }))
+                            [&](const giac::gen& value) { return clearlyComplex(value, ctx); })) {
+                dropped = true;
                 continue;
+            }
 
             for (auto& value : group.values) {
                 try {
@@ -3461,6 +3511,17 @@ StructuredSolveResult runStructuredSolve(
                 group.values.push_back(std::move(solution));
             }
             result.groups.push_back(std::move(group));
+        }
+        // The text of the answer does not name what was dropped from it.
+        if (dropped) {
+            result.rawExactText = "list[";
+            for (const auto& group : result.groups) {
+                std::string one;
+                for (const auto& value : group.values) one += (one.empty() ? "" : ",") + value.exactText;
+                if (result.rawExactText.back() != '[') result.rawExactText += ',';
+                result.rawExactText += variables.size() == 1 ? one : "[" + one + "]";
+            }
+            result.rawExactText += ']';
         }
         result.status = MathEngineStatus::Ok;
         result.setKind = result.groups.empty()?SolutionSetKind::NoSolution:SolutionSetKind::Solutions;

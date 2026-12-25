@@ -1299,7 +1299,9 @@ void rootsAreChecked() {
         {"ln(x)+ln(x-1)", "ln(2)", "2 "}, {"ln(x-3)+ln(x)", "ln(4)", "4 "}, {"ln(x^2)", "0", "-1 1 "}, {"ln(x)", "ln(0-2)", ""},
         {"ln(x)", "ln(2*x+1)", ""}, {"ln(x-1)*(x+5)", "0", "2 "}, {"log(x)", "log(2*x+1)", ""}, {"sqrt(x)", "sqrt(2*x+1)", ""},
         {"sqrt(x-3)*(x-2)", "0", "3 "}, {"asin(x)*(x-2)", "0", "0 "}, {"frac(1,sqrt(x))", "frac(1,sqrt(2*x+1))", ""},
-        {"sqrt(x-1)+sqrt(1-x)", "0", "1 "}, {"sqrt(x^2-2)", "0", "-sqrt(2) sqrt(2) "}, {"ln(abs(x))", "ln(2*x+1)", "-1/3 "},
+        {"sqrt(x-1)+sqrt(1-x)", "0", "1 "},
+        {"sqrt(ln(x))", "0-1", ""}, {"(x+1)*ln(x)", "0", "1 "}, {"x*sqrt(x-1)", "0", "1 "}, {"(x-1)*asin(x-3)", "0", "3 "},
+        {"(x+2)*sqrt(x)*sqrt(x)", "0", "0 "}, {"(x-1)*sqrt(x-5)", "2*(x-1)", "9 "}, {"sqrt(x-3)*sqrt(x-5)", "0", "5 "}, {"sqrt(x^2-2)", "0", "-sqrt(2) sqrt(2) "}, {"ln(abs(x))", "ln(2*x+1)", "-1/3 "},
         // only reals
         {"x^3", "1", "1 "}, {"x^4", "1", "-1 1 "}, {"x^2+x+1", "0", ""}, {"asin(x)", "2", ""}, {"e^x", "0-1", ""}, {"sin(x)", "2", ""}};
     for (const auto& one : all) {
@@ -1336,6 +1338,14 @@ void rootsAreChecked() {
     const auto family = roots({{"sin(x)", "a"}}, {"x"});
     check(!family.set || family.set->kind != S::Periodic || family.result.completeness != Completeness::Complete,
           "S3-07: sin(x) = a needs a condition on a: " + family.all);
+    // Giac gives numbers that are no roots: they are left out, also in the text.
+    for (const char* f : {"sqrt(ln(x))", "sqrt(sin(x))", "sqrt(tan(x))"}) {
+        const auto found = roots({{f, "0-1"}}, {"x"});
+        check(found.all.empty() && found.result.completeness != Completeness::Complete &&
+              (!found.set || found.set->exactText == "list[]"), std::string("S3-07: no root of ") + f + " = -1: " + found.all);
+    }
+    const auto own = roots({{"sin(x)", "sqrt(1-cos(x)^2)"}}, {"x"});
+    check(own.result.diagnostics.code != MathErrorCode::None && own.all.empty(), "S3-07: no parameter of Giac: " + own.all);
     // One answer is not the one for every a, so it is never complete, and "none" is not said.
     const struct { const char *left, *right, *roots; } general[] = {
         {"a*x", "1", "1/a "}, {"x^2", "a", "-sqrt(a) sqrt(a) "}, {"sqrt(x)", "a", "a^2 "}, {"ln(a*x)", "0", "1/a "},
