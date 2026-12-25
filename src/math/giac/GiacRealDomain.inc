@@ -5,6 +5,11 @@
 // of the interval, and a piece that decides nothing is halved. Real is a proof. What
 // cannot be proven, such as an unknown function or a radicand that touches 0 at a place
 // that no double holds, is Unknown.
+//
+// The proof trusts only what IEEE 754 defines: + - * / sqrt and remainder of doubles,
+// rounded to nearest, and their neighbours. Nothing defines how exact sin, exp or pow of
+// a library are, and not every library has a true fma. So sin and exp are bounded by their
+// series here, the inverse functions by these, and the library only offers a first guess.
 
 enum class RealDomainCheck : uint8_t { Real, Complex, Unknown };
 
@@ -68,6 +73,12 @@ double added(double a, double b, bool upward) {
     const double part = sum - a, rest = (a - (sum - part)) + (b - part);
     return rest == 0 ? sum : outward(sum, upward);
 }
+Range between(double lo, double hi) {
+    Range out;
+    out.lo = lo;
+    out.hi = hi;
+    return out;
+}
 Range add(const Range& a, const Range& b) {
     Range out = joined(a, b);
     out.lo = added(a.lo, b.lo, false);
@@ -84,13 +95,27 @@ Range negated(Range a) {
     return a;
 }
 
+// Is a*b, rounded to p, exact? By Dekker, without fma. Only for numbers whose halves and
+// their products are neither lost nor too large.
+bool exactProduct(double a, double b, double p) {
+    const auto medium = [](double v) { return std::fabs(v) > 1e-120 && std::fabs(v) < 1e120; };
+    if (!medium(a) || !medium(b)) return false;
+    const auto split = [](double v, double& high, double& low) {
+        const double c = 134217729.0 * v;   // 2^27 + 1
+        high = c - (c - v);
+        low = v - high;
+    };
+    double ah, al, bh, bl;
+    split(a, ah, al);
+    split(b, bh, bl);
+    return ((ah * bh - p) + ah * bl + al * bh) + al * bl == 0;
+}
 double multiplied(double a, double b, bool upward) {
     if (a == 0 || b == 0) return 0;   // beside an infinity too: that is only a limit
     const double product = a * b;
     if (std::isinf(product))
         return std::isinf(a) || std::isinf(b) ? product : overflowed(product > 0, upward);
-    // The rest of a very small product is lost, so it only looks exact.
-    if (std::fabs(product) > 1e-280 && std::fma(a, b, -product) == 0) return product;
+    if (exactProduct(a, b, product)) return product;
     const double out = outward(product, upward);
     return (a > 0) == (b > 0) ? std::max(out, 0.0) : std::min(out, 0.0);
 }
@@ -119,7 +144,7 @@ Range inverse(const Range& a) {
         if (std::isinf(v)) return 0.0;
         const double q = 1 / v;
         if (std::isinf(q)) return overflowed(q > 0, upward);
-        return std::fma(q, v, -1) == 0 ? q : outward(q, upward);
+        return exactProduct(q, v, 1) ? q : outward(q, upward);
     };
     out.lo = a.hi == 0 ? -kInf : one(a.hi, false);
     out.hi = a.lo == 0 ? kInf : one(a.lo, true);
@@ -128,24 +153,129 @@ Range inverse(const Range& a) {
     return out;
 }
 
-// A rising function of the library, which can be wrong in its last digits, with values
-// from least to most. exact: are these a place and its exact value?
-template <class F, class Exact>
-Range rising(const Range& a, F f, Exact exact, double least = -kInf, double most = kInf) {
-    const auto at = [&](double x, bool upward) {
-        const double y = f(x);
-        if (std::isinf(y) && std::isfinite(x)) return overflowed(y > 0, upward);
-        if (!std::isfinite(y) || std::isinf(x) || exact(x, y)) return y;
-        return std::clamp(outward(y, upward, 4), least, most);
-    };
-    Range out = a;
-    out.lo = at(a.lo, false);
-    out.hi = at(a.hi, true);
-    return std::isnan(out.lo) || std::isnan(out.hi) ? anything(a) : out;
+// ── Functions of one double ─────────────────────────────────────────────
+
+Range piRange() { return between(kPi, outward(kPi, true)); }
+
+// 1 + z/(k*(k+1)) * (1 + z/((k+2)*(k+3)) * ...) for z from -3 to 3: with z = -x^2 it is
+// sin(x)/x from k = 2. What is left out after 14 factors is below 1e-25.
+Range oddSeries(const Range& z) {
+    Range sum = between(1 - 1e-15, 1 + 1e-15);
+    for (int k = 28; k >= 2; k -= 2)
+        sum = add(between(1, 1), multiply(multiply(z, inverse(between(k * (k + 1), k * (k + 1)))), sum));
+    return sum;
 }
+Range sineOf(const Range& x) { return multiply(x, oddSeries(negated(multiply(x, x)))); }   // |x| < 1.7
+
+Range expOf(double x) {
+    if (x == 0) return between(1, 1);
+    if (x < -745) return between(0, x == -kInf ? 0 : std::numeric_limits<double>::denorm_min());
+    if (x > 709.79) return between(x == kInf ? kInf : kMost, kInf);
+    constexpr double kLn2 = 0x1.62e42fefa39efp-1;   // the double below ln(2)
+    const double k = std::round(x / kLn2);
+    const Range rest = add(between(x, x), negated(multiply(between(k, k), between(kLn2, outward(kLn2, true)))));
+    // |rest| < 0.4, so what is left out is below 1e-29.
+    Range sum = between(1 - 1e-15, 1 + 1e-15);
+    for (int n = 20; n >= 1; --n)
+        sum = add(between(1, 1), multiply(multiply(rest, inverse(between(n, n))), sum));
+    const auto scaled = [&](double v, bool upward) {
+        const double out = std::ldexp(v, int(k));
+        if (std::isinf(out)) return overflowed(true, upward);
+        return out < 1e-300 ? std::max(0.0, outward(out, upward)) : out;   // rounded there
+    };
+    return between(scaled(sum.lo, false), scaled(sum.hi, true));
+}
+
+// Where a rising function has the value y, from a guess that is moved until f shows that
+// the place is between the two ends. least and most: ends that need no proof.
 template <class F>
-Range risingExactAt(double exactAt, const Range& a, F f, double least = -kInf, double most = kInf) {
-    return rising(a, f, [&](double x, double) { return x == exactAt; }, least, most);
+Range placeOf(double y, double guess, F f, double least, double most) {
+    if (std::isfinite(guess))
+        for (double off = 1e-15 * (1 + std::fabs(guess)); off < 1e-2; off *= 4) {
+            const double lo = std::max(least, guess - off), hi = std::min(most, guess + off);
+            if ((lo == least || f(lo).hi <= y) && (hi == most || f(hi).lo >= y)) return between(lo, hi);
+        }
+    return between(least, most);
+}
+Range lnOf(double x) {
+    if (x == 1) return between(0, 0);
+    if (x == 0 || std::isinf(x)) return x == 0 ? between(-kInf, -kInf) : between(kInf, kInf);
+    return placeOf(x, std::log(x), expOf, -kInf, kInf);
+}
+Range sinhOf(double x) {
+    if (x == 0 || std::isinf(x)) return between(x, x);
+    if (std::fabs(x) < 1.5) return multiply(between(x, x), oddSeries(multiply(between(x, x), between(x, x))));
+    const Range e = expOf(x);
+    return multiply(add(e, negated(inverse(e))), between(0.5, 0.5));
+}
+Range coshOf(double x) {
+    if (x == 0 || std::isinf(x)) return x == 0 ? between(1, 1) : between(kInf, kInf);
+    const Range e = expOf(std::fabs(x));
+    Range out = multiply(add(e, inverse(e)), between(0.5, 0.5));
+    out.lo = std::max(out.lo, 1.0);
+    return out;
+}
+Range tanhOf(double x) {
+    if (x < 0) return negated(tanhOf(-x));
+    if (x == 0) return between(0, 0);
+    if (x > 20) return between(outward(1, false), 1);
+    Range out = multiply(sinhOf(x), inverse(coshOf(x)));
+    out.hi = std::min(out.hi, 1.0);
+    return out;
+}
+Range asinhOf(double x) {
+    if (x == 0 || std::isinf(x)) return between(x, x);
+    return placeOf(x, std::asinh(x), sinhOf, -kInf, kInf);
+}
+Range acoshOf(double x) {   // from 1
+    if (x == 1 || std::isinf(x)) return x == 1 ? between(0, 0) : between(kInf, kInf);
+    return placeOf(x, std::acosh(x), coshOf, 0, kInf);
+}
+Range atanhOf(double x) {   // from -1 to 1
+    if (x == 0) return between(0, 0);
+    if (std::fabs(x) == 1) return between(x * kInf, x * kInf);
+    const Range one = between(1, 1), at = between(x, x);
+    const Range ratio = multiply(add(one, at), inverse(add(one, negated(at))));
+    return multiply(between(lnOf(ratio.lo).lo, lnOf(ratio.hi).hi), between(0.5, 0.5));
+}
+Range asinOf(double x) {   // from -1 to 1
+    if (x < 0) return negated(asinOf(-x));
+    if (x == 0) return between(0, 0);
+    const double most = piRange().hi / 2;
+    return x == 1 ? between(kPi / 2, most)
+                  : placeOf(x, std::asin(x), [](double v) { return sineOf(between(v, v)); }, 0, most);
+}
+Range acosOf(double x) {
+    if (x == 1) return between(0, 0);
+    Range out = add(multiply(piRange(), between(0.5, 0.5)), negated(asinOf(x)));
+    out.lo = std::max(out.lo, 0.0);
+    return out;
+}
+Range atanOf(double x) {   // asin(x/sqrt(1+x^2)), checked with tan
+    if (x < 0) return negated(atanOf(-x));
+    if (x == 0) return between(0, 0);
+    const double most = piRange().hi / 2;
+    if (std::isinf(x)) return between(kPi / 2, most);
+    const auto tangent = [](double v) {
+        const Range quarter = multiply(piRange(), between(0.5, 0.5)), at = between(v, v);
+        const Range cosine = sineOf(add(quarter, negated(at)));
+        return cosine.lo > 0 ? multiply(sineOf(at), inverse(cosine)) : between(0, kInf);
+    };
+    return placeOf(x, std::atan(x), tangent, 0, most);
+}
+Range sqrtOf(double x) {
+    const double y = std::sqrt(x);
+    if (y == 0 || std::isinf(y) || exactProduct(y, y, x)) return between(y, y);
+    return between(outward(y, false), outward(y, true));
+}
+
+// f of a range, for a rising function f of one double.
+template <class F>
+Range rising(const Range& a, F f) {
+    Range out = a;
+    out.lo = f(a.lo).lo;
+    out.hi = f(a.hi).hi;
+    return std::isnan(out.lo) || std::isnan(out.hi) ? anything(a) : out;
 }
 
 // The part of a range where a function is real. If all of it is outside, the function is
@@ -171,7 +301,8 @@ Range sineOfTurns(const Range& v) {
         if (std::fabs(part) == 0.5) return part * 2;
         // Measured from the nearest place where it is 0, for the error of pi.
         const double near = std::fabs(part) <= 0.5 ? part : (part > 0 ? 1 : -1) - part;
-        return std::clamp(outward(std::sin(kPi * near), upward, 8), -1.0, 1.0);
+        const Range sine = sineOf(multiply(piRange(), between(near, near)));
+        return std::clamp(upward ? sine.hi : sine.lo, -1.0, 1.0);
     };
     const auto has = [&](double place) { return place + 2 * std::ceil((v.lo - place) / 2) <= v.hi; };
     if (!has(-0.5)) {
@@ -197,10 +328,21 @@ Range absolute(const Range& a) {
 }
 // n above 0. The base is not below 0.
 Range raised(const Range& base, double n) {
-    return rising(base, [&](double x) { return std::pow(x, n); },
-                  [&](double x, double y) {
-                      return x == 0 || x == 1 || n == 1 || (n == 2 && y > 1e-280 && std::fma(x, x, -y) == 0);
-                  }, 0);
+    const bool whole = n == std::floor(n) && n < 1e9;
+    return rising(base, [&](double x) {
+        if (x == 0 || x == 1 || std::isinf(x)) return between(x, x);
+        if (!whole) {
+            // n itself can be a rounded fraction.
+            const Range power = multiply(lnOf(x), between(outward(n, false), outward(n, true)));
+            return between(expOf(power.lo).lo, expOf(power.hi).hi);
+        }
+        Range out = between(1, 1), square = between(x, x);
+        for (unsigned long left = (unsigned long)n; left; left >>= 1) {
+            if (left & 1) out = multiply(out, square);
+            if (left > 1) square = multiply(square, square);
+        }
+        return out;
+    });
 }
 
 // ── The function ────────────────────────────────────────────────────────
@@ -328,7 +470,7 @@ private:
             case giac::_ZINT: {
                 const giac::gen v = giac::evalf_double(g, 1, _ctx);
                 if (v.type != giac::_DOUBLE_) return node(Op::Unknown);
-                return constant(outward(v._DOUBLE_val, false), outward(v._DOUBLE_val, true));
+                return constant(outward(v._DOUBLE_val, false, 2), outward(v._DOUBLE_val, true, 2));
             }
             case giac::_FRAC: {
                 const int top = inside(g._FRACptr->num), bottom = inside(g._FRACptr->den);
@@ -461,10 +603,7 @@ private:
         Range half;
         half.lo = half.hi = 0.5;
         const auto turns = [&] {
-            Range pi;
-            pi.lo = kPi;
-            pi.hi = outward(kPi, true);
-            return multiply(a, inverse(pi));
+            return multiply(a, inverse(piRange()));
         };
         switch (n.op) {
             case Op::Add: return fold(add);
@@ -517,15 +656,14 @@ private:
             case Op::Sqrt: {
                 const Range x = within(a, 0, kInf);
                 if (x.state != State::Real) return x;
-                return rising(x, [](double v) { return std::sqrt(v); },
-                              [](double v, double y) { return v == 0 || (v > 1e-280 && std::fma(y, y, -v) == 0); }, 0);
+                return rising(x, sqrtOf);
             }
             case Op::Ln: {
                 const Range x = within(a, 0, kInf);
-                return x.state == State::Real ? risingExactAt(1, x, [](double v) { return std::log(v); }) : x;
+                return x.state == State::Real ? rising(x, lnOf) : x;
             }
             case Op::Exp: {
-                Range out = risingExactAt(0, a, [](double v) { return std::exp(v); }, 0);
+                Range out = rising(a, expOf);
                 out.loOpen = out.loOpen || out.lo == 0;   // it is never 0
                 return out;
             }
@@ -536,21 +674,21 @@ private:
             case Op::Asin: case Op::Acos: {
                 const Range x = within(a, -1, 1);
                 if (x.state != State::Real) return x;
-                if (n.op == Op::Asin) return risingExactAt(0, x, [](double v) { return std::asin(v); });
-                return risingExactAt(-1, negated(x), [](double v) { return std::acos(-v); }, 0);
+                if (n.op == Op::Asin) return rising(x, asinOf);
+                return rising(negated(x), [](double v) { return acosOf(-v); });
             }
-            case Op::Atan: return risingExactAt(0, a, [](double v) { return std::atan(v); });
-            case Op::Sinh: return risingExactAt(0, a, [](double v) { return std::sinh(v); });
-            case Op::Cosh: return risingExactAt(0, absolute(a), [](double v) { return std::cosh(v); }, 1);
-            case Op::Tanh: return risingExactAt(0, a, [](double v) { return std::tanh(v); }, -1, 1);
-            case Op::Asinh: return risingExactAt(0, a, [](double v) { return std::asinh(v); });
+            case Op::Atan: return rising(a, atanOf);
+            case Op::Sinh: return rising(a, sinhOf);
+            case Op::Cosh: return rising(absolute(a), coshOf);
+            case Op::Tanh: return rising(a, tanhOf);
+            case Op::Asinh: return rising(a, asinhOf);
             case Op::Acosh: {
                 const Range x = within(a, 1, kInf);
-                return x.state == State::Real ? risingExactAt(1, x, [](double v) { return std::acosh(v); }, 0) : x;
+                return x.state == State::Real ? rising(x, acoshOf) : x;
             }
             case Op::Atanh: {
                 const Range x = within(a, -1, 1);
-                return x.state == State::Real ? risingExactAt(0, x, [](double v) { return std::atanh(v); }) : x;
+                return x.state == State::Real ? rising(x, atanhOf) : x;
             }
             case Op::Abs: return absolute(a);
             case Op::Sign: return steps([](double v) { return double((v > 0) - (v < 0)); });
