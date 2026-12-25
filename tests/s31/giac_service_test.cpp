@@ -383,6 +383,27 @@ Roots roots(std::vector<std::pair<const char*, const char*>> equations, std::vec
 }
 
 // GIAC-05: a very small number is not 0, and 0 is not a very small number.
+// GIAC-18: Simplify of two nested roots of numbers did not end when no simpler form is there.
+void rootsOfNumbers() {
+    for (const auto& [f, form] : {
+             std::pair("1*sqrt(5+sqrt(5))+2*sqrt(5-3*sqrt(5))", ""), std::pair("sqrt(8-sqrt(3))+sqrt(5)+1", ""),
+             std::pair("5*sqrt(7+3*sqrt(2))+2*sqrt(7-3*sqrt(2))", ""), std::pair("sqrt(2-sqrt(7))+3*sqrt(6-sqrt(7))", ""),
+             std::pair("sqrt(2+sqrt(3))+sqrt(2-sqrt(3))", "sqrt(6)"), std::pair("sqrt(2+sqrt(2))*sqrt(2-sqrt(2))", "sqrt(2)"),
+             std::pair("sqrt(3+sqrt(2))*sqrt(3-sqrt(2))", "sqrt(7)"), std::pair("sqrt(3+2*sqrt(2))+sqrt(5)", "sqrt(2)+sqrt(5)+1"),
+             std::pair("sqrt(3+sqrt(5))*(sqrt(10)-sqrt(2))", "4"), std::pair("sin(frac(2*pi,5))", "")}) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto r = run(TransformOp{AlgebraTransform::Simplify, ex(f)});
+        const auto* v = std::get_if<Values>(&r.payload);
+        const std::string text = v ? v->items[0].exactText : "";
+        check(v && (*form ? text == form : text.size() < 60), std::string("simplified ") + f + ": " + text + told(r));
+        check(std::chrono::steady_clock::now() - start < std::chrono::seconds(10), std::string("it ends: ") + f);
+    }
+    const auto area = run(IntegralOp{ex("sqrt(abs(x-sqrt(2)))"), "x", ex("1"), ex("2")});
+    const auto* v = std::get_if<Values>(&area.payload);
+    check(v && std::fabs(std::strtod(v->items[0].approximateText.c_str(), nullptr) - 0.476617998258) < 1e-9,
+          "the area of sqrt(abs(x-sqrt(2))): " + (v ? v->items[0].approximateText : told(area)));
+}
+
 // GIAC-17: a root of a square is an absolute value, also inside of an integral.
 void rootsOfSquares() {
     for (const auto& [f, form] : {std::pair("sqrt(x+1-2*sqrt(x))", "abs(sqrt(x)-1)"),
@@ -1135,6 +1156,7 @@ int main() {
         nestedDeeply();
         smallNumbers();
         rootsOfSquares();
+        rootsOfNumbers();
         nestedRootsCrash();
         nestedRootsEnd();
         transforms();

@@ -1428,9 +1428,55 @@ bool algebraic(const giac::gen& g, int depth = 0) {
                        function == giac::at_division || function == giac::at_binary_minus;
     return known && algebraic(g._SYMBptr->feuille, depth + 1);
 }
+// The number under a square root.
+const giac::gen& underRoot(const giac::gen& root) {
+    const giac::gen& inner = root._SYMBptr->feuille;
+    return root._SYMBptr->sommet == giac::at_pow ? inner._VECTptr->front() : inner;
+}
+bool rationalSquare(const giac::gen& g) {
+    const giac::gen n = g.type == giac::_FRAC ? g._FRACptr->num * g._FRACptr->den : g;
+    return (n.type == giac::_INT_ || n.type == giac::_ZINT) && giac::is_perfect_square(n);
+}
+
+// Is there a simpler form of sqrt(A) with sqrt(B), or with a sqrt(s) of its own?
+// With A=a+b*sqrt(r) and B=c+d*sqrt(r) only if A*B is the square of such a number, and for
+// a product of the two if A*B is rational. Beside sqrt(s) only if sqrt(A) itself is
+// simpler, which is so when a^2-b^2*r is a square.
+bool relatedRoots(const giac::gen& g, const std::vector<giac::gen>& roots, giac::context* ctx) {
+    std::vector<const giac::gen*> nested;
+    for (const auto& root : roots)
+        if (nestedRoots(root) > 1) nested.push_back(&root);
+    std::vector<giac::gen> inside;
+    collectRoots(underRoot(*nested[0]), inside);
+    if (inside.size() != 1) return false;
+    const giac::gen& inner = inside[0];
+    const giac::gen r = underRoot(inner);
+    // p+q*sqrt(r), first A and then A*B
+    giac::gen p(1), q(0);
+    for (const auto* root : nested) {
+        giac::gen a, b;
+        if (!giac::is_linear_wrt(underRoot(*root), inner, b, a, ctx)) return false;
+        const giac::gen product = p * a + q * b * r;
+        q = giac::ratnormal(p * b + q * a, ctx);
+        p = giac::ratnormal(product, ctx);
+    }
+    const giac::gen norm = giac::ratnormal(p * p - q * q * r, ctx);
+    if (!rationalSquare(norm)) return false;
+    if (nested.size() == 1) return true;
+    if (giac::is_zero(q, ctx) && !g.is_symb_of_sommet(giac::at_plus)) return true;
+    // (u+v*sqrt(r))^2 has u^2=(p+n)/2 or (p-n)/2, where n^2 is the norm
+    const giac::gen n = giac::sqrt(norm, ctx);
+    for (const auto& twice : {p + n, p - n}) {
+        const giac::gen square = giac::ratnormal(twice / giac::gen(2), ctx);
+        if (giac::is_zero(square, ctx) ? rationalSquare(giac::ratnormal(p / r, ctx)) : rationalSquare(square)) return true;
+    }
+    return false;
+}
+
 // The degree of that polynomial grows also with every nested root beside another. With a
-// free name sqrt(1+sqrt(x))+sqrt(2+sqrt(x)) never ends. Of numbers, three square roots
-// are quick: sqrt(2+sqrt(3))+sqrt(2-sqrt(3)) is sqrt(6). Three cube roots take seconds.
+// free name sqrt(1+sqrt(x))+sqrt(2+sqrt(x)) never ends. Three square roots of numbers are
+// quick when they are related: sqrt(2+sqrt(3))+sqrt(2-sqrt(3)) is sqrt(6). The others have
+// no simpler form, and many of them do not end. Three cube roots take seconds.
 bool rootsTooMany(const giac::gen& g, giac::context* ctx) {
     std::vector<giac::gen> roots;
     collectRoots(g, roots);
@@ -1441,6 +1487,7 @@ bool rootsTooMany(const giac::gen& g, giac::context* ctx) {
     if (degree > 8) return true;
     // In a logarithm even three square roots of numbers do not end.
     if (degree == 8 && !algebraic(g)) return true;
+    if (degree == 8 && nested <= 2 && !relatedRoots(g, roots, ctx)) return true;
     int budget = 4096;
     std::string name;
     // sqrt(1+x)*sqrt(1+sqrt(4+x)) has degree 8 too.
@@ -1470,6 +1517,8 @@ giac::gen simplifiedSafely(const giac::gen& g, giac::context* ctx) {
     if (!giac::lop(simple, giac::at_rootof).empty() && giac::lop(g, giac::at_rootof).empty()) return g;
     const Measured before = measure(g, ctx);
     if (!before.number) return simple;
+    // sin(2*pi/5) is sqrt(10+2*sqrt(5))/4 and not a root of numbers with 85 digits.
+    if (simple.print(ctx).size() > 2 * g.print(ctx).size() + 16) return g;
     const Measured after = measure(simple, ctx);
     return !after.number || std::abs(before.value - after.value) <= 8 * (before.error + after.error) ? simple : g;
 }
