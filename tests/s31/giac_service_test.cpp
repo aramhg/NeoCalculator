@@ -834,6 +834,21 @@ void calculus() {
     check(!area || area->items[0].exactText.find("infinity") != std::string::npos ||
               area->items[0].exactText == "undefined", "1/x^2 over 0 has no finite area: " +
               (area ? area->items[0].exactText : std::string()));
+    // GIAC-21: with abs() in it Giac looked for a limit, for half a minute and in vain.
+    {
+        const auto start = std::chrono::steady_clock::now();
+        const auto slope = run(DerivativeOp{ex("(3+(3+frac(1,3+abs(x+1)+x^2))^(frac(1,3)))^(frac(1,3))"), "x", ex("2")});
+        const auto* v = std::get_if<Values>(&slope.payload);
+        check(v && std::fabs(std::strtod((v->items[0].approximateText.empty() ? v->items[0].exactText
+                                                                              : v->items[0].approximateText).c_str(), nullptr) +
+                             0.000964687) < 1e-9, "a slope of nested cube roots with abs(): " + told(slope));
+        check(std::chrono::steady_clock::now() - start < std::chrono::seconds(10), "and it ends");
+        const auto at = [](const char* f, const char* x) { return run(DerivativeOp{ex(f), "x", ex(x)}); };
+        values(at("abs(x-1)", "3"), "1", nullptr, "right of the corner");
+        values(at("abs(x-1)", "0"), "-1", nullptr, "left of it");
+        refused(at("abs(x-1)", "1"), MathErrorCode::InvalidDomain, "in the corner");
+        values(at("x*abs(x)", "0"), "0", nullptr, "no corner");
+    }
     // GIAC-19: asin(-sqrt(2)/sqrt(2)) was a number beside -pi/2, with a part i.
     values(integral("sqrt(2-x^2)", "0-sqrt(2)", "sqrt(2)"), "pi", nullptr, "a half circle");
     values(integral("sqrt(3-x^2)", "0-sqrt(3)", "sqrt(3)"), "3*pi/2", nullptr, "a greater one");

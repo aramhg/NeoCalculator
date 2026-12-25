@@ -1867,6 +1867,27 @@ giac::gen compactNumber(const giac::gen& value, giac::context* ctx) {
     return value;
 }
 
+// Beside the point |u| is u or -u, unless u is 0 there.
+giac::gen withoutAbs(giac::gen g, const giac::gen& variable, const giac::gen& point, giac::context* ctx) {
+    for (int i = 0; i < 8; ++i) {   // the inner ones may come first
+        const giac::vecteur found = mergevecteur(giac::lop(g, giac::at_abs), giac::lop(g, giac::at_sign));
+        bool changed = false;
+        for (const auto& item : found) {
+            const giac::gen& inner = item._SYMBptr->feuille;
+            const Measured there = measure(giac::subst(inner, variable, point, false, ctx), ctx);
+            if (!there.number || there.value.imag() != 0 || std::fabs(there.value.real()) <= 1e-9 + 8 * there.error) continue;
+            int budget = kCalculusInputNodeBudget;
+            if (!smooth(inner, 0, budget)) continue;   // sqrt(x) can end there, abs() too
+            const giac::gen side(there.value.real() > 0 ? 1 : -1);
+            g = giac::subst(g, item, item._SYMBptr->sommet == giac::at_sign ? side : side * inner, false, ctx);
+            changed = true;
+            break;
+        }
+        if (!changed) break;
+    }
+    return g;
+}
+
 // undef where the function has no derivative.
 giac::gen derivativeAt(const giac::gen& function, const giac::gen& variable, const giac::gen& derivative,
                        const giac::gen& point, bool realOnly, giac::context* ctx) {
@@ -1888,7 +1909,8 @@ giac::gen derivativeAt(const giac::gen& function, const giac::gen& variable, con
     }
     const giac::gen value = at(derivative, point);
     int budget = kCalculusInputNodeBudget * 4;
-    const bool sure = smooth(function, 0, budget) && smooth(derivative, 0, budget);
+    const bool sure = smooth(withoutAbs(function, variable, point, ctx), 0, budget) &&
+                      smooth(withoutAbs(derivative, variable, point, ctx), 0, budget);
     if ((sure && finite(value)) || !isNumber(point, ctx)) return compactNumber(value, ctx);
 
     const giac::gen step(giac::identificateur("numos_step"));
