@@ -1250,6 +1250,12 @@ void erfiAsked() {
     const auto* c = std::get_if<Values>(&complex.payload);
     check(c && (c->items[0].approximateText + c->items[0].exactText).find("0.84270079") != std::string::npos,
           "S3-04: erfi(i) is i*erf(1): " + (c ? c->items[0].exactText + " " + c->items[0].approximateText : told(complex)));
+    for (const char* f : {"erfi(27)", "erfi(0-30)"}) {
+        const auto r = run(EvaluateOp{ex(f)});
+        const auto* v = std::get_if<Values>(&r.payload);
+        check(v && v->items[0].approximateText.empty() && !v->items[0].approximate && v->items[0].exact,
+              std::string("S3-04: only the exact form of ") + f + told(r));
+    }
     for (const char* f : {"erfi(100)", "erfi(0-100)", "erfi(frac(1,0))", "erfi(frac(0,0))", "erfi(10^400)"}) {
         const auto r = run(EvaluateOp{ex(f)});
         check(r.status != MathStatus::InternalError && !std::isfinite(number(r)), std::string("S3-04: no number for ") + f);

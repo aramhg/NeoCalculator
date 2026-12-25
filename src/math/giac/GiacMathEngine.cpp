@@ -212,7 +212,9 @@ Answer answer(Found value, const EvaluationContext& context, MathDiagnostics& di
         const bool adds = context.mode == AnswerMode::Approximate || value.tree.kind != K::Integer ||
                           value.exactText.size() > context.digits;
         put(value.tree, value.exactText, out.exact, out.exactText);
-        if (!exactOnly && adds && !value.approximateText.empty())
+        // erfi(27) is too large for a double, not infinite.
+        if (!exactOnly && adds && !value.approximateText.empty() &&
+            value.approximateText.find("infinity") == std::string::npos)
             put(value.approximateTree, value.approximateText, out.approximate, out.approximateText);
     }
     const auto& stored = out.exactText.empty() ? out.approximate : out.exact;
