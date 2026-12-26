@@ -385,3 +385,16 @@ Test: `multipleRootsBesideParameters()` in `tests/s31/giac_contract_test.cpp`.
 as `x`: stray memory, and a segfault once in some hundred runs. Test: `rootsBesideNames()` in
 `tests/s31/giac_contract_test.cpp` runs both places. The crash depends on the memory layout, so
 the test passes without the guard too.
+
+## The factor check and `rootof()` (`ksym2poly.cc`, `ksolve.cc`)
+
+`numos_differs()` counts a difference only where it is far above the rounding error of the
+terms, and where the root of a `rootof()` evaluates to a root (`numos_terms()`); else the
+product is kept. It refused the factorization of a linear expression for which `proot` gave no
+root, and `solve` went on without end. `solve` says that a root can be missing where the
+elimination finds nothing with irrational constants. Test: `rootsAfterElimination()` in
+`tests/s31/giac_contract_test.cpp`.
+
+In `solve`, `ext_factor()` merges the extensions in the old order (`kgausspol.cc`): in the new
+one a complex nested radical did not end. Tests: `complexNestedRadical()`,
+`shiftedRadicalQa()`.

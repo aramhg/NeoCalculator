@@ -12,6 +12,7 @@
 #include "math/api/MathApi.h"
 #include "math/giac/GiacEngine.h"
 
+#include <chrono>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -520,6 +521,51 @@ void rootsBesideNames() {
     }
 }
 
+// factor() refused a product whose rootof() doubles cannot evaluate, and solve() did not end.
+// Each has a root: a root, or an answer that is not complete, or an error.
+void rootsAfterElimination() {
+    for (const auto& [left, right] : std::vector<std::pair<std::string, std::string>>{
+             {"x+sqrt(x-7*sqrt(3))", "10^6*sqrt(2)+2+sqrt((10^6*sqrt(2)+2)-7*sqrt(3))"},
+             {"x+sqrt(x-10^12*sqrt(2))", "10^15*sqrt(5)+1+sqrt((10^15*sqrt(5)+1)-10^12*sqrt(2))"}}) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto r = engine().solveStructured({left, right}, "x", SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+        const auto taken = std::chrono::steady_clock::now() - start;
+        check(r.status != MathEngineStatus::Ok || r.setKind != SolutionSetKind::NoSolution ||
+                  r.coverage != SolveCoverage::Finite,
+              "no solution is not complete: " + left);
+        // 1 s and 7 s on a desktop.
+        check(taken < std::chrono::seconds(120), "ends: " + left);
+    }
+}
+
+// qa13: x = K is a root by construction, so "no solution, complete" is false. 3042c22e refused these.
+void shiftedRadicalQa() {
+    for (const std::string K : {"2*(10^12*sqrt(2))", "3*(10^12*sqrt(2))"}) {
+        const std::string c = "10^12*sqrt(2)";
+        const auto r = engine().solveStructured({"x+sqrt(x-" + c + ")", K + "+sqrt(" + K + "-" + c + ")"}, "x",
+                                                SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+        check(!(r.status == MathEngineStatus::Ok && r.setKind == SolutionSetKind::NoSolution &&
+                r.coverage == SolveCoverage::Finite),
+              "root x=" + K + " reported as no solution, complete");
+    }
+}
+
+// In complex mode these did not end. 3 s together on a desktop.
+void complexNestedRadical() {
+    const std::string K = "sqrt(10^18+1)+1/7";
+    std::vector<std::pair<std::string, std::string>> given{
+        {"x+sqrt(x-sqrt(10^18+1))", K + "+sqrt(" + K + "-sqrt(10^18+1))"}};
+    for (const std::string C : {"10^12*sqrt(2)", "10^8*sqrt(5)", "sqrt(2)/10^12"})
+        given.push_back({"x+sqrt(x-sqrt((" + C + ")^2+1)+" + C + ")", "3"});
+    const auto start = std::chrono::steady_clock::now();
+    for (const auto& [left, right] : given) {
+        const auto r = engine().solveStructured({left, right}, "x", SolveDomainPolicy::RealAndComplex, vpam::AngleMode::RAD);
+        check(r.status != MathEngineStatus::Ok || r.setKind == SolutionSetKind::NoSolution || !r.groups.empty(),
+              "answered: " + left);
+    }
+    check(std::chrono::steady_clock::now() - start < std::chrono::seconds(120), "complex nested radicals end");
+}
+
 void angles() {
     using vpam::AngleMode;
     auto& e = engine();
@@ -987,6 +1033,9 @@ int main() {
     multipleRootsBesideParameters();
     distinctRootsQa();
     rootsBesideNames();
+    rootsAfterElimination();
+    shiftedRadicalQa();
+    complexNestedRadical();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     std::fflush(stdout);
     std::_Exit(g_failed != 0);

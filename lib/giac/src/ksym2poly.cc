@@ -3523,6 +3523,104 @@ namespace giac {
     return rdiv(N,D);
   }
 
+  // NumOS: the value of g in doubles, and how large the terms are of which it is what is
+  // left: its rounding error is a small part of that. False: cannot tell.
+  static bool numos_terms(const gen & g,std::complex<double> & value,double & size,int depth,GIAC_CONTEXT){
+    if (depth>64)
+      return false;
+    if (g.type==_SYMB){
+      const unary_function_ptr & u=g._SYMBptr->sommet;
+      const gen & f=g._SYMBptr->feuille;
+      if (u==at_neg || u==at_inv || u==at_sqrt){
+	if (!numos_terms(f,value,size,depth+1,contextptr))
+	  return false;
+	const double v=std::abs(value);
+	if (u==at_neg)
+	  value=-value;
+	else if (u==at_inv){
+	  value=1.0/value;
+	  size=size/v/v;
+	}
+	else {
+	  value=std::sqrt(value);
+	  size=std::abs(value)*std::max(1.0,size/v);
+	}
+	return std::isfinite(size);
+      }
+      if ((u==at_plus || u==at_prod) && f.type==_VECT){
+	const bool sum=u==at_plus;
+	value=sum?0:1;
+	size=sum?0:1;
+	for (unsigned i=0;i<f._VECTptr->size();++i){
+	  std::complex<double> one;
+	  double large;
+	  if (!numos_terms((*f._VECTptr)[i],one,large,depth+1,contextptr))
+	    return false;
+	  if (sum){
+	    value+=one;
+	    size+=large;
+	  }
+	  else {
+	    value*=one;
+	    size*=large;
+	  }
+	}
+	return std::isfinite(size);
+      }
+      if (u==at_pow && f.type==_VECT && f._VECTptr->size()==2){
+	std::complex<double> n;
+	double large;
+	if (!numos_terms(f._VECTptr->front(),value,size,depth+1,contextptr) ||
+	    !numos_terms(f._VECTptr->back(),n,large,depth+1,contextptr))
+	  return false;
+	const double v=std::abs(value);
+	value=std::pow(value,n);
+	size=std::abs(value)*std::max(1.0,std::abs(n)*size/v);
+	return std::isfinite(size);
+      }
+      // A polynomial at a root: its terms can be 10^60 times what is left of them.
+      if (u==at_rootof && f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->front().type==_VECT && f._VECTptr->back().type==_VECT){
+	const gen theta=evalf_double(symbolic(at_rootof,gen(makevecteur(makevecteur(1,0),f._VECTptr->back()),f.subtype)),1,contextptr);
+	if (theta.type!=_DOUBLE_ && theta.type!=_CPLX)
+	  return false;
+	const std::complex<double> t=gen2complex_d(theta);
+	// proot() can give a number that is no root of these coefficients, as 1.9 for one
+	// whose roots are near 2400.
+	const vecteur & m=*f._VECTptr->back()._VECTptr;
+	std::complex<double> residual=0;
+	double terms=0;
+	for (unsigned i=0;i<m.size();++i){
+	  std::complex<double> one;
+	  double large;
+	  if (!numos_terms(m[i],one,large,depth+1,contextptr))
+	    return false;
+	  residual=residual*t+one;
+	  terms=terms*std::abs(t)+large;
+	}
+	if (!(std::abs(residual)<=1e-9*terms))
+	  return false;
+	const vecteur & p=*f._VECTptr->front()._VECTptr;
+	value=0;
+	size=0;
+	for (unsigned i=0;i<p.size();++i){
+	  std::complex<double> one;
+	  double large;
+	  if (!numos_terms(p[i],one,large,depth+1,contextptr))
+	    return false;
+	  value=value*t+one;
+	  size=size*std::abs(t)+large;
+	}
+	return std::isfinite(size);
+      }
+    }
+    const gen v=evalf_double(g,1,contextptr);
+    if (v.type!=_DOUBLE_ && v.type!=_CPLX)
+      return false;
+    value=gen2complex_d(v);
+    size=std::abs(value);
+    return std::isfinite(size);
+  }
+
   // NumOS: factor() must not return a product that differs from its input. The way back
   // from a factorization over roots of parameters can still give wrong coefficients. The
   // two are compared at three points; only where two differ, so that rounding next to a
@@ -3557,8 +3655,8 @@ namespace giac {
       vecteur values(vars.size());
       for (unsigned i=0;i<vars.size();++i)
 	values[i]=points[k]+0.4183*i;
-      gen v=subst(makevecteur(in,out),vars,values,false,contextptr);
-      v=evalf_double(v,1,contextptr);
+      const gen at=subst(makevecteur(in,out),vars,values,true,contextptr);
+      const gen v=evalf_double(at,1,contextptr);
       if (v.type!=_VECT || v._VECTptr->size()!=2)
 	continue;
       gen a=v._VECTptr->front(),b=v._VECTptr->back();
@@ -3566,8 +3664,18 @@ namespace giac {
 	continue;
       const std::complex<double> za=gen2complex_d(a),zb=gen2complex_d(b);
       const double scale=std::max(std::abs(za),std::abs(zb));
-      if (std::isfinite(scale) && std::abs(za-zb)>1e-6*scale)
-	++wrong;
+      if (std::isfinite(scale) && std::abs(za-zb)>1e-6*scale){
+	// Only a difference far above the rounding errors counts: the product of a linear
+	// factor with rootof() and coefficients near 10^65 is right, and -11 in doubles
+	// where it is -1415404. Refused, it left solve() on a path without end.
+	std::complex<double> unused;
+	double first,second;
+	if (at.type==_VECT && at._VECTptr->size()==2 &&
+	    numos_terms(at._VECTptr->front(),unused,first,0,contextptr) &&
+	    numos_terms(at._VECTptr->back(),unused,second,0,contextptr) &&
+	    std::abs(za-zb)>1e-9*(first+second))
+	  ++wrong;
+      }
     }
     return wrong>1;
   }

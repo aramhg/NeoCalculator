@@ -4518,6 +4518,8 @@ namespace giac {
     return false;
   }
 
+  int numos_solving=0; // set by solve() in ksolve.cc
+
   bool ext_factor(const polynome &p,const gen & e,gen & an,polynome & p_content,factorization & f,bool complexmode,gen & extra_div){
     if (e._EXTptr->type!=_VECT){
 #ifndef NO_STDEXCEPT
@@ -4559,7 +4561,9 @@ namespace giac {
       // NumOS: an extension of numbers is merged first. After the coefficients it left those
       // made of i and re behind in the old field, and factor(sqrt(3)*(x+1)*(x+i)) was 0.
       // With parameters in it the old order is kept: merged first, sqrt(pi) and i crash.
-      const bool late=e.type==_EXT && numos_parameters(*(e._EXTptr+1));
+      // In solve() too: merged first, the resultant of x+sqrt(x-sqrt(2*10^24+1)+10^12*sqrt(2))=3
+      // in complex mode did not end. factor() there is compared with its input all the same.
+      const bool late=e.type==_EXT && (numos_solving || numos_parameters(*(e._EXTptr+1)));
       if (e.type==_EXT && !late)
 	numos_merge(e,the_ext);
       // NumOS: twice, as a coefficient met before the last extension stayed outside the
@@ -5505,7 +5509,6 @@ namespace giac {
   // of degree 1 or 2 is the last factor, as the solver has its formula. A larger one is an
   // error, but in solve.
   // common_EXT() does not come here, it keeps its polynomial when no factor is found.
-  int numos_solving=0; // set by solve() in ksolve.cc
   static bool numos_ext_factor(const polynome &p,const gen & e,gen & an,polynome & p_content,factorization & f,bool complexmode,gen & extra_div){
     if (!ext_factor(p,e,an,p_content,f,complexmode,extra_div))
       return false;

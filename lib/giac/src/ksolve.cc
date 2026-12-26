@@ -1682,6 +1682,26 @@ namespace giac {
     return l;
   }
 
+  // Is there a constant inside that is no fraction, such as sqrt(5) or pi?
+  static bool numos_irrational(const gen & g,const gen & x){
+    if (g.type==_VECT){
+      for (const_iterateur it=g._VECTptr->begin(),itend=g._VECTptr->end();it!=itend;++it){
+	if (numos_irrational(*it,x))
+	  return true;
+      }
+      return false;
+    }
+    if (g==cst_pi)
+      return true;
+    if (g.type!=_SYMB)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    const bool whole=u==at_plus || u==at_prod || u==at_neg || u==at_inv ||
+      (u==at_pow && f.type==_VECT && f._VECTptr->size()==2 && is_integer(f._VECTptr->back()));
+    return (!whole && !contains(g,x)) || numos_irrational(f,x);
+  }
+
   static void solve_fracpow(const gen & e,const identificateur & x,const vecteur & eq,const vecteur & listvars,vecteur & fullres,int isolate_mode,GIAC_CONTEXT){
     vecteur equations(eq);
     if (e.type==_IDNT){
@@ -2665,6 +2685,11 @@ namespace giac {
 	  *logptr(contextptr) << gettext("Warning, solutions were not checked!") << "\n";
 	res=fullres;
       }
+      // NumOS: with such constants the elimination can find nothing where there is a root,
+      // or a rootof() whose numbers are wrong, as for x+sqrt(x-7*sqrt(3)) = a number made
+      // from a root of the equation
+      if (res.empty() && (fullres.empty() || !lop(fullres,at_rootof).empty()) && numos_irrational(e_check,x))
+	*logptr(contextptr) << gettext("A root can be missing, switching to approx. solutions") << "\n";
       purgenoassume(assumedvars,contextptr);
       return res;
     }
