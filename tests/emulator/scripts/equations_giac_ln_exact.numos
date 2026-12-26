@@ -1,5 +1,6 @@
 # GIAC-D01: a transcendental equation keeps its exact exponential solution.
 wait 200
+set_equations_complex_policy complex
 open_app Equations
 wait 60
 key ENTER

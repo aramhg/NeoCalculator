@@ -160,7 +160,7 @@
 // definimos aquí las tres variables con los mismos tipos (Config.h:77-79) y
 // los mismos valores por defecto que el firmware (main.cpp:31-33).
 // ════════════════════════════════════════════════════════════════════════════
-bool setting_complex_enabled  = true;
+bool setting_complex_enabled  = false;
 int  setting_decimal_precision = 10;
 bool setting_edu_steps         = false;
 uint8_t setting_brightness     = 96;

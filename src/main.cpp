@@ -28,7 +28,7 @@
 #include "Config.h"
 
 // ── Global CAS settings ─────────────────────────────────────────────
-bool setting_complex_enabled  = true;
+bool setting_complex_enabled  = false;
 int  setting_decimal_precision = 10;
 bool setting_edu_steps = false;
 #if NUMOS_PRODUCT_BOARD

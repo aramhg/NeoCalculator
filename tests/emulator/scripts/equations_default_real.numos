@@ -1,0 +1,22 @@
+# Real numbers are the default: a new device gives all solutions of sin(x)=1/2.
+wait 200
+set_angle_mode deg
+open_app Equations
+wait 60
+key ENTER
+key ENTER
+key sin
+key x
+key RIGHT
+key =
+key 1
+key FRAC
+key 2
+key RIGHT
+key ENTER
+key DOWN
+key DOWN
+key ENTER
+wait 180
+assert_equations_status ok
+assert_equations periodic count 2
