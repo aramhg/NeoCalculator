@@ -670,6 +670,38 @@ namespace giac {
   // NumOS: proot stops at fixed limits, made for roots near 1, and lost those of
   // x^3-x=10^15. Then all roots are improved together (Aberth), from circles whose sizes
   // are the slopes of the upper hull of the logarithms of the coefficients.
+  // NumOS: are there roots that doubles cannot tell apart, nearer to each other than 1000
+  // times their rounding error? A double root comes as a conjugate pair, dropped in real
+  // mode, or as two near values, so the answer must not be called complete. The values are
+  // left as they are: nothing here proves a multiple root, and one mean of two different
+  // roots was a number that is no root. w holds the coefficients.
+  static bool numos_close_roots(const vector<complex_double> & w,const vecteur & res,GIAC_CONTEXT){
+    const int n=int(res.size());
+    vector<complex_double> z(n);
+    vector<double> error(n);
+    for (int i=0;i<n;++i){
+      const gen x=evalf_double(re(res[i],contextptr),1,contextptr),y=evalf_double(im(res[i],contextptr),1,contextptr);
+      if (x.type!=_DOUBLE_ || y.type!=_DOUBLE_)
+	return false;
+      z[i]=complex_double(x._DOUBLE_val,y._DOUBLE_val);
+      complex_double value=0,slope=0;
+      double size=0;
+      for (unsigned k=0;k<w.size();++k){
+	slope=slope*z[i]+value;
+	value=value*z[i]+w[k];
+	size=size*std::abs(z[i])+std::abs(w[k]);
+      }
+      error[i]=(std::abs(value)+4e-16*size)/std::abs(slope);
+      if (!(error[i]<=1e-5*std::abs(z[i]))) // also where the slope is 0
+	error[i]=1e-5*std::abs(z[i]);
+      for (int j=0;j<i;++j){
+	if (std::abs(z[i]-z[j])<=1000*std::max(error[i],error[j]))
+	  return true;
+      }
+    }
+    return false;
+  }
+
   static vecteur numos_proot(const vecteur & v,bool complexmode,bool unsure,GIAC_CONTEXT){
     vecteur res=proot(v,epsilon(contextptr));
     if (is_undef(res))
@@ -750,6 +782,8 @@ namespace giac {
 	}
       }
     }
+    if (known && numos_close_roots(w,res,contextptr))
+      unsure=true;
     if (good<d || unsure) // the answer must not be called complete
       *logptr(contextptr) << gettext("Roots of a polynomial can be missing, switching to approx. solutions") << "\n";
     if (complexmode)
@@ -2811,7 +2845,12 @@ namespace giac {
     return res;
   }
 
+  extern int numos_solving; // kgausspol.cc
   vecteur solve(const gen & e,const identificateur & x,int isolate_mode,GIAC_CONTEXT){
+    struct in_solve_call {
+      in_solve_call(){ ++numos_solving; }
+      ~in_solve_call(){ --numos_solving; }
+    } const entered;
     ck_isolate_mode(isolate_mode,x,contextptr);
     if (is_undef(e)) return vecteur(0);
     gen expr(exp2pow(e,contextptr));//gen expr(e);

@@ -387,6 +387,10 @@ namespace giac {
       i=it->index.front();
       j=it->index.back();
       // cerr << nb*(na-i-1)+nb-j-1 << " " << na*nb << endl;
+      // NumOS: a remainder can keep a degree of na or nb or more, and was written outside
+      // of v: simplify((cos(pi/10)+pi)^4) ended the program.
+      if (i<0 || i>=na || j<0 || j>=nb)
+	return false;
       v[nb*(na-i-1)+nb-j-1]=it->value;
     }
     return true;
@@ -793,6 +797,14 @@ namespace giac {
   // common_EXT will return a new algebraic extension 
   // (suitable to be an extptr+1)
   // and will modify a and b to be ext of the returned common_EXT
+  static bool numos_in_parameters(const gen & pmin){
+    for (const_iterateur it=pmin._VECTptr->begin(),itend=pmin._VECTptr->end();it!=itend;++it){
+      if (it->type==_POLY)
+	return true;
+    }
+    return false;
+  }
+
   gen common_EXT(gen & a,gen & b,const vecteur * l,GIAC_CONTEXT){
     if (a==b)
       return a;
@@ -840,6 +852,17 @@ namespace giac {
       return res;
     }
     // reduce extension degree by factorizing b__VECT over Q[a]
+    // NumOS: the factorization below can meet coefficients of another field and come back
+    // here. With parameters, as sqrt(pi) beside sqrt(2), the gcd then grows without end:
+    // partfrac(1/((x-sqrt(pi))*(x^2-sqrt(2)))) ended the program.
+    static int depth=0;
+    struct in_factorization {
+      in_factorization(){ ++depth; }
+      ~in_factorization(){ --depth; }
+    };
+    if (depth && (numos_in_parameters(a__VECT) || numos_in_parameters(b__VECT)))
+      throw std::runtime_error("root of an extension with parameters");
+    const in_factorization entered;
     polynome p(poly12polynome(*b__VECT._VECTptr));
     polynome p_content(p.dim);
     factorization f;
@@ -932,6 +955,16 @@ namespace giac {
     if (!trouve && !is_undef(racine_max)){ // select root for b
       // now eval each factor over racine_max and choose the one with
       // minimal absolute value
+      // NumOS: with parameters in a but none in b there are no names for
+      // them, and r2sym() below read past its variables: u^(1/4)-u^(1/3) with
+      // pi in u ended the program. No factor is known to be the right one.
+      if (!innerdim){
+	const_iterateur a_it=a__VECT._VECTptr->begin(),a_itend=a__VECT._VECTptr->end();
+	for (;a_it!=a_itend;++a_it){
+	  if (a_it->type==_POLY)
+	    throw std::runtime_error("root of an extension with parameters");
+	}
+      }
       double min_abs=0;
       for (;f_it!=f_itend;++f_it){
 	vecteur vtmp(polynome2poly1(f_it->fact));

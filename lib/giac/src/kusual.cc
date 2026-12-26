@@ -1307,6 +1307,30 @@ double my_atan(double arg) {
     return oldres;
   }
 
+  // sqrt(a+b*sqrt(c)) as a sum of two roots, a and b rational, c an integer.
+  // NumOS: one function for sqrt() and ^(1/2). The second had its own copy without the
+  // negative case, and (sqrt(3)-2)^(1/2) was i*(sqrt(2)+sqrt(6))/2.
+  bool numos_denest_sqrt(const gen & e,gen & res,GIAC_CONTEXT){
+    vecteur v=lvar(e);
+    if (v.size()!=1 || !v.front().is_pow() || v.front()._SYMBptr->feuille[1]!=plus_one_half || !is_integer(v.front()._SYMBptr->feuille[0]))
+      return false;
+    gen a,b,c=v.front()._SYMBptr->feuille[0];
+    if (!is_linear_wrt(e,v.front(),b,a,contextptr) || (!is_integer(a) && a.type!=_FRAC) || (!is_integer(b) && b.type!=_FRAC))
+      return false;
+    gen d=a*a-b*b*c;
+    if (!is_positive(d,contextptr))
+      return false;
+    d=sqrt(d,contextptr);
+    if (!is_integer(d) && d.type!=_FRAC)
+      return false;
+    // Both halves are negative with a, and i*i would change the sign of the second one.
+    if (is_strictly_positive(-a,contextptr))
+      res=cst_i*(sqrt((d-a)/2,contextptr)-sign(b,contextptr)*sqrt((-a-d)/2,contextptr));
+    else
+      res=sqrt((a+d)/2,contextptr)+sign(b,contextptr)*sqrt((a-d)/2,contextptr);
+    return true;
+  }
+
   gen sqrt(const gen & e,GIAC_CONTEXT){
     // if (abs_calc_mode(contextptr)==38 && do_lnabs(contextptr) &&!complex_mode(contextptr) && (e.type<=_POLY || e.type==_FLOAT_) && !is_positive(e,contextptr)) return gensizeerr(contextptr);
     if (!escape_real(contextptr) && !complex_mode(contextptr) && (e.type<=_POLY ) && !is_positive(e,contextptr)) return gensizeerr(contextptr);
@@ -1418,22 +1442,10 @@ double my_atan(double arg) {
     if (e.is_inv())
       return inv(sqrt(e._SYMBptr->feuille,contextptr),contextptr);
     if (e.type==_SYMB){
+      gen denested;
+      if (numos_denest_sqrt(e,denested,contextptr))
+	return denested;
       vecteur v=lvar(e);
-      if (v.size()==1 && v.front().is_pow() && v.front()._SYMBptr->feuille[1]==plus_one_half && is_integer(v.front()._SYMBptr->feuille[0])){
-	gen a,b,c=v.front()._SYMBptr->feuille[0];
-	if (is_linear_wrt(e,v.front(),b,a,contextptr) && (is_integer(a) ||a.type==_FRAC) && (is_integer(b) || b.type==_FRAC)){
-	  gen d=a*a-b*b*c;
-	  if (is_positive(d,contextptr)){
-	    d=sqrt(d,contextptr);
-	    if (is_integer(d) || d.type==_FRAC){
-	      // NumOS: both halves are negative with a, and i*i would change the sign of the second one
-	      if (is_strictly_positive(-a,contextptr))
-		return cst_i*(sqrt((d-a)/2,contextptr)-sign(b,contextptr)*sqrt((-a-d)/2,contextptr));
-	      return sqrt((a+d)/2,contextptr)+sign(b,contextptr)*sqrt((a-d)/2,contextptr);
-	    }
-	  }
-	}
-      }
       for (unsigned i=0;i<v.size();++i){
 	gen vi=v[i];
 	if (vi.is_symb_of_sommet(at_cos)){
