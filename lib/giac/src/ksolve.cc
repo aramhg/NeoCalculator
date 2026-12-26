@@ -1701,6 +1701,16 @@ namespace giac {
       return;
     }
     // old code with Groebner basis
+    // NumOS: gsolve() can come back here with the same roots inside, as for
+    // u^(3/2)-u with u=x^3-sqrt(2)*x-1, until the stack is full.
+    static int numos_depth=0;
+    struct numos_nested {
+      numos_nested(){ ++numos_depth; }
+      ~numos_nested(){ --numos_depth; }
+    } nested;
+    // Thrown in spite of NO_STDEXCEPT: a return would look like "no solution".
+    if (numos_depth>16)
+      throw std::runtime_error("solving fractional powers does not end");
     equations.push_back(e);      
     int evalf_after=approx_mode(contextptr)?1:0;
     vecteur res=gsolve(equations,listvars,complex_mode(contextptr),evalf_after,contextptr);

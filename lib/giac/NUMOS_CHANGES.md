@@ -268,3 +268,24 @@ numbers by the method of Vincent, Akritas and Strzebonski.
 - Complex mode is unchanged: two close roots can still be wrong there.
 
 Tests of both parts: `tests/s31/giac_stage3_test.cpp`.
+
+## Equations that ended the program in the solver (`ksym2poly.cc`, `kgausspol.cc`, `ksolve.cc`)
+
+Three causes, all in equations with fractional powers of a polynomial `u` with pi, e or roots
+of numbers in it. Each is refused now with an error, so that no answer says "no solution".
+The factorizations and the elimination behind them are not repaired. `setsizeerr()` does
+nothing under `NO_STDEXCEPT`, therefore `std::runtime_error` is thrown directly.
+
+- `factor()` over an algebraic extension with pi inside builds expressions whose leaves are
+  its own polynomials, and `gcd()` of two of them goes to `rationalgcd()`. They have no
+  variables there, became polynomials of no variable, and adding one to another read through a
+  null pointer: `sqrt(u)-u^(1/3)=0` with `u=x^2+100*sqrt(pi)`. `rationalgcd()` refuses such
+  arguments. A returned error value was taken for the gcd, and `factor()` did not end.
+- `factor()` can also leave terms without exponents in a polynomial of 3 variables;
+  `degree()` in `mulpoly()` read them through a null pointer: `sqrt(u)+abs(u)=0` with
+  `u=sqrt(2)*x^3-pi*x+e`. `mulpoly()` refuses them.
+- `solve_fracpow()` called itself through `gsolve()` until the stack was full, about 2000
+  levels: `u^(3/2)-x^3-sqrt(2)*x-1=0` with `u=x^3-sqrt(2)*x-1`. It stops after 16.
+
+Tests: `gcdOfInternalForm()` in `tests/s31/giac_contract_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.

@@ -589,6 +589,17 @@ namespace giac {
   }
 
 
+  // Has a term no exponents, as a polynomial of no variable added to one of some?
+  static bool numos_malformed(const polynome & p){
+    if (!p.dim)
+      return false;
+    for (vector< monomial<gen> >::const_iterator it=p.coord.begin();it!=p.coord.end();++it){
+      if (it->index.begin()==it->index.end())
+	return true;
+    }
+    return false;
+  }
+
   // Fast multiplication using hash maps, might also use an int for reduction
   // but there is no garantee that res is smod-ed modulo reduce
   void mulpoly(const polynome & th, const polynome & other,polynome & res,const gen & reduce){
@@ -619,6 +630,11 @@ namespace giac {
       res=other;
       return ;
     }
+    // NumOS: factor() with roots and pi in the coefficients makes such a term, and
+    // degree() read its exponents through a null pointer. setsizeerr() does nothing
+    // under NO_STDEXCEPT.
+    if (numos_malformed(th) || numos_malformed(other))
+      throw std::runtime_error("malformed polynomial in a product");
     index_t d1=th.degree(),d2=other.degree(),d(th.dim);
     double d10,d20;
     if ( 0 && 

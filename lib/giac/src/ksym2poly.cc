@@ -25,6 +25,7 @@
 using namespace std;
 #include <fstream>
 #include <string>
+#include <stdexcept>
 #include "gen.h"
 #include "sym2poly.h"
 #include "usual.h"
@@ -3260,7 +3261,34 @@ namespace giac {
     }
     return r2sym(fg,l,contextptr);
   }
+  // Is a polynomial or an extension of the internal form inside an expression?
+  static bool numos_internal(const gen & g,int depth){
+    if (g.type==_POLY || g.type==_EXT || depth>64)
+      return true;
+    if (g.type==_SYMB)
+      return numos_internal(g._SYMBptr->feuille,depth+1);
+    if (g.type==_FRAC)
+      return numos_internal(g._FRACptr->num,depth+1) || numos_internal(g._FRACptr->den,depth+1);
+    if (g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i){
+	if (numos_internal((*g._VECTptr)[i],depth+1))
+	  return true;
+      }
+    }
+    return false;
+  }
+
   gen rationalgcd(const gen & a, const gen & b,GIAC_CONTEXT){
+    // NumOS: factor() over an extension with parameters, as for sqrt(x^2+100*sqrt(pi)),
+    // makes such expressions. They have no variables here: they became polynomials of
+    // no variable, and adding one to another read a null pointer. Nothing can be
+    // returned that is known to be right, so the calculation is given up.
+    if ((a.type==_SYMB || a.type==_FRAC) && numos_internal(a,0)
+	|| (b.type==_SYMB || b.type==_FRAC) && numos_internal(b,0)){
+      // Thrown in spite of NO_STDEXCEPT, under which setsizeerr() does nothing: an
+      // error value would be used as the gcd, and factor() would go on without end.
+      throw std::runtime_error("gcd of an expression in internal form");
+    }
     gen A,B,C,D;
     if (is_algebraic_program(a,A,B) && is_algebraic_program(b,C,D)){
       if (A==C)

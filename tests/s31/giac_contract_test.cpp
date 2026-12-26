@@ -741,6 +741,30 @@ void snapshots() {
     }
     std::filesystem::remove_all(folder);
 }
+// factor() over an extension with pi inside gave gcd() expressions of its own internal
+// polynomials: the program ended with a null pointer.
+void gcdOfInternalForm() {
+    const std::string u = "(x^2+100*sqrt(pi))";
+    for (const auto domain : {SolveDomainPolicy::RealOnly, SolveDomainPolicy::RealAndComplex}) {
+        const auto r = engine().solveStructured({"sqrt" + u + "-" + u + "^(1/3)", "0"}, "x", domain,
+                                                vpam::AngleMode::RAD);
+        // No root is real, the complex ones are not found: an error, never "no solution".
+        check(r.status != MathEngineStatus::Ok, "a factorization that cannot be done is refused");
+    }
+    // Another end of the program: the solver of fractional powers called itself.
+    const std::string w = "(x^3-sqrt(2)*x-1)";
+    const auto deep = engine().solveStructured({w + "^(3/2)-x^3-sqrt(2)*x-1", "0"}, "x",
+                                               SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+    check(deep.status != MathEngineStatus::Ok, "a solver that does not end is stopped");
+    // A third one: factor() multiplied a polynomial with terms that had no exponents.
+    const std::string v = "(sqrt(2)*x^3-pi*x+e)";
+    const auto bad = engine().solveStructured({"sqrt" + v + "+abs" + v, "0"}, "x",
+                                              SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+    check(bad.status != MathEngineStatus::Ok, "a malformed polynomial is refused");
+    check(engine().evaluate("factor(x^2-2*sqrt(2)*x+2)", vpam::AngleMode::RAD).exactText ==
+              "(x-sqrt(2))^2",
+          "factorization with a root after the refusal");
+}
 } // namespace
 
 int main() {
@@ -752,6 +776,7 @@ int main() {
     evaluations();
     sets();
     polynomials();
+    gcdOfInternalForm();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     std::fflush(stdout);
     std::_Exit(g_failed != 0);
