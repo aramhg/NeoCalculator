@@ -2151,10 +2151,11 @@ namespace giac {
     bool pole; // a denominator may be 0
     bool vague; // a pole or a factor 0 is only possible, not proven
     bool outside; // of the domain, for sure
+    bool upper; // take a radicand on the cut of the root as a negative number
     gen node; // the first part with such an end
     gen top; // of a rational function: its numerator in lowest terms, or 0
     const context * contextptr;
-    numos_bounds(const gen & x_,const gen & root_,const context * contextptr_):x(x_),root(root_),accuracy(8*epsilon(contextptr_)),edge(false),pole(false),vague(false),outside(false),contextptr(contextptr_){}
+    numos_bounds(const gen & x_,const gen & root_,const context * contextptr_):x(x_),root(root_),accuracy(8*epsilon(contextptr_)),edge(false),pole(false),vague(false),outside(false),upper(false),contextptr(contextptr_){}
     bool number() const { return root.type==_DOUBLE_ || root.type==_CPLX; }
     numos_known power(const gen & base,numos_box a,const gen & expo,const numos_box & p,bool strict,numos_box & res,int depth);
     numos_known find(const gen & g,bool strict,numos_box & res,int depth);
@@ -2257,6 +2258,9 @@ namespace giac {
 	return NUMOS_KNOWN;
       }
     }
+    // Rounding leaves an imaginary part around 0, and the root jumps there.
+    if (upper && !a.real() && a.high[0]<0 && a.zero(1))
+      a=numos_box(a.low[0],a.high[0]);
     numos_box l;
     if (!numos_ln(a,l))
       return NUMOS_UNKNOWN;
@@ -2541,6 +2545,16 @@ namespace giac {
       if (known==NUMOS_KNOWN && !box.zero())
 	return NUMOS_DOUBTFUL;
     }
+    // A rounded root of x^3+e*x^2+10^6=-3 is one of sqrt(x^3+e*x^2+10^6)=i*sqrt(3), where
+    // the radicand is on the cut. Shown, but not as proven; nothing is refuted this way.
+    if (known==NUMOS_UNKNOWN && !isreal && at.number()){
+      numos_bounds cut(at.x,at.root,contextptr);
+      cut.upper=true;
+      if (cut.find(e,false,box,0)==NUMOS_KNOWN && box.zero()){
+	numos_unproven(contextptr);
+	return NUMOS_ROOT;
+      }
+    }
     return known==NUMOS_KNOWN?NUMOS_ROOT:NUMOS_DOUBTFUL;
   }
 
@@ -2572,6 +2586,22 @@ namespace giac {
     if (!res && !known && !at.outside && !at.pole)
       numos_unproven(contextptr);
     return res;
+  }
+
+  // For a root with pi or e inside: is it proven that e is not 0 there, or not defined?
+  static bool numos_refuted(const gen & e,const gen & x,const gen & sol,GIAC_CONTEXT){
+    // Only for x under roots: what else drops these roots also marks the answer.
+    const vecteur vars=rlvarx(e,x);
+    for (unsigned i=0;i<vars.size();++i){
+      if (!(vars[i]==x || vars[i].is_symb_of_sommet(at_pow) || vars[i].is_symb_of_sommet(at_sqrt)))
+	return false;
+    }
+    // eval() makes -3 of (i*sqrt(3))^2, the bounds of the latter have an imaginary part.
+    const gen plain=eval(sol,1,contextptr);
+    numos_bounds at(x,plain,contextptr);
+    numos_box box;
+    const numos_known known=at.find(e,!complex_mode(contextptr),box,0);
+    return at.outside || (known==NUMOS_KNOWN && !box.zero());
   }
 
   // evalf of sqrt(10^30+1)-10^15 is wrong, its terms cancel. Such a root becomes a number.
@@ -2872,8 +2902,13 @@ namespace giac {
 	const_iterateur it=fullres.begin(),itend=fullres.end();
 	for (;it!=itend;++it){
 	  vecteur algv=alg_lvar(*it);
-	  if (!algv.empty() && algv.front().type==_VECT && !algv.front()._VECTptr->empty())
-	    res.push_back(*it);
+	  if (!algv.empty() && algv.front().type==_VECT && !algv.front()._VECTptr->empty()){
+	    // NumOS: not tested by upstream, and not all of them are roots
+	    // A list of several is left as it was: the check behind this one marks the
+	    // answer where it drops one of them, and a root can be missing from it.
+	    if (fullres.size()!=1 || !numos_refuted(e_check,x,*it,contextptr))
+	      res.push_back(*it);
+	  }
 	  else {
 #ifdef HAVE_LIBMPFR
 	    gen tmp=abs(_evalf(makesequence(subst(e_check,x,*it,false,contextptr),100),contextptr),contextptr);
@@ -2888,9 +2923,10 @@ namespace giac {
 		res.push_back(*it);
 	      continue;
 	    }
-	    if (small || ((tmp.type==_DOUBLE_ || tmp.type==_CPLX || is_undef(tmp)) && !is_zero(tmp,contextptr))){
+	    // NumOS: oo can be eval() making 0 of 10*sqrt(2)-4-10*sqrt(2) under a root
+	    if (small || is_inf(tmp) || ((tmp.type==_DOUBLE_ || tmp.type==_CPLX || is_undef(tmp)) && !is_zero(tmp,contextptr))){
 	      bool refuted=false;
-	      if (numos_is_root(e_check,x,*it,is_undef(tmp),small,doubt,contextptr,&refuted)){
+	      if (numos_is_root(e_check,x,*it,is_undef(tmp) || is_inf(tmp),small,doubt,contextptr,&refuted)){
 		res.push_back(numos_accurate(*it,x,contextptr));
 		continue;
 	      }

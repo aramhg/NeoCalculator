@@ -855,6 +855,37 @@ void rootOfBothSigns() {
                    {"76*10^(0-2)*sqrt(5)*x^3+13*10^23", "0", 3}});
 }
 
+// How many roots are shown with complex values, complete or not.
+void complexShown(const std::vector<std::tuple<const char*, const char*, size_t>>& all) {
+    for (const auto& [left, right, count] : all) {
+        const std::string text = std::string(left) + " = " + right + " with complex values";
+        inCopy(text, [&, left = left, right = right, count = count] {
+            auto with = context();
+            with.domain = SolveDomainPolicy::RealAndComplex;
+            const auto r = run(SolveOp{{{ex(left), ex(right)}}, {"x"}}, with);
+            const std::string got = text + ": " + shown(r);
+            if (g_verbose) std::printf("     %s\n", got.c_str());
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            check(set && set->groups.size() == count, std::to_string(count) + " roots: " + got);
+        });
+    }
+}
+
+// Roots that were not tested at all, or dropped as "oo" without a proof.
+void untestedRoots() {
+    complexCounts({{"frac(1,sqrt(x-sqrt(2)*10))", "frac(0-i,2)", 1}});
+    complexShown({{"frac(1,sqrt(x-sqrt(2)*10))", "frac(0-i,2)", 1}, {"frac(1,sqrt(x-e*10))", "frac(i,sqrt(3))", 0},
+                  {"sqrt(x-pi*10^15)", "i*sqrt(3)", 1}});
+    judge({{"sqrt(x-pi*10^15)", "i*sqrt(3)", none()}});
+}
+
+// The radicand of these is on the cut of the root, and rounding leaves it on either side.
+void rootsOnTheCut() {
+    complexShown({{"sqrt(x^3+e*x^2+10^6)", "i*sqrt(3)", 3}, {"sqrt(x^3+e*x+10^7)", "i*sqrt(3)", 3},
+                  {"sqrt(x^3+sqrt(2)*x^2+10^7)", "i*2", 3}, {"sqrt(x^4+x+10^4)", "i*2", 4},
+                  {"sqrt(x^3+e*x^2+10^6)", "0-i*sqrt(3)", 0}, {"sqrt(x^4+x+10^4)", "0-i*2", 0}});
+}
+
 // These stay whole and right, whatever is repaired above.
 void controls() {
     const Real third = kPi / 3;
@@ -1055,6 +1086,8 @@ int main(int argc, char** argv) {
     group("sqrt(1+sin(t)) in degrees", halfAngleInDegrees);
     group("real roots proven in whole numbers", provenRoots);
     group("a square root of a part of both signs taken as real", rootOfBothSigns);
+    group("a root with pi inside taken or dropped without a test", untestedRoots);
+    group("roots whose radicand is on the cut of the root", rootsOnTheCut);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("S3-T10 roots beside a break", besideBreaks);

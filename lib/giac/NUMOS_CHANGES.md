@@ -291,3 +291,19 @@ numbers by the method of Vincent, Akritas and Strzebonski.
 - Complex mode is unchanged: two close roots can still be wrong there.
 
 Tests of both parts: `tests/s31/giac_stage3_test.cpp`.
+
+## Candidates with pi or e, and radicands on the cut of a root (`ksolve.cc`)
+
+- Roots of equations with fractional powers that hold pi or e were not tested at all:
+  `sqrt(x-pi*10^15)=i*sqrt(3)` showed one in real mode, `1/sqrt(x-e*10)=i/sqrt(3)` one that is
+  none. `numos_refuted()` now drops those where the bounds prove that the equation is not 0 or
+  not defined, and only where there is one candidate and `x` is under roots and
+  powers alone.
+- A candidate where `eval()` gives `oo`, as for `1/sqrt(x-sqrt(2)*10)=-i/2` in complex mode,
+  was dropped in silence and the answer was "no solution". It is now tested like the others.
+- In complex mode a rounded root of `x^3+e*x^2+10^6=-3` leaves the radicand of
+  `sqrt(x^3+e*x^2+10^6)=i*sqrt(3)` on either side of the cut of the root. Such a root was
+  dropped. If the equation can be 0 with the radicand taken as negative, it is shown, and the
+  answer is not complete. Nothing is dropped as proven by this test.
+
+Tests: groups `untestedRoots` and `rootsOnTheCut` in `tests/s31/giac_stage3_test.cpp`.
