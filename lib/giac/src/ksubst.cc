@@ -2878,6 +2878,47 @@ namespace giac {
   static define_unary_function_eval (__expln2trig,&expln2trig,_expln2trig_s);
   define_unary_function_ptr5( at_expln2trig ,alias_at_expln2trig,&__expln2trig,0,true);
 
+  // NumOS: is there undef or an error anywhere in g?
+  static bool numos_has_undef(const gen & g){
+    if (is_undef(g))
+      return true;
+    if (g.type==_SYMB)
+      return numos_has_undef(g._SYMBptr->feuille);
+    if (g.type!=_VECT)
+      return false;
+    for (unsigned i=0;i<g._VECTptr->size();++i){
+      if (numos_has_undef((*g._VECTptr)[i]))
+	return true;
+    }
+    return false;
+  }
+
+  // NumOS: does g divide by a zero that does not look so, or take ln() of one? Then it has
+  // no value, and undef is the right answer.
+  static bool numos_zero_divisor(const gen & g,GIAC_CONTEXT){
+    if (g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i){
+	if (numos_zero_divisor((*g._VECTptr)[i],contextptr))
+	  return true;
+      }
+      return false;
+    }
+    if (g.type!=_SYMB)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    gen divisor(1);
+    if (u==at_inv || u==at_ln)
+      divisor=f;
+    else if (f.type==_VECT && f._VECTptr->size()==2){
+      if (u==at_division || (u==at_pow && is_strictly_positive(-f._VECTptr->back(),contextptr)))
+	divisor=u==at_division?f._VECTptr->back():f._VECTptr->front();
+    }
+    if (divisor.type==_SYMB && is_zero(simplify(divisor,contextptr),contextptr))
+      return true;
+    return numos_zero_divisor(f,contextptr);
+  }
+
   gen _simplify(const gen & args,GIAC_CONTEXT){
     if ( args.type==_STRNG && args.subtype==-1) return  args;
     gen var,res;
@@ -2928,6 +2969,11 @@ namespace giac {
 #endif
     if (!sub1.empty())
       res=subst(res,sub2,sub1,false,contextptr);
+    // NumOS: tsimplify() can give undef for an input that has a value: then the input is
+    // the answer
+    if (!ctrl_c && !interrupted && numos_has_undef(res) && !numos_has_undef(args) &&
+	!numos_zero_divisor(args,contextptr))
+      res=args;
     step_infolevel(st,contextptr);
     calc_mode(c,contextptr);
     if ( (c==1 || c==-38 || c==38) && !lop(res,at_rootof).empty())

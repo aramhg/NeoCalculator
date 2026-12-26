@@ -317,3 +317,15 @@ Not changed, and still in the angle unit with floats: `arg()` of a symbolic valu
 
 Tests: `argumentOfLogInDegrees()` in `tests/s31/giac_stage3_test.cpp`.
 GPL-3.0-or-later provenance is unchanged.
+
+## No `undef` from `simplify()` for a defined input (`ksubst.cc`)
+
+`tsimplify()` can give `undef` for a form that has a value, for example
+`abs(ln(pi*x)+1)`. `_simplify()` then returns its input, one element or side at a time for a
+list or an equation. An input that itself has `undef`, or that divides by (or takes `ln` of) a
+subexpression that simplifies to 0, keeps `undef`; so does an interrupted calculation.
+Which forms are simplified, and how, is unchanged. The input returned is the evaluated one,
+so a wrong value of the evaluator, such as `abs(ln(ln(x))+1)` for a symbolic `x`, shows.
+
+Tests: `simplifyKeepsDefinedInput()` in `tests/s31/giac_stage3_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.

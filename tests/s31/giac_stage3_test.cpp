@@ -789,6 +789,34 @@ void argumentOfLogInDegrees() {
         });
 }
 
+// tsimplify() gave undef for forms that have a value: then simplify() answers with the input.
+void simplifyKeepsDefinedInput() {
+    struct Case { const char* text; double value; };
+    const Case values[] = {{"subst(simplify(abs(ln(pi*x)+1)),x=3)", 3.243342174517509},
+                           {"subst(simplify(abs(ln(pi*x)+1)),x=-3)", 4.515403953368217},
+                           {"subst(simplify([abs(ln(pi*x)+1),x+x])[0],x=-3)", 4.515403953368217},
+                           {"subst(simplify([x+x,abs(ln(pi*x)+1)])[0],x=-3)", -6.0},
+                           {"subst(left(simplify(abs(ln(pi*x)+1)=x+x)),x=-3)", 4.515403953368217},
+                           {"subst(right(simplify(x+x=abs(ln(pi*x)+1))),x=-3)", 4.515403953368217}};
+    for (const Angle angle : {Angle::RAD, Angle::DEG}) {
+        for (const auto& one : values)
+            inCopy(one.text, [&] {
+                const auto r = GiacEngine::instance().evaluate(one.text, angle);
+                const std::string& shown = r.approximateText.empty() ? r.exactText : r.approximateText;
+                check(same(std::strtod(shown.c_str(), nullptr), one.value),
+                      std::string(one.text) + ": " + r.exactText.substr(0, 80) + " ~" + shown);
+            });
+        // These have no value: a zero that does not look so divides.
+        for (const std::string text : {"simplify(0/0)", "simplify((sqrt(8)-2*sqrt(2))/(sqrt(12)-2*sqrt(3)))",
+                                       "simplify(abs(ln(pi*x)+1)+0/0)",
+                                       "simplify([abs(ln(pi*x)+1),(sqrt(8)-2*sqrt(2))/(sqrt(12)-2*sqrt(3))])"})
+            inCopy(text, [&] {
+                const auto r = GiacEngine::instance().evaluate(text.c_str(), angle);
+                check(!r.ok(), text + ": " + r.exactText.substr(0, 80) + ", not refused");
+            });
+    }
+}
+
 // A series that cancels to nothing is also read by the logarithm: the program ends.
 void logOfEmptySeries() {
     for (const char* text : {"limit(ln(floor(x)-1),x,1,1)", "limit(ln((floor(x)-1)^2),x,1,1)",
@@ -1002,6 +1030,7 @@ int main(int argc, char** argv) {
     group("fixed limits that are left", fixedLimits);
     group("sqrt(1+sin(t)) in degrees", halfAngleInDegrees);
     group("im(ln(x)) in degrees", argumentOfLogInDegrees);
+    group("simplify() has no undef for a defined input", simplifyKeepsDefinedInput);
     group("a logarithm of a series that cancels to nothing", logOfEmptySeries);
     group("a failed expansion taken for a value", failedExpansion);
     group("controls", controls);
