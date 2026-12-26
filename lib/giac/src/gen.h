@@ -1145,6 +1145,7 @@ namespace giac {
   extern unsigned numos_lost; // parts that left the range so far
   gen numos_rescaled(const gen & g,const gen & evaled,const context * contextptr,unsigned before);
   gen numos_evalf(const gen & g,const context * contextptr); // evalf with it for every part
+  bool numos_vanishes(const gen & g,const context * contextptr); // |g| below the smallest double
   inline std::string print(const gen & e,context * contextptr){ return e.print(contextptr); }
   inline bool is_real(const gen & g,GIAC_CONTEXT){ return g.is_real(contextptr); }
   inline  bool is_cinteger(const gen & g){ return g.is_cinteger();}  ;

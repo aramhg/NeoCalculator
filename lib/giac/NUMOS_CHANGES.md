@@ -255,7 +255,10 @@ Known limits:
   before. Giac cannot be interrupted.
 - `1.5*10^400/10^399` is "too large", `e^1000/(10^400+1)` has no approximation.
 - A sum keeps its value beside a term that is below the range for certain, as
-  `1+e^(-1000)`. `x*e^(-1000)` and `e^(-1000)` have no decimal.
+  `1+2*e^(-1000)`: `numos_vanishes()` bounds its size through products, quotients, powers,
+  roots, `abs`, `exp`, `cosh`, `sin`, `cos` and `atan`. A term is left out when its
+  bound is 100 bits below the largest of the others. `realNumber()` of such a value is 0.
+  `x*e^(-1000)` and `e^(-1000)` have no decimal, nor has a list with such an entry.
 - `ksolve.cc` drops a root whose residual overflows: `sqrt(x^2+10^308)=x+1` has no root
   in the answer, nor with any constant from about 10^155. `GiacEngine.cpp` does not call
   such a result complete.

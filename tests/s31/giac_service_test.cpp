@@ -2192,6 +2192,32 @@ void tinyParts() {
     }
 }
 
+// The same term with a factor, as an integral from 0 to 1000 gives it, is as far below the
+// range. Before the repair these had a decimal; a list must not show "undef" for such a part.
+void tinyTermsWithFactors() {
+    for (const auto& [text, shown] : std::vector<std::pair<const char*, const char*>>{
+             {"1+2*e^(-1000)", "1.0"},
+             {"1-801*e^(-800)", "1.0"},
+             {"1+e^(-1000)*pi", "1.0"},
+             {"5+3/e^(800)", "5.0"},
+             {"int(x*e^(-x),x,0,1000)", "1.0"},
+             {"ln(2+3*e^(-800))", "0.69314718056"},
+             {"int(x^2*e^(-x),x,0,1000)", "2.0"},
+             {"int(e^(-x)*sin(x),x,0,1000)", "0.5"}}) {
+        const auto result = GiacEngine::instance().evaluateStructured(text, true, Angle::RAD);
+        check(result.base.approximateText == shown,
+              std::string("a term below the range with a factor ") + text + ": " + result.base.approximateText);
+    }
+    const auto list = GiacEngine::instance().evaluateStructured("[1.0,e^(-1000)]", true, Angle::RAD);
+    check(list.base.approximateText.find("undef") == std::string::npos,
+          std::string("a list with a part below the range: ") + list.base.approximateText);
+    // Pol(1, e^-1000) is r = 1, theta = 0 to every digit shown.
+    const auto polar = run(EvaluateOp{ex("Pol(1,e^(-1000))")}, context(Angle::RAD));
+    check(std::get_if<Values>(&polar.payload) != nullptr, "Pol(1,e^(-1000)) is refused" + told(polar));
+    const auto rectangular = run(EvaluateOp{ex("Rec(5,10^(-400))")}, context(Angle::RAD));
+    check(std::get_if<Values>(&rectangular.payload) != nullptr, "Rec(5,10^(-400)) is refused" + told(rectangular));
+}
+
 }  // namespace
 
 int main() {
@@ -2206,6 +2232,7 @@ int main() {
         longFractions();
         vanishedParts();
         tinyParts();
+        tinyTermsWithFactors();
         rootAtTheEndOfDoubles();
         eighthTurns();
         lostValues();

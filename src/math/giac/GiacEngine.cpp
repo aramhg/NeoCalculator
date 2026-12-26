@@ -1616,11 +1616,18 @@ giac::gen simplifiedParts(const giac::gen& g, giac::context* ctx, int depth = 0)
 }
 
 // Companion numeric form, only when it adds information.
+namespace {
+bool containsUndef(const giac::gen& g, int depth, int& budget);
+}
+
 static void approximateForm(const giac::gen& exact, giac::context* ctx, const std::string& exactText,
                             std::string& text, EngineResultNode* tree, bool* hasTree) {
     try {
         const giac::gen approx = giac::numos_evalf(exact, ctx);
         if (giac::is_undef(approx) || !finiteDoubles(approx)) return;
+        // Nor a list or a matrix in which an entry has no decimal.
+        int approxBudget = kTreeNodeBudget, exactBudget = kTreeNodeBudget;
+        if (containsUndef(approx, 0, approxBudget) && !containsUndef(exact, 0, exactBudget)) return;
         const PrintDigits digits(ctx);
         std::string printed = approx.print(ctx);
         if (printed == exactText) return;
@@ -3950,7 +3957,12 @@ std::optional<double> GiacEngine::realNumber(const std::string& exactText, vpam:
         const giac::gen parsed(exactText, _state->ctx);
         giac::gen value = withDoubles(parsed, _state->ctx);
         if (value.type != giac::_DOUBLE_ && !exactNumberTooLarge(parsed, _state->ctx))
-            value = giac::numos_evalf(parsed.eval(giac::eval_level(_state->ctx), _state->ctx), _state->ctx);
+        {
+            const giac::gen exact = parsed.eval(giac::eval_level(_state->ctx), _state->ctx);
+            value = giac::numos_evalf(exact, _state->ctx);
+            // 0 is the double nearest to e^-1000; a stored value or a point needs one.
+            if (value.type != giac::_DOUBLE_ && giac::numos_vanishes(exact, _state->ctx)) return 0.0;
+        }
         if (value.type == giac::_DOUBLE_ && std::isfinite(value._DOUBLE_val)) return value._DOUBLE_val;
     } catch (...) {
     }
