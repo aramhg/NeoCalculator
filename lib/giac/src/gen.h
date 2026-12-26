@@ -1140,8 +1140,10 @@ namespace giac {
   inline gen evalf_double(const gen & e,int level,const context * contextptr){ return e.evalf_double(level,contextptr); };
   // return true if g can be converted to a double or real or complex
   bool has_evalf(const gen & g,gen & res,int level,const context * contextptr);
-  // NumOS: evaled, or g calculated again if its value in doubles left their range on the way
-  gen numos_rescaled(const gen & g,const gen & evaled,const context * contextptr);
+  // NumOS: evaled, or g calculated again if its value in doubles left their range on the way,
+  // or undef if it cannot be had. before is numos_lost from before the parts of g.
+  extern unsigned numos_lost; // parts that left the range so far
+  gen numos_rescaled(const gen & g,const gen & evaled,const context * contextptr,unsigned before);
   gen numos_evalf(const gen & g,const context * contextptr); // evalf with it for every part
   inline std::string print(const gen & e,context * contextptr){ return e.print(contextptr); }
   inline bool is_real(const gen & g,GIAC_CONTEXT){ return g.is_real(contextptr); }
