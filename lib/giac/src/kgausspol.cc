@@ -4445,6 +4445,20 @@ namespace giac {
 
   static bool do_factor(const polynome &p,polynome & p_content,factorization & f,bool isprimitive,bool with_sqrt,bool complexmode,const gen & divide_an_by,gen & extra_div);
 
+  // NumOS: where the minimal polynomial of an extension is. common_EXT() rewrites one that
+  // is shared as an element of the new field, as (a^3+a)/6 for i; handed to it again, that
+  // element was overwritten by a, and i became a/6. The minimal polynomial is inside.
+  static gen & numos_minpoly(gen & g){
+    gen * p=&g;
+    for (;;){
+      if (p->type==_FRAC)
+	p=&p->_FRACptr->num;
+      if (p->type!=_EXT)
+	return *p;
+      p=p->_EXTptr+1;
+    }
+  }
+
   bool has_embedded_poly(const polynome & p){
     vector< monomial<gen> >::const_iterator it=p.coord.begin(),itend=p.coord.end();
     for (;it!=itend;++it){
@@ -4481,10 +4495,13 @@ namespace giac {
       }
       lcmdeno(*newp._POLYptr,bn);
       newp=bn*newp;
+      // NumOS: twice, as a coefficient met before the last extension stayed outside the
+      // common field, and factor(x^2+i*x+sqrt(2)/3) was 0.
+      for (int pass=0;pass<2;++pass)
       for (it=newp._POLYptr->coord.begin(),itend=newp._POLYptr->coord.end();it!=itend;++it){
 	if (it->value.type==_EXT){
 	  if (the_ext.type==_EXT){
-	    common_EXT(*(it->value._EXTptr+1),*(the_ext._EXTptr+1),0,context0);
+	    common_EXT(numos_minpoly(*(it->value._EXTptr+1)),*(the_ext._EXTptr+1),0,context0);
 	    the_ext=ext_reduce(the_ext);
 	    if (the_ext.type==_FRAC)
 	      the_ext=the_ext._FRACptr->num;
@@ -4495,7 +4512,7 @@ namespace giac {
       }
       if (e.type==_EXT){
 	gen ee=*(e._EXTptr+1);
-	common_EXT(ee,*(the_ext._EXTptr+1),0,context0);
+	common_EXT(numos_minpoly(ee),*(the_ext._EXTptr+1),0,context0);
 	the_ext=ext_reduce(the_ext);
 	if (the_ext.type==_FRAC)
 	  the_ext=the_ext._FRACptr->num;

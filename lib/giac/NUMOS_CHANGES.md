@@ -289,3 +289,18 @@ nothing under `NO_STDEXCEPT`, therefore `std::runtime_error` is thrown directly.
 
 Tests: `gcdOfInternalForm()` in `tests/s31/giac_contract_test.cpp`.
 GPL-3.0-or-later provenance is unchanged.
+
+## factor() over roots and i (`kgausspol.cc`)
+
+`ext_factor()` replaces `i` by the root of `x^2+1` and merges it with the extensions of the other
+coefficients into one field.
+
+- `common_EXT()` rewrites a minimal polynomial that is shared as an element of the new field.
+  Handed to it again it was overwritten by the generator, and `i` became `a/6`:
+  `factor(x^2+sqrt(2)*x+i)` was a factorization of another polynomial, and `solve` in complex
+  mode said "no solution". `numos_minpoly()` passes the minimal polynomial inside instead.
+- A coefficient met before the last extension was merged stayed outside the common field, so
+  `factor(x^2+i*x+sqrt(2)/3)` was 0. The merging runs twice.
+
+Test: `factorWithI()` in `tests/s31/giac_contract_test.cpp`. GPL-3.0-or-later provenance is
+unchanged.

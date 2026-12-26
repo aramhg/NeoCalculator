@@ -317,6 +317,33 @@ void polynomials() {
 }
 
 // Two modes in turn, through every call that takes one.
+// The text with x replaced: (13/10+7*i/10) and the like. No function name here has an x.
+std::string at(std::string text, const std::string& value) {
+    for (size_t i = text.find('x'); i != std::string::npos; i = text.find('x', i + value.size()))
+        text.replace(i, 1, value);
+    return text;
+}
+
+// factor() lost a part of i where an irrational coefficient stood before one with i, and
+// solve() then answered "no solution" in complex mode. With i first some gave factor() = 0.
+void factorWithI() {
+    for (const std::string p : {"x^2+sqrt(2)*x+i", "x^3+sqrt(2)*x^2+i", "x^2+sqrt(3)*x+i",
+                                "sqrt(2)*x^2+x+i", "x^2+sqrt(2)*x+sqrt(3)*i",
+                                "x^2+sqrt(2+sqrt(3))*x+i", "x^2+sqrt(2)/3*x+2*i", "x^2+i*x+sqrt(2)",
+                                "x^2+i*x+sqrt(2)/3", "x^2+i*x+sqrt(2+sqrt(3))", "x^2+i*sqrt(5)*x+sqrt(2)"}) {
+        const auto factored = engine().evaluate(("factor(" + p + ")").c_str(), vpam::AngleMode::RAD).exactText;
+        for (const std::string value : {"(13/10+7*i/10)", "(3/7)"}) {
+            const auto off = engine().realNumber(
+                "abs((" + at(factored, value) + ")-(" + at(p, value) + "))", vpam::AngleMode::RAD);
+            check(off && *off < 1e-8, "the factors of " + p + " multiply out: " + factored);
+        }
+    }
+    const auto r = engine().solveStructured({"x^2+sqrt(2)*x+i", "0"}, "x", SolveDomainPolicy::RealAndComplex,
+                                            vpam::AngleMode::RAD);
+    check(r.status == MathEngineStatus::Ok && r.setKind != SolutionSetKind::NoSolution,
+          "x^2+sqrt(2)*x+i has two roots: " + r.rawExactText);
+}
+
 void angles() {
     using vpam::AngleMode;
     auto& e = engine();
@@ -777,6 +804,7 @@ int main() {
     sets();
     polynomials();
     gcdOfInternalForm();
+    factorWithI();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     std::fflush(stdout);
     std::_Exit(g_failed != 0);
