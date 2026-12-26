@@ -769,6 +769,26 @@ void halfAngleInDegrees() {
            {"atan((1+tan(x))/(1-tan(x)))", "55", repeated({{10, 180}}), Angle::DEG}});
 }
 
+// im(ln(f)) is in radians in degrees too. It was 180*(floats)/pi, and simplify() did not end.
+void argumentOfLogInDegrees() {
+    const std::vector<std::pair<const char*, double>> all = {
+        {"subst(im(ln(x)),x=-2)", 3.141592653589793},
+        {"subst(im(ln(x)),x=3)", 0.0},
+        {"subst(abs(ln(x)+1),x=-2)", 3.568802568947665},
+        {"subst(im(ln(sqrt(x))),x=-4)", 1.5707963267948966},
+        {"subst(im(ln(x*x)),x=-2)", 0.0},
+        {"arg(-2)", 180.0},
+        {"subst(simplify(sqrt(ln(x)^2/(ln(x)^2+1))),x=3)", 0.7395172482756841},
+        {"subst(simplify(sqrt(1-1/(1+ln(x)^2))),x=3)", 0.7395172482756841}};
+    for (const auto& one : all)
+        inCopy(one.first, [&] {
+            const auto r = GiacEngine::instance().evaluate(one.first, Angle::DEG);
+            const std::string& shown = r.approximateText.empty() ? r.exactText : r.approximateText;
+            check(same(std::strtod(shown.c_str(), nullptr), one.second),
+                  std::string(one.first) + " in degrees: " + r.exactText.substr(0, 80) + " ~" + shown);
+        });
+}
+
 // A series that cancels to nothing is also read by the logarithm: the program ends.
 void logOfEmptySeries() {
     for (const char* text : {"limit(ln(floor(x)-1),x,1,1)", "limit(ln((floor(x)-1)^2),x,1,1)",
@@ -981,6 +1001,7 @@ int main(int argc, char** argv) {
     group("a root beside the end of a domain", besideDomainEnd);
     group("fixed limits that are left", fixedLimits);
     group("sqrt(1+sin(t)) in degrees", halfAngleInDegrees);
+    group("im(ln(x)) in degrees", argumentOfLogInDegrees);
     group("a logarithm of a series that cancels to nothing", logOfEmptySeries);
     group("a failed expansion taken for a value", failedExpansion);
     group("controls", controls);

@@ -303,3 +303,17 @@ Not changed: `limit()` of a product of `exp(-x)` and such a logarithm is still 0
 
 Tests: `logOfEmptySeries()` and `failedExpansion()` in `tests/s31/giac_stage3_test.cpp`.
 GPL-3.0-or-later provenance is unchanged.
+
+## `im(ln(f))` in degrees and grads (`kgen.cc`)
+
+`reim()` and `im()` took `im(ln(f))` from `arg(f)`, which answers in the angle unit. For a
+symbolic `f` it returned `180*(1.0-sign(f))*3.14...*0.5/pi`: 180 in place of pi for `f<0`,
+and floats on which `simplify(sqrt(ln(x)^2/(ln(x)^2+1)))` did not end. `numos_ln_im()` gives
+radians: `(1-sign(f))*pi/2` for a form that is real for real names, with the rules of `arg()`
+for a product and a rational power. Radians and `arg()` are unchanged.
+
+Not changed, and still in the angle unit with floats: `arg()` of a symbolic value, and
+`im(ln(f))` for any other `f`, such as `sqrt(x)-1`, `ln(x)` or a complex one.
+
+Tests: `argumentOfLogInDegrees()` in `tests/s31/giac_stage3_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.

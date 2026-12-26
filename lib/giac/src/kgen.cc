@@ -3387,6 +3387,72 @@ namespace giac {
     return tmp;
   }
 
+  // NumOS: is g real for every real value of its names? Not told by reim(), which gives
+  // sqrt(x) and x^pi no imaginary part.
+  static bool numos_real(const gen & g){
+    if (g.type==_INT_ || g.type==_ZINT || g.type==_DOUBLE_ || g.type==_FRAC)
+      return true;
+    if (g.type==_IDNT)
+      return !is_undef(g) && !is_inf(g);
+    if (g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i){
+	if (!numos_real((*g._VECTptr)[i]))
+	  return false;
+      }
+      return true;
+    }
+    if (g.type!=_SYMB)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    if (u==at_pow)
+      return f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->back().type==_INT_ && numos_real(f._VECTptr->front());
+    return (u==at_plus || u==at_prod || u==at_neg || u==at_inv || u==at_abs || u==at_sign || u==at_floor || u==at_ceil ||
+	    u==at_sin || u==at_cos || u==at_tan || u==at_atan || u==at_exp) && numos_real(f);
+  }
+
+  // NumOS: im(ln(f)) in radians, by the rules of arg() for a power and a product. False: not
+  // known for this f.
+  static bool numos_radians(const gen & f,gen & res,GIAC_CONTEXT){
+    if (numos_real(f)){
+      res=(1-sign(f,contextptr))*cst_pi_over_2;
+      return true;
+    }
+    if (f.type!=_SYMB || f._SYMBptr->feuille.type!=_VECT)
+      return false;
+    const vecteur & v=*f._SYMBptr->feuille._VECTptr;
+    if (f._SYMBptr->sommet==at_pow && v.size()==2 && (v[1].type==_INT_ || v[1].type==_FRAC)){
+      if (!numos_radians(v[0],res,contextptr))
+	return false;
+      res=_smod(makesequence(v[1]*res,cst_two_pi),contextptr);
+      return true;
+    }
+    if (f._SYMBptr->sommet!=at_prod)
+      return false;
+    gen sum,one;
+    int nonzero=0;
+    for (unsigned i=0;i<v.size();++i){
+      if (!numos_radians(v[i],one,contextptr))
+	return false;
+      if (!is_zero(one,contextptr)){
+	sum+=one;
+	++nonzero;
+      }
+    }
+    res=nonzero>1?_smod(makesequence(sum,cst_two_pi),contextptr):sum;
+    return true;
+  }
+
+  // im(ln(f)) is in radians in every angle mode. arg() answers in the angle unit, and of a
+  // symbolic f in degrees it gave 180*(1.0-sign(f))*3.14...*0.5/pi: wrong, as 180 is not pi,
+  // and simplify() did not end on its floats. Numbers and unknown forms stay with arg().
+  static gen numos_ln_im(const gen & f,GIAC_CONTEXT){
+    gen res;
+    if (!angle_radian(contextptr) && (f.type==_IDNT || f.type==_SYMB) && numos_radians(f,res,contextptr))
+      return res;
+    return arg(f,contextptr);
+  }
+
   static void symb_reim(const symbolic & s,gen & r,gen & i,GIAC_CONTEXT){
     unary_function_ptr u=s.sommet;
     gen f=s.feuille;
@@ -3606,7 +3672,7 @@ namespace giac {
     if (u==at_ln){ // FIXME?? might recurse
       if (do_lnabs(contextptr)){
 	r=ln(abs(f,contextptr),contextptr);
-	i=arg(f,contextptr);
+	i=numos_ln_im(f,contextptr);
       }
       else {
 	r=s; i=0;
@@ -3983,7 +4049,7 @@ namespace giac {
       }
     }
     if (u==at_ln)
-      return arg(f,contextptr);
+      return numos_ln_im(f,contextptr);
     gen r,i;
     symb_reim(s,r,i,contextptr);
     return i;
