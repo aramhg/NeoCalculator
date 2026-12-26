@@ -4002,6 +4002,9 @@ namespace giac {
     if (u==at_neg)
       return abs(f,contextptr);
     if (!complex_mode(contextptr)){ 
+      // NumOS: the real odd root has the sign of its radicand, abs() cannot be left out.
+      if (u==at_NTHROOT && f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->front().type==_INT_ && f._VECTptr->front().val%2)
+	return symbolic(u,makesequence(f._VECTptr->front(),abs(f._VECTptr->back(),contextptr)));
       if (u==at_ln)
 	return real_abs(s,contextptr);
       if (!has_i(s)){

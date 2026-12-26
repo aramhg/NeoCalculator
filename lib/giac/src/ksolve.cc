@@ -1607,6 +1607,10 @@ namespace giac {
 	  l.push_back(arg[0]);
 	  l.push_back(arg[1]);
 	  l.push_back(*it);
+	  // NumOS: the roots inside the radicand come first, as for a power below
+	  vecteur inside=lvarfracpow(arg[0]);
+	  if (!inside.empty())
+	    l=mergevecteur(inside,l);
 	}
 	continue;
       }
@@ -1616,6 +1620,10 @@ namespace giac {
 	  l.push_back(arg[1]);
 	  l.push_back(arg[0]);
 	  l.push_back(*it);
+	  // NumOS: the roots inside the radicand come first, as for a power below
+	  vecteur inside=lvarfracpow(arg[1]);
+	  if (!inside.empty())
+	    l=mergevecteur(inside,l);
 	}
 	continue;
       }

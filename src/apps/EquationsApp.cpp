@@ -998,7 +998,8 @@ bool EquationsApp::debugAssert(const std::string& expected) {
         const auto actual=debugSolutionExactText(value,index);
         if(actual.empty() || expectedValue.empty()) return false;
         const auto expression="simplify(("+actual+")-("+expectedValue+"))";
-        const auto residual=numos::GiacEngine::instance().evaluate(expression.c_str());
+        const auto residual=numos::GiacEngine::instance().evaluate(expression.c_str(),vpam::g_angleMode,
+            setting_complex_enabled?numos::SolveDomainPolicy::RealAndComplex:numos::SolveDomainPolicy::RealOnly);
         return residual.ok() && residual.exactText=="0";
     }
     if(kind=="substitution") {
@@ -1020,6 +1021,7 @@ bool EquationsApp::debugAssert(const std::string& expected) {
             return out;
         };
         auto& engine=numos::GiacEngine::instance();
+        const auto domain=setting_complex_enabled?numos::SolveDomainPolicy::RealAndComplex:numos::SolveDomainPolicy::RealOnly;
         for(int i=0;i<_numEquations;++i) {
             NodePtr lhs,rhs; std::string a,b,error;
             if(!splitAtEquals(_eqRowData[i],lhs,rhs) ||
@@ -1028,8 +1030,9 @@ bool EquationsApp::debugAssert(const std::string& expected) {
             // Test-only literal substitution BEFORE parsing/simplification:
             // authored denominator exclusions cannot disappear first.
             a=replaceIdentifiers(a); b=replaceIdentifiers(b);
-            if(!engine.evaluate(a.c_str()).ok() || !engine.evaluate(b.c_str()).ok()) return false;
-            const auto residual=engine.simplify(("("+a+")-("+b+")").c_str());
+            if(!engine.evaluate(a.c_str(),vpam::g_angleMode,domain).ok() ||
+               !engine.evaluate(b.c_str(),vpam::g_angleMode,domain).ok()) return false;
+            const auto residual=engine.simplify(("("+a+")-("+b+")").c_str(),vpam::g_angleMode,domain);
             if(!residual.ok() || residual.exactText!="0") return false;
         }
         return true;

@@ -327,10 +327,14 @@ public:
 #endif
 
     /// Plain Giac eval of one expression. No implicit simplification.
-    MathEngineResult evaluate(const char* expression, vpam::AngleMode angle = vpam::g_angleMode);
+    /// domain: with RealOnly, b^(p/q) with an exact fraction and q odd is the real root
+    /// also of a negative b; with RealAndComplex it is the principal value.
+    MathEngineResult evaluate(const char* expression, vpam::AngleMode angle = vpam::g_angleMode,
+                              SolveDomainPolicy domain = SolveDomainPolicy::RealOnly);
 
     /// Explicit simplify mode (giac _simplify on the parsed input).
-    MathEngineResult simplify(const char* expression, vpam::AngleMode angle = vpam::g_angleMode);
+    MathEngineResult simplify(const char* expression, vpam::AngleMode angle = vpam::g_angleMode,
+                              SolveDomainPolicy domain = SolveDomainPolicy::RealOnly);
 
     /**
      * GIAC-B01: plain evaluate() plus the structural result view. Same
@@ -339,7 +343,7 @@ public:
      * walk hit an internal limit — the textual result still stands.
      */
     StructuredEngineResult evaluateStructured(const char* expression, bool calculationPolicy = false,
-        vpam::AngleMode angle = vpam::g_angleMode);
+        vpam::AngleMode angle = vpam::g_angleMode, SolveDomainPolicy domain = SolveDomainPolicy::RealOnly);
 
     /**
      * Apply one typed algebraic transform to an already-authored expression.
@@ -347,7 +351,7 @@ public:
      */
     StructuredEngineResult transformStructured(
         AlgebraTransform operation, const char* expression,
-        vpam::AngleMode angle = vpam::g_angleMode);
+        vpam::AngleMode angle = vpam::g_angleMode, SolveDomainPolicy domain = SolveDomainPolicy::RealOnly);
 
     /**
      * Return exact Taylor coefficients [c0, ..., c_order] about `center`.
@@ -356,7 +360,7 @@ public:
      * truncated coefficient list.
      */
     StructuredEngineResult taylorStructured(const TaylorRequest& request,
-        vpam::AngleMode angle = vpam::g_angleMode);
+        vpam::AngleMode angle = vpam::g_angleMode, SolveDomainPolicy domain = SolveDomainPolicy::RealOnly);
 
     /**
      * GIAC-E01: execute one typed CalculusApp operation. Input length/tree and
@@ -366,7 +370,7 @@ public:
      */
     StructuredCalculusResult evaluateCalculusStructured(
         const CalculusRequest& request,
-        vpam::AngleMode angle = vpam::g_angleMode);
+        vpam::AngleMode angle = vpam::g_angleMode, SolveDomainPolicy domain = SolveDomainPolicy::RealOnly);
 
     /**
      * The same operations for the math API. The result is written for the angle mode of
@@ -431,7 +435,8 @@ public:
      * name has no value, and never the one from before.
      */
     MathEngineResult assign(const char* name, const char* valueExpression,
-                            vpam::AngleMode angle = vpam::g_angleMode);
+                            vpam::AngleMode angle = vpam::g_angleMode,
+                            SolveDomainPolicy domain = SolveDomainPolicy::RealOnly);
 
     /// Forgets a value that a name has in the context, so the name is free again.
     void release(const char* name);

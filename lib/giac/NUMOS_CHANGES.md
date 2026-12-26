@@ -307,3 +307,21 @@ Tests of both parts: `tests/s31/giac_stage3_test.cpp`.
   answer is not complete. Nothing is dropped as proven by this test.
 
 Tests: groups `untestedRoots` and `rootsOnTheCut` in `tests/s31/giac_stage3_test.cpp`.
+
+## Real odd roots of negative numbers
+
+For reals `b^(p/q)` with an odd `q` is the real root also of a negative `b`. The engine hands
+Giac `surd()` for it (`src/math/giac/GiacRealRoots.inc`); these places in Giac did not treat
+`surd`/`NTHROOT` as the real root:
+
+- `ksolve.cc`, `lvarfracpow()`: a `surd` inside a `surd` was not replaced by its own auxiliary
+  unknown, and `surd(surd(x,3)+1,5)=2` had "no solution".
+- `kalg_ext.cc`, `sturmsign()`: an odd root of a name was taken as positive, so
+  `abs(x^(1/3)+1)` lost its `abs` and `sign(x^(1/3))` was 1.
+- `kgen.cc`, `symb_abs()`: `abs(NTHROOT(n,b))` with an odd `n` is `NTHROOT(n,abs(b))`.
+- `kseries.cc`: limits and series replace `surd` by a principal power. Where the radicand is
+  negative at the point it is first written as `-surd(-b,n)` (`numos_mirror_surds()`).
+- `kintg.cc`: `surd2pow()` no longer logs its replacement, the text was taken for an error.
+
+Tests: group `odd roots of negative numbers` in `tests/s31/giac_stage3_test.cpp`, `calculus` in
+`tests/s31/giac_service_test.cpp`, `oddRoots` in `tests/s31/giac_contract_test.cpp`.

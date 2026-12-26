@@ -874,7 +874,7 @@ void realIntegrands(const Integral& integral) {
     is("1/(1+x^2)", "-infinity", "+infinity", "pi");
     is("1/x^2", "1", "+infinity", "1");
     // Giac makes x of it before it integrates, but the root is complex below 0.
-    complex("(x^3)^(frac(1,3))", "0-1", "1");
+    real("(x^3)^(frac(1,3))", "0-1", "1", 0);   // x for every real x
     real("sqrt(x-x)", "0", "1", 0);
     // Complex only beyond the 1000 that stood for infinity before.
     is("sqrt(5000-x)/(1+x^4)", "0", "+infinity", "complex");
@@ -906,8 +906,26 @@ void calculus() {
     refused(d("abs(x)+x", "0"), MathErrorCode::InvalidDomain, "nor abs(x)+x");
     refused(d("sqrt(x^2)", "0"), MathErrorCode::InvalidDomain, "nor sqrt(x^2)");
     refused(d("sqrt(x)", "0"), MathErrorCode::InvalidDomain, "nor sqrt(x)");
-    for (const char* f : {"x^(frac(3,2))", "x*sqrt(x)", "x^(frac(5,2))", "x^(frac(4,3))"})
+    for (const char* f : {"x^(frac(3,2))", "x*sqrt(x)", "x^(frac(5,2))"})
         refused(d(f, "0"), MathErrorCode::InvalidDomain, std::string("not real on the left: ") + f);
+    const auto close = [](const MathResult& r, double wanted, const std::string& what) {
+        const auto* v = std::get_if<Values>(&r.payload);
+        const std::string text = !v ? "" : v->items[0].approximateText.empty() ? v->items[0].exactText
+                                                                              : v->items[0].approximateText;
+        // "1/12" has no decimals beside it
+        const size_t slash = text.find('/');
+        double got = text.empty() ? NAN : std::strtod(text.c_str(), nullptr);
+        if (slash != std::string::npos) got /= std::strtod(text.c_str() + slash + 1, nullptr);
+        check(std::fabs(got - wanted) <= 1e-9 * (1 + std::fabs(wanted)), what + ": " + text + told(r));
+    };
+    values(d("x^(frac(4,3))", "0"), "0", nullptr, "x^(4/3) is real on both sides of 0");
+    refused(d("x^(frac(1,3))", "0"), MathErrorCode::InvalidDomain, "x^(1/3) is upright at 0");
+    close(run(DerivativeOp{ex("x^(frac(1,3))"), "x", ex("0-8")}), 1.0 / 12, "the slope of x^(1/3) at -8");
+    close(run(IntegralOp{ex("x^(frac(1,3))"), "x", ex("0-8"), ex("0-1")}), -11.25, "the area of x^(1/3) below 0");
+    close(run(IntegralOp{ex("x^(frac(1,3))"), "x", ex("0-8"), ex("8")}), 0, "and it is odd");
+    close(run(IntegralOp{ex("abs(x^(frac(1,3))+1)"), "x", ex("0-8"), ex("8")}), 24.5, "abs() of it");
+    close(run(IntegralOp{ex("sqrt(1+x^(frac(4,3)))"), "x", ex("0-8"), ex("0-1")}), 20.0100366518, "a root around it");
+    close(run(IntegralOp{ex("sqrt(1+x^(frac(2,3)))"), "x", ex("0-8"), ex("0-1")}), 13.2916203824, "one that did not end");
     refused(d("(1-x)^(frac(3,2))", "1"), MathErrorCode::InvalidDomain, "not real on the right");
     values(d("x^(frac(3,2))", "4"), "3", nullptr, "x^(3/2) at 4");
     refused(d("ln(x)", "0-1"), MathErrorCode::InvalidDomain, "ln is not real at -1");
@@ -1525,9 +1543,18 @@ void erfiAsked() {
         check(r.status != MathStatus::InternalError && !std::isfinite(number(r)), std::string("S3-04: no number for ") + f);
     }
     // For reals no answer has i in it, but a step can.
-    for (const char* f : {"sqrt(0-1)", "ln(0-1)", "asin(2)", "(0-8)^(frac(1,3))", "i*x", "2+3*i"}) {
+    for (const char* f : {"sqrt(0-1)", "ln(0-1)", "asin(2)", "(0-8)^(frac(1,6))", "i*x", "2+3*i"}) {
         refused(run(EvaluateOp{ex(f)}), MathErrorCode::InvalidDomain, std::string("for reals: ") + f);
         check(run(EvaluateOp{ex(f)}, both).status == MathStatus::Success, std::string("with complex values: ") + f);
+    }
+    // (-8)^(1/3) is -2 for reals and the principal value with complex numbers.
+    for (const auto& [f, wanted] : {std::pair("(0-8)^(frac(1,3))", -2.0), {"(0-8)^(frac(2,3))", 4.0},
+                                    {"(0-8)^(0-frac(1,3))", -0.5}, {"(0-32)^0.2", -2.0}}) {
+        near(run(EvaluateOp{ex(f)}), wanted, f);
+        const auto principal = run(EvaluateOp{ex(f)}, both);
+        const auto* v = std::get_if<Values>(&principal.payload);
+        check(v && v->items[0].approximateText.find('i') != std::string::npos,
+              std::string("the principal value: ") + f + told(principal));
     }
     values(run(EvaluateOp{ex("im(2+3*i)")}), "3", nullptr, "im(2+3*i)");
     values(run(EvaluateOp{ex("i^2")}), "-1", nullptr, "i^2");

@@ -109,7 +109,7 @@ bool mentions(const vpam::MathNode* node, char name) {
 void prepare(const EvaluationContext& context, const std::vector<const MathExpression*>& used,
              const std::vector<std::string>& names = {}) {
     std::string ignored;
-    for (const char name : CalculationEngine::assignVariables(context.variables, context.angle, ignored))
+    for (const char name : CalculationEngine::assignVariables(context.variables, context.angle, ignored, context.domain))
         for (const auto* expression : used)
             if (mentions(expression->get(), name))
                 refuse(MathErrorCode::EngineFailure,
@@ -245,8 +245,8 @@ MathResult values(std::vector<Found> items, const EvaluationContext& context) {
     return out;
 }
 
-Found evaluated(const std::string& text, vpam::AngleMode angle) {
-    return found(GiacEngine::instance().evaluateStructured(text.c_str(), true, angle));
+Found evaluated(const std::string& text, vpam::AngleMode angle, SolveDomainPolicy domain) {
+    return found(GiacEngine::instance().evaluateStructured(text.c_str(), true, angle, domain));
 }
 
 // Does i stand in a text of Giac, not as a letter of a name?
@@ -289,7 +289,7 @@ Found withUnit(const vpam::MathNode* root, const EvaluationContext& context) {
     }
     auto& value = analysis.value;
     // The coefficient is written in radians, whatever the mode of the request.
-    auto out = evaluated(value.coefficient, vpam::AngleMode::RAD);
+    auto out = evaluated(value.coefficient, vpam::AngleMode::RAD, context.domain);
     if (!value.dimension.scalar() || value.provenance != quantity::Value::Provenance::Exact || value.radianFunctions)
         out.quantity = std::make_shared<const quantity::Value>(std::move(value));
     return out;
@@ -734,7 +734,8 @@ MathResult GiacMathEngine::evaluate(const EvaluateOp& op, const EvaluationContex
             return values(std::move(items), context);
         }
         if (!pair) {
-            items.push_back(allowed(evaluated(written(op.expression.get(), context), context.angle), context));
+            items.push_back(allowed(evaluated(written(op.expression.get(), context), context.angle, context.domain),
+                                    context));
             return values(std::move(items), context);
         }
         // The plane has real coordinates.
@@ -742,14 +743,14 @@ MathResult GiacMathEngine::evaluate(const EvaluateOp& op, const EvaluationContex
         const auto real = [&](const std::string& text) {
             if (!engine.realNumber(text, context.angle)) refuse(MathErrorCode::InvalidDomain, "not a real number");
         };
-        for (const auto& given : pair.given) real(evaluated(written(given.get(), context), context.angle).exactText);
+        for (const auto& given : pair.given) real(evaluated(written(given.get(), context), context.angle, context.domain).exactText);
         for (const auto& value : pair.values) {
-            items.push_back(evaluated(written(value.get(), context), context.angle));
+            items.push_back(evaluated(written(value.get(), context), context.angle, context.domain));
             real(items.back().exactText);
         }
         if (pair.polar && context.angle == vpam::AngleMode::DEG) {
             const auto whole = CalculationEngine::wholeAngle(items[1].exactText);
-            if (!whole.empty()) items[1] = evaluated(whole, context.angle);
+            if (!whole.empty()) items[1] = evaluated(whole, context.angle, context.domain);
         }
         return values(std::move(items), context);
     });
@@ -761,7 +762,8 @@ MathResult GiacMathEngine::transform(const TransformOp& op, const EvaluationCont
         prepare(context, {&op.expression});
         std::vector<Found> items;
         items.push_back(allowed(found(GiacEngine::instance().transformStructured(op.transform, text.c_str(),
-                                                                                 context.angle)), context));
+                                                                                 context.angle, context.domain)),
+                                context));
         return values(std::move(items), context);
     });
 }

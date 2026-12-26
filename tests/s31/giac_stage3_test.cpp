@@ -599,7 +599,7 @@ void moreEquations() {
     judge({{"x^3+sqrt(x)", "ln(2)", only({0.397392411269356060L})},
            {"x^3+x", "ln(2)", only({0.537692857762991282L})},
            {"abs(abs(x)-2)", "1", only({-3, -1, 1, 3})},
-           {"x^(frac(2,3))", "4", only({8})},        // (-8)^(1/3) is not real here, see giac_service_test
+           {"x^(frac(2,3))", "4", only({-8, 8})},    // (-8)^(1/3) is -2 for reals
            {"4^x-2^(x+1)", "8", only({2})},
            {"x^(ln(x))", "e", only({std::exp(-1.0L), std::exp(1.0L)})},
            {"log(x)^2", "log(x)", only({1, 10})},
@@ -609,12 +609,35 @@ void moreEquations() {
     judge({{"x+y", "3"}, {"x-y", "1"}, {"x*y", "5"}}, {});
 }
 
+// For reals b^(p/q) with an odd q is the real root also of a negative b.
+void oddRoots() {
+    judge({"(x-1)^(frac(1,3))*(x+2)", "0", only({-2, 1})}, true);
+    judge({"x^(frac(1,3))", "0-2", only({-8})}, true);
+    judge({"x^(frac(1,3))+x", "0-10", only({-8})}, true);
+    judge({"x^(frac(3,5))", "0-8", only({-32})}, true);
+    judge({"x^(0-frac(1,3))", "0-frac(1,2)", only({-8})}, true);
+    judge({"x^0.2", "0-2", only({-32})});             // a written decimal is exact
+    judge({"(x+1)^(frac(2,3))-2*(x+1)^(frac(1,3))", "3", only({-2, 26})}, true);
+    judge({"(x^2)^(frac(1,6))", "2", only({-8, 8})});
+    judge({"sqrt(x^(frac(1,3)))", "1", only({1})});
+    judge({"ln(x^(frac(1,3)))", "0", only({1})});
+    judge({"abs(x^(frac(1,3))+1)", "1", only({-8, 0})});
+    judge({"e^(x^(frac(1,3)))", "frac(1,e)", only({-1})}, true);
+    // roots inside roots
+    judge({"(x^(frac(1,3))+1)^(frac(1,5))", "2", only({29791})}, true);
+    judge({"(x^(frac(1,3))-9)^(frac(1,3))", "0-2", only({1})}, true);
+    judge({"(x^(frac(1,5)))^(frac(1,3))", "2", only({32768})}, true);
+    judge({"(x^(frac(1,3))+(x+1)^(frac(1,3)))^(frac(1,3))", "0", only({-0.5L})}, true);
+    judge({"x^(frac(1,2))*x^(frac(1,2))", "x", where([](Real x) { return x >= 0; })});
+}
+
 // ln, sqrt and powers of complex numbers have one value each.
 void principalValues() {
     const struct { const char *left, *right; std::vector<const char*> roots; } all[] = {
         {"ln(x)", "5*i", {}}, {"ln(x)", "4*i", {}}, {"ln(x)", "0-pi*i", {}}, {"ln(x)", "1+4*i", {}},
         {"sqrt(x)", "0-1", {}}, {"sqrt(x)", "0-i", {}}, {"e^x", "0", {}},
-        {"ln(x)", "pi*i", {"-1"}}, {"sqrt(x)", "i", {"-1"}}};
+        {"ln(x)", "pi*i", {"-1"}}, {"sqrt(x)", "i", {"-1"}},
+        {"x^(frac(1,3))", "0-2", {}}};
     for (const auto& one : all) {
         const std::string text = std::string(one.left) + " = " + one.right + " with complex values";
         inCopy(text, [&] {
@@ -1090,6 +1113,7 @@ int main(int argc, char** argv) {
     group("roots whose radicand is on the cut of the root", rootsOnTheCut);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
+    group("odd roots of negative numbers", oddRoots);
     group("S3-T10 roots beside a break", besideBreaks);
     group("S3-T14 an integral after a refused one", integralAfterRefusal);
     group("S3-T15 damaged output of Giac", damagedOutput);

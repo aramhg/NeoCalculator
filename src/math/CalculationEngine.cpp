@@ -1238,7 +1238,7 @@ StoredValue storedValue(const CalculationEvaluation& result) {
 
 // Every stored name gets a value, so that nothing is left from the request before.
 std::string CalculationEngine::assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode angle,
-                                               std::string& diagnostic) {
+                                               std::string& diagnostic, SolveDomainPolicy domain) {
     std::string lost;
     static constexpr struct {
         char name;
@@ -1253,7 +1253,7 @@ std::string CalculationEngine::assignVariables(const api::VariableSnapshot& vari
         const char* text = kUndefined;
         for (const auto& value : variables.values)
             if (value.name == name && !value.quantity) text = value.exactText.c_str();
-        const auto done = GiacEngine::instance().assign(symbol, text, angle);
+        const auto done = GiacEngine::instance().assign(symbol, text, angle, domain);
         if (done.ok()) continue;
         if (std::strcmp(text, kUndefined) != 0 && done.status != MathEngineStatus::Undefined) lost += name;
         if (!diagnostic.empty()) diagnostic += "\n";
@@ -1280,7 +1280,7 @@ api::VariableSnapshot CalculationEngine::snapshot(vpam::AngleMode angle) {
 void CalculationEngine::syncVariables(vpam::AngleMode angle) {
     std::string ignored;
     const GiacEngine::Session session;
-    assignVariables(snapshot(angle), angle, ignored);
+    assignVariables(snapshot(angle), angle, ignored, _domain);
 }
 
 bool CalculationEngine::commitResultAns(const CalculationEvaluation& result, const vpam::ExactVal* mirror) {
@@ -1488,7 +1488,7 @@ CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root, vp
 #if defined(__cpp_exceptions)
         try {
 #endif
-            assignVariables(variables, angle, ev.diagnostic);
+            assignVariables(variables, angle, ev.diagnostic, _domain);
             auto analyzed=quantity::evaluate(root,&variables,quantityOf,angle);
             auto error=analyzed.error;
             if(error==quantity::Error::None) {
@@ -1516,7 +1516,7 @@ CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root, vp
                             // canonical radian semantics when reused in DEG.
                             if(!analyzed.value.dimension.scalar() || analyzed.value.provenance!=quantity::Value::Provenance::Exact || analyzed.value.radianFunctions)ev.quantity=std::make_shared<const quantity::Value>(std::move(analyzed.value));
                             else {
-                                auto scalar=GiacEngine::instance().evaluateStructured(ev.exactText.c_str(),true,angle);
+                                auto scalar=GiacEngine::instance().evaluateStructured(ev.exactText.c_str(),true,angle,_domain);
                                 if(scalar.hasTree)ev.exactValValid=resultTreeToExactVal(scalar.tree,ev.exactVal);
                             }
                             ev.status=MathEngineStatus::Ok;ev.kind=CalcResultKind::Structured;
@@ -1548,10 +1548,10 @@ CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root, vp
         return ev;
     }
 
-    assignVariables(variables, angle, ev.diagnostic);
+    assignVariables(variables, angle, ev.diagnostic, _domain);
 
     StructuredEngineResult sr =
-        GiacEngine::instance().evaluateStructured(ev.serialized.c_str(), true, angle);
+        GiacEngine::instance().evaluateStructured(ev.serialized.c_str(), true, angle, _domain);
     ev.status = sr.base.status;
     ev.exactText = sr.base.exactText;
     ev.approximateText = sr.base.approximateText;

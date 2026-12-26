@@ -2350,8 +2350,6 @@ namespace giac {
     }
     subst1=mergevecteur(l1surd,l1NTHROOT);
     subst2=mergevecteur(l2surd,l2NTHROOT);
-    if (!subst1.empty())
-      *logptr(contextptr) << gettext("Temporary replacing surd/NTHROOT by fractional powers") << "\n";
   }
 
   bool is_elementary(const vecteur & v,const gen & x){

@@ -504,9 +504,18 @@ private:
             if (of.size() != 2) return other(g, depth);
             const giac::gen &x = of.front(), &y = of.back();
             if (is(giac::at_pow)) return power(x, y, depth);
-            if (is(giac::at_surd) && y.type == giac::_INT_ && y.val > 0)
-                return y.val % 2 ? node(Op::OddRoot, {inside(x)}, 1.0 / y.val)
-                                 : node(Op::Root, {limited(x, depth)}, 1.0 / y.val);
+            // NTHROOT(n, x) is what Giac makes of surd(x, n).
+            if (is(giac::at_surd) || is(giac::at_NTHROOT)) {
+                const giac::gen& radicand = is(giac::at_surd) ? x : y;
+                const giac::gen& order = is(giac::at_surd) ? y : x;
+                // Giac writes 1/surd(x, 3) as surd(x, -3).
+                if (order.type == giac::_INT_ && order.val != 0) {
+                    const int n = std::abs(order.val);
+                    const int root = n % 2 ? node(Op::OddRoot, {inside(radicand)}, 1.0 / n)
+                                           : node(Op::Root, {limited(radicand, depth)}, 1.0 / n);
+                    return order.val > 0 ? root : inverted(root, radicand);
+                }
+            }
             if (is(giac::at_binary_minus, giac::at_division)) {
                 const int left = inside(x), right = inside(y);
                 return is(giac::at_division) ? product(left, inverted(right, y))

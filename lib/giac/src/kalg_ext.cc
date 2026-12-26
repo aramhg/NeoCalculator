@@ -1879,6 +1879,9 @@ namespace giac {
     // useful time. 0 is an unknown sign.
     if (several_roots(g0))
       return 0;
+    // NumOS: an odd root of a name has the sign of its radicand, not that of a principal root.
+    if (!lop(g0,at_NTHROOT).empty() || !lop(g0,at_surd).empty())
+      return 0;
     gen g=simplifier(g0,contextptr);
     // first check some operators inv, *, exp, sqrt
     int tmp;

@@ -52,6 +52,11 @@
   #include <cstdio>
 #endif
 
+// With complex numbers off, (-8)^(1/3) is -2; with them on, the principal value.
+static numos::SolveDomainPolicy resultDomain() {
+    return setting_complex_enabled ? numos::SolveDomainPolicy::RealAndComplex : numos::SolveDomainPolicy::RealOnly;
+}
+
 // ── Colores ──
 static constexpr uint32_t COL_BG_HEX     = 0xFFFFFF;   // Blanco puro
 static constexpr uint32_t COL_SEP_HEX    = 0x333333;   // Gris separador
@@ -793,6 +798,7 @@ void CalculationApp::evaluateExpression() {
     if(!_rootRow)return;
     numos::HwUxProbe hwux("calculation","evaluate");
     auto& engine=numos::CalculationEngine::instance();
+    engine.setDomain(resultDomain());
     auto ev=engine.evaluate(_rootRow);
 #if defined(NATIVE_SIM) && !defined(__EMSCRIPTEN__)
     if(std::getenv("NUMOS_CALC_INPUT_TRACE"))std::printf("[CALC-EVAL] serialized=%s diagnostic=%s status=%d\n",ev.serialized.c_str(),ev.diagnostic.c_str(),int(ev.status));
@@ -1334,6 +1340,7 @@ void CalculationApp::addToMemory(const bool subtract) {
         row->appendChild(vpam::makeVariable('M'));
         row->appendChild(vpam::makeOperator(subtract ? vpam::OpKind::Sub : vpam::OpKind::Add));
         row->appendChild(vpam::makeVariable(vpam::VAR_ANS));
+        engine.setDomain(resultDomain());
         const auto result = engine.evaluate(row);
         vpam::ExactVal value = result.exactVal;
         bool numeric = result.exactValValid;
@@ -1908,13 +1915,15 @@ vpam::NodePtr CalculationApp::formattedResult() {
         case F::Engineering: return numos::powerOfTenFormat(numericResultText(), true, _engineeringShift);
         case F::MixedFraction: return numos::mixedFractionFormat(_lastResult);
         case F::PrimeFactors: {
-            auto result = numos::GiacEngine::instance().evaluateStructured(("ifactor(" + _exactText + ")").c_str());
+            auto result = numos::GiacEngine::instance().evaluateStructured(("ifactor(" + _exactText + ")").c_str(),
+                false, vpam::g_angleMode, resultDomain());
             return result.base.ok() && result.hasTree ? numos::CalculationEngine::resultTreeToAST(result.tree) : nullptr;
         }
         case F::Polar:
         case F::Exponential: {
             auto& engine = numos::GiacEngine::instance();
-            auto magnitude = engine.evaluateStructured(("abs(" + _exactText + ")").c_str());
+            auto magnitude = engine.evaluateStructured(("abs(" + _exactText + ")").c_str(),
+                false, vpam::g_angleMode, resultDomain());
             // WHY: Giac's arg() in DEG can round an exact phase to a double.
             // Evaluate this display transform in a scoped radian context;
             // the engine restores its mode and the input setting is untouched.
@@ -1925,7 +1934,7 @@ vpam::NodePtr CalculationApp::formattedResult() {
                 if (_phaseUnit == F::Gradians) radians = "(" + radians + ")*200/pi";
             }
             auto argument = engine.evaluateStructured(radians.c_str(), true,
-                vpam::AngleMode::RAD);
+                vpam::AngleMode::RAD, resultDomain());
             if (!magnitude.base.ok() || !magnitude.hasTree || !argument.base.ok() || !argument.hasTree) return nullptr;
             auto r = numos::CalculationEngine::resultTreeToAST(magnitude.tree);
             auto theta = numos::CalculationEngine::resultTreeToAST(argument.tree);
@@ -1961,7 +1970,8 @@ vpam::NodePtr CalculationApp::formattedResult() {
             if (_resultInDegrees) expression += "*pi/180";
             if (_resultMode == F::Degrees) expression += "*180/pi";
             if (_resultMode == F::Gradians) expression += "*200/pi";
-            auto angle = numos::GiacEngine::instance().evaluateStructured(expression.c_str(), true);
+            auto angle = numos::GiacEngine::instance().evaluateStructured(expression.c_str(), true, vpam::g_angleMode,
+                resultDomain());
             if (!angle.base.ok() || !angle.hasTree) return nullptr;
             auto value = numos::CalculationEngine::resultTreeToAST(angle.tree);
             if (value) static_cast<vpam::NodeRow*>(value.get())->appendChild(vpam::makeSymbol(

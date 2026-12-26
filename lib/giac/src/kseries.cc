@@ -1369,6 +1369,36 @@ namespace giac {
 
   static gen in_limit(const gen & e,const identificateur & x,const gen & lim_point,int direction,GIAC_CONTEXT);
 
+  // NumOS: limit() and series() work with principal powers, so surd2pow() would make the
+  // real odd root of a negative number complex. Where the radicand is negative at the
+  // point, surd(b,n) is written as -surd(-b,n) first.
+  static gen numos_mirror_surds(const gen & e,const identificateur & x,const gen & point,GIAC_CONTEXT,int depth){
+    if (depth>64 || complex_mode(contextptr))
+      return e;
+    if (e.type==_VECT){
+      vecteur v(*e._VECTptr);
+      for (unsigned i=0;i<v.size();++i)
+	v[i]=numos_mirror_surds(v[i],x,point,contextptr,depth+1);
+      return gen(v,e.subtype);
+    }
+    if (e.type!=_SYMB)
+      return e;
+    const unary_function_ptr & u=e._SYMBptr->sommet;
+    const gen f=numos_mirror_surds(e._SYMBptr->feuille,x,point,contextptr,depth+1);
+    if ((u==at_surd || u==at_NTHROOT) && f.type==_VECT && f._VECTptr->size()==2){
+      const gen base=(*f._VECTptr)[u==at_surd?0:1],order=(*f._VECTptr)[u==at_surd?1:0];
+      if (order.type==_INT_ && order.val%2){
+	gen there=subst(base,x,point,false,contextptr);
+	if (is_inf(point) && contains(base,x))
+	  there=limit(base,x,point,0,contextptr);
+	const gen value=evalf_double(there,1,contextptr);
+	if (there==minus_inf || (value.type==_DOUBLE_ && value._DOUBLE_val<0))
+	  return -symbolic(at_surd,makesequence(-base,order));
+      }
+    }
+    return symbolic(u,f);
+  }
+
   static bool mrv_lead_term(const gen & e,const identificateur & x,gen & coeff, gen & mrv_var, gen & exponent,sparse_poly1 & q,int begin_ordre,GIAC_CONTEXT,bool series);
 
   vecteur integrate(const vecteur & p,const gen & shift_coeff);
@@ -2648,6 +2678,7 @@ namespace giac {
     if (has_op(e,*at_surd) || has_op(e,*at_NTHROOT)){
       // FIXME: adjust using limit/direction information
       vecteur subst1,subst2;
+      e=numos_mirror_surds(e,x,lim_point,contextptr,0);
       surd2pow(e,subst1,subst2,contextptr);
       gen g=subst(e,subst1,subst2,false,contextptr);
       g=limit(g,x,lim_point,direction,contextptr);
@@ -3363,8 +3394,9 @@ namespace giac {
     series_flags(save_series_flags | 8,contextptr);
     if (has_op(e,*at_surd) || has_op(e,*at_NTHROOT)){
       vecteur subst1,subst2;
-      surd2pow(e,subst1,subst2,contextptr);
-      gen g=subst(e,subst1,subst2,false,contextptr);
+      const gen real=numos_mirror_surds(e,x,lim_point,contextptr,0);
+      surd2pow(real,subst1,subst2,contextptr);
+      gen g=subst(real,subst1,subst2,false,contextptr);
       g=series(g,x,lim_point,ordre,direction,contextptr);
       series_flags(save_series_flags,contextptr);
       return subst(g,subst2,subst1,false,contextptr);

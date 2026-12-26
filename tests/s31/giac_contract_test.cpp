@@ -743,6 +743,50 @@ void snapshots() {
 }
 } // namespace
 
+// For reals b^(p/q) with an odd q is the real root; with complex numbers the principal value.
+void oddRoots() {
+    const auto value = [](const char* text, const char* wanted) {
+        const auto r = engine().simplify(text, vpam::AngleMode::RAD);
+        check(r.ok() && r.exactText == wanted, std::string(text) + " is " + wanted + ": " + r.exactText + r.diagnostic);
+    };
+    value("(-8)^(1/3)", "-2");
+    value("(-8)^(2/3)", "4");
+    value("(-8)^(-1/3)", "-1/2");
+    value("(-8)^(2/6)", "-2");
+    value("surd(-8,3)-(-8)^(1/3)", "0");
+    value("abs(x^(1/3)+1)", "abs(x^(1/3)+1)");   // Giac took x^(1/3) for positive
+    value("sign(x^(1/3))", "sign(x^(1/3))");
+    value("abs(x^(1/3))", "abs(x)^(1/3)");
+    value("(x^(1/3))^3", "x");
+    value("(x^2)^(1/6)", "abs(x)^(1/3)");
+    value("limit((x^(1/3)+2)/(x+8),x=-8)*24/8^(1/3)", "1");
+    value("limit((x+8)/(x^(1/3)+2),x=-8)", "12");
+    value("limit((x^3+1)^(1/3)-x,x=-infinity)", "0");
+    const auto number = [](const char* text, double wanted) {
+        const auto r = engine().simplify(text, vpam::AngleMode::RAD);
+        const std::string& shown = r.approximateText.empty() ? r.exactText : r.approximateText;
+        check(r.ok() && std::fabs(std::strtod(shown.c_str(), nullptr) - wanted) < 1e-9,
+              std::string(text) + ": " + shown + r.diagnostic);
+    };
+    number("limit(x^(1/3),x=-8)", -2);
+    TaylorRequest at;
+    at.expression = "x^(1/3)";
+    at.center = "-8";
+    at.order = 1;
+    const auto terms = engine().taylorStructured(at, vpam::AngleMode::RAD);
+    check(terms.base.ok() && terms.base.exactText == "list[-8^(1/3), 8^(1/3)/24]",
+          "the terms of x^(1/3) at -8 are real: " + terms.base.exactText + terms.base.diagnostic);
+    const auto principal = engine().simplify("(-8)^(1/3)", vpam::AngleMode::RAD, SolveDomainPolicy::RealAndComplex);
+    check(principal.ok() && principal.exactText == "i*sqrt(3)+1", "the principal value: " + principal.exactText);
+    const auto even = engine().simplify("(-8)^(1/2)", vpam::AngleMode::RAD);
+    check(even.ok() && even.exactText.find('i') != std::string::npos, "an even root is not real: " + even.exactText);
+    // A curve of the Grapher.
+    const auto curve = engine().compileNumeric("x^(1/3)", "x", true, vpam::AngleMode::RAD);
+    double y = 0;
+    check(engine().evaluateNumeric(curve, -8, y, vpam::AngleMode::RAD) && std::fabs(y + 2) < 1e-12,
+          "the curve of x^(1/3) at -8: " + std::to_string(y));
+}
+
 int main() {
     angles();
     storedValues();
@@ -752,6 +796,7 @@ int main() {
     evaluations();
     sets();
     polynomials();
+    oddRoots();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     std::fflush(stdout);
     std::_Exit(g_failed != 0);

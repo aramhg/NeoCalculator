@@ -150,6 +150,9 @@ public:
     bool saveExactValues() const { return _variables.save(); }
     bool loadExactValues(vpam::AngleMode angle = vpam::g_angleMode) { return _variables.load(angle); }
 
+    /// The numbers of evaluate(). With RealOnly, (-8)^(1/3) is -2.
+    void setDomain(SolveDomainPolicy domain) { _domain = domain; }
+
     /// Gives Giac the current values of A-F, M, Ans and PreAns. Call before an
     /// app evaluates or solves text that may name them.
     void syncVariables(vpam::AngleMode angle = vpam::g_angleMode);
@@ -164,7 +167,8 @@ public:
     /// Returns the names of the values that could not be given although they are in
     /// the snapshot and are not undefined. Such a name has no value, never an old one.
     static std::string assignVariables(const api::VariableSnapshot& variables, vpam::AngleMode angle,
-                                std::string& diagnostic);
+                                std::string& diagnostic,
+                                SolveDomainPolicy domain = SolveDomainPolicy::RealOnly);
     /// The variable with a unit, for quantity::evaluate(); snapshot is a VariableSnapshot.
     static bool quantityOf(const void* snapshot, char name, quantity::Value& out);
     /// r and theta of Pol(x, y), x and y of Rec(r, theta), as ordinary expressions.
@@ -197,6 +201,7 @@ private:
     CalculationEngine() = default;
 
     VariableStore _variables{vpam::VariableManager::instance()};
+    SolveDomainPolicy _domain = SolveDomainPolicy::RealOnly;
 };
 
 } // namespace numos
