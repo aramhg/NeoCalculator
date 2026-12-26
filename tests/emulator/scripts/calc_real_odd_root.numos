@@ -1,5 +1,6 @@
 # runner: Calculation
-# Real numbers are the default: on a new device (-8)^(1/3) is -2.
+# With complex values off (-8)^(1/3) is -2.
+set_equations_complex_policy real
 key (
 key NEG
 key 8

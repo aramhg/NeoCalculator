@@ -1,0 +1,16 @@
+# runner: Calculation
+# Complex values are the default: on a new device (-8)^(1/3) is the principal value 1+i*sqrt(3).
+key (
+key NEG
+key 8
+key RIGHT
+key ^
+key 1
+key FRAC
+key 3
+key RIGHT
+key RIGHT
+key ENTER
+wait 180
+assert_calc_status ok
+assert_calc_exact i*sqrt(3)+1

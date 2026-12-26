@@ -70,7 +70,7 @@ So today three engine paths say `1` and the flagship Calculation app says error.
 
 | Surface | Behavior | Evidence |
 |---|---|---|
-| Quadratic solve, Δ<0, toggle **on** (off by default) | Exact complex parts computed with CASNumber arithmetic: `Re = −b/2a`, `|Im| = √|Δ|/2a`; result carries `hasComplexRoots/complexReal/complexImagMag`; steps log "Complex conjugate roots" | `src/math/cas/SingleSolver.cpp:316-360` (computation), `SingleSolver.h:73-80` (fields); defaults `src/main.cpp:31`, `src/hal/NativeHal.cpp:125` |
+| Quadratic solve, Δ<0, toggle **on** (default) | Exact complex parts computed with CASNumber arithmetic: `Re = −b/2a`, `|Im| = √|Δ|/2a`; result carries `hasComplexRoots/complexReal/complexImagMag`; steps log "Complex conjugate roots" | `src/math/cas/SingleSolver.cpp:316-360` (computation), `SingleSolver.h:73-80` (fields); defaults `src/main.cpp:31`, `src/hal/NativeHal.cpp:125` |
 | Quadratic solve, Δ<0, toggle **off** | `result.error = "No real solutions"`, solve reports not-solved | `src/math/cas/SingleSolver.cpp:330-336` |
 | EquationsApp display | "Complex roots:" title + `a ± bi` rendered from the metadata via `SymToAST::fromExactVal`; step list renders "Complex conjugate roots:" | `src/apps/EquationsApp.cpp:2374-2390,2775-2783` |
 | Settings UI | toggle exists and flips the flag | `src/apps/SettingsApp.cpp:213,244` |

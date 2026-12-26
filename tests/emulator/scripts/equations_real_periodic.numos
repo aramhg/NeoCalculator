@@ -1,4 +1,5 @@
-# Real numbers are the default: a new device gives all solutions of sin(x)=1/2.
+# With complex values off sin(x)=1/2 gives all solutions.
+set_equations_complex_policy real
 wait 200
 set_angle_mode deg
 open_app Equations
