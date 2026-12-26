@@ -769,6 +769,26 @@ void halfAngleInDegrees() {
            {"atan((1+tan(x))/(1-tan(x)))", "55", repeated({{10, 180}}), Angle::DEG}});
 }
 
+// A series that cancels to nothing is also read by the logarithm: the program ends.
+void logOfEmptySeries() {
+    for (const char* text : {"limit(ln(floor(x)-1),x,1,1)", "limit(ln((floor(x)-1)^2),x,1,1)",
+                             "limit((floor(x)-1)^x,x,1,1)", "limit(ln(floor(1/x)),x,+infinity)",
+                             "series(ln(abs(x-1)-(x-1)),x=1,4,1)"})
+        inCopy(text, [text] { GiacEngine::instance().evaluate(text, Angle::RAD); });
+}
+
+// ln(0) has no series. A failed expansion made a term 0, or left only the order term.
+void failedExpansion() {
+    for (const char* text : {"series(exp(x)*ln(floor(1/x)),x=+infinity,3)",
+                             "series(exp(-x)*ln(floor(1/x)),x=+infinity,3)",
+                             "series(ln(abs(floor(x)-1)),x=1,3,1)", "series(ln(ln(floor(x)-1)),x=1,3,1)",
+                             "series(ln(ln(floor(1/x))),x=+infinity,3)"})
+        inCopy(text, [text] {
+            const auto r = GiacEngine::instance().evaluate(text, Angle::RAD);
+            check(!r.ok(), std::string("no series of ln(0): ") + text + " = " + r.exactText);
+        });
+}
+
 // These stay whole and right, whatever is repaired above.
 void controls() {
     const Real third = kPi / 3;
@@ -961,6 +981,8 @@ int main(int argc, char** argv) {
     group("a root beside the end of a domain", besideDomainEnd);
     group("fixed limits that are left", fixedLimits);
     group("sqrt(1+sin(t)) in degrees", halfAngleInDegrees);
+    group("a logarithm of a series that cancels to nothing", logOfEmptySeries);
+    group("a failed expansion taken for a value", failedExpansion);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("S3-T10 roots beside a break", besideBreaks);

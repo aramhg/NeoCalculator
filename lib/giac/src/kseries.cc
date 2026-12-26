@@ -655,7 +655,8 @@ namespace giac {
     res.clear();
     sparse_poly1 bshift;
     gen q_cur,e_cur; // current quotient, current exponent
-    for (;;){
+    // NumOS: an exact division (or 0/b) leaves no remainder to read
+    while (!rem.empty()){
       if (is_undef(rem.front().coeff)){
 	res.push_back(monome(undef,rem.front().exponent-e0));
 	// COUT << "=" << res << "\n";
@@ -679,7 +680,7 @@ namespace giac {
 	return false;
       padd(rem,bshift,rem,contextptr);
       // COUT << rem.front().exponent << " " << e0+ordre << "\n";
-      if (ck_is_strictly_greater(rem.front().exponent,a.front().exponent+ordre,contextptr)){
+      if (!rem.empty() && ck_is_strictly_greater(rem.front().exponent,a.front().exponent+ordre,contextptr)){
 	res.push_back(monome(undef,a.front().exponent+ordre+1-e0));
 	return true;
       }
@@ -1493,6 +1494,9 @@ namespace giac {
       if (temp__SYMB.sommet==at_ln){
 	// recursive call, works since lvx is sorted by increasing size
 	if (!in_series__SPOL1(temp__SYMB.feuille,x,lvx,lvx_s,ordre,direction,s,contextptr))
+	  return false;
+	// NumOS: the argument cancels to exactly 0, its logarithm has no series
+	if (s.empty())
 	  return false;
 	gen exponent=s.front().exponent;
 	gen c=s.front().coeff;
@@ -2729,7 +2733,10 @@ namespace giac {
 	  return g1;
 	return gensizeerr("Unidirectional limits are distincts "+g2.print(contextptr)+","+g1.print(contextptr));
       }
-      if (p.empty() || ck_is_strictly_positive(p.front().exponent,contextptr) ){
+      // NumOS: a series that cancels to nothing is 0 and has no coefficient to bound
+      if (p.empty())
+	return 0;
+      if (ck_is_strictly_positive(p.front().exponent,contextptr) ){
 	if (check_bounded(p.front().coeff,contextptr)==-1)
 	  return gensizeerr("Unable to bound coefficient");
 	return 0;
@@ -3023,7 +3030,8 @@ namespace giac {
       for (;it!=itend;++it){
 	gen argln=it->_SYMBptr->feuille;
 	sparse_poly1 p=series__SPOL1(argln,w,0,int(ordre),1,contextptr);
-	if (!p.empty() && !is_undef(p.front().coeff) ){
+	// NumOS: a failed expansion is the term 1*w^undef, its exponent tells
+	if (!p.empty() && !is_undef(p.front().coeff) && !is_undef(p.front().exponent)){
 	  if (!is_zero(p.front().exponent))
 	    argln=argln*symb_pow(w,-p.front().exponent);
 	  lf1.push_back(*it);
@@ -3284,8 +3292,9 @@ namespace giac {
     }
     gen coeff2,mrv_var2,exponent2;
     sparse_poly1 s2;
+    // NumOS: "return false" made the term 0 when its coefficient has no expansion
     if (!mrv_lead_term(afaire,x,coeff2,mrv_var2,exponent2,s2,ordre,contextptr,true))
-      return false;
+      return gensizeerr(contextptr);
     return sparse_poly12gen_expand(s2,x,mrv_var2,ordre,remains,with_order_size,contextptr)*pow(mrv_fait,exponent,contextptr);
   }
 

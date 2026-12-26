@@ -282,3 +282,24 @@ x,1,1)`, and in radians `simplify()`, `int()` and `solve()` of
 
 Test: `emptySeries()` in `tests/s31/giac_contract_test.cpp`.
 GPL-3.0-or-later provenance is unchanged.
+
+## A logarithm of an empty series (`kseries.cc`)
+
+The argument of `ln()` can cancel to exactly 0 beside the point: `floor(x)-1` right of 1,
+`floor(1/x)` at infinity. The `ln` branch of `series__SPOL1()` then read and erased the first
+term of an empty series, and the program ended. The expansion now fails, so `limit()` and
+`series()` give an error or stay undefined. Two places took such a failure for a value:
+
+- `mrv_lead_term()` rewrote a `ln` with the series of its argument when only the coefficient
+  was tested; the failed series `1*w^undef` passed. `series(ln(ln(floor(x)-1)),x=1,3,1)`
+  gave only the order term.
+- `sparse_poly12gen_expand()` did `return false`, which is the number 0, when a coefficient
+  had no expansion: `series(exp(x)*ln(floor(1/x)),x=+infinity,3)` was 0. It is an error now.
+
+Two more reads of a first term that need not exist are guarded: `pdiv()` when the division
+is exact, and the two-sided analytic branch of `in_limit()` when the series cancels to 0.
+
+Not changed: `limit()` of a product of `exp(-x)` and such a logarithm is still 0.
+
+Tests: `logOfEmptySeries()` and `failedExpansion()` in `tests/s31/giac_stage3_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.
