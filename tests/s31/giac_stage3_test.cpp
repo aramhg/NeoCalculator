@@ -717,6 +717,51 @@ void besideDomainEnd() {
            {"sqrt(x^5+5*x-7*10^15)", "0", only({1475.77316159424093979L})}});
 }
 
+// numos_bounds::sharpen(): the root is taken as good to 1e-15, but beside pi, e or ln(3) the
+// solver leaves an error near 1e-13. The root then seems to be outside of the domain, and
+// nothing says that it was dropped.
+void sharpenedTooFar() {
+    judge({{"sqrt(x^3+pi*x-1)", "0", only({0.308925390472883780L})},
+           {"sqrt(x^3+pi*x-1)", "0", only({0.308925390472883780L}), Angle::DEG},
+           {"x^2*sqrt(x^3+pi*x-1)", "0", only({0.308925390472883780L})},   // at x=0 sqrt(-1)
+           {"sqrt(x^3+pi*x-1)*(x-5)", "0", only({0.308925390472883780L, 5})},
+           {"(x^3+pi*x-1)^(frac(3,2))", "0", only({0.308925390472883780L})},
+           {"sqrt(1-x)*sqrt(x^5+pi*x-sqrt(5))", "0", only({0.669080739336840242L, 1})},
+           {"sqrt(x^3-ln(3)*x-frac(9,4))*(sqrt(3)-x)", "0", only({1.58646219190776177L, std::sqrt(3.0L)})},
+           {"sqrt(x^5+e*x-10^4)", "0", only({6.30740836715348528L})},
+           {"sqrt(1-(x^3+x-e))", "0", only({1.33563180397702753L})}});
+}
+
+// numos_bounds::power(): of an odd root of a part that may be 0 nothing is known, and the
+// candidate is dropped. The residual is no help: the cube root of 10^(-16) is over 10^(-6).
+void oddRootOfNearZero() {
+    judge({{"(x^3+x-1)^(frac(1,3))", "0", only({0.682327803828019327L})},
+           {"(x^3-x-1)^(frac(1,3))", "0", only({1.32471795724474603L})},
+           {"(x^3-2*x-5)^(frac(1,3))", "0", only({2.09455148154232659L})},
+           {"(x^3-3*x+1)^(frac(1,3))", "0", only({-1.87938524157181677L, 0.347296355333860698L, 1.53208888623795607L})},
+           {"(x^5-x-3)^(frac(1,3))", "0", only({1.34129353169069925L})},
+           {"(x^5-x-1)^(frac(1,5))", "0", only({1.16730397826141868L})},
+           {"(x^3+x-1)^(frac(1,3))*(x-5)", "0", only({0.682327803828019327L, 5})},
+           {"(10^7-x)*(x^3+11*x-ln(3))^(frac(1,3))", "0", only({0.0997835244442206910L, 1e7L})},
+           {"(x+sqrt(2)*sqrt(x)-pi)^(frac(2,3))", "0", only({1.44285492880443L})},
+           // The part is 1 here, but its terms of 10^12 leave a wide range around it.
+           {"(x^3-10^4*x^2-ln(2))^(frac(1,3))", "1", only({10000.0000000169315L})}});
+}
+
+// solve_numeric_check(): the check of a root with pi and large numbers inside ends after
+// 8 to 20 seconds with "vector::reserve", and the whole equation is refused.
+void checkWithoutEnd() {
+    for (const auto& [left, right] : {std::pair("frac(ln(3)*x+1,x+10^6*sqrt(x+2)+sqrt(2))", "5"),
+                                      std::pair("frac(pi*x-8,x+10^5*sqrt(x)-9)", "10^5"),
+                                      std::pair("frac(pi*x-8,x+10^6*sqrt(x)-9)", "10^6")}) {
+        const std::string text = std::string(left) + " = " + right;
+        inCopy(text, [&, left = left, right = right] {
+            const auto r = run(SolveOp{{{ex(left), ex(right)}}, {"x"}});
+            check(r.payload.index() != 0, "an answer in a short time: " + text + told(r));
+        });
+    }
+}
+
 // Still judged by a fixed residual, or by a power that is 0 as a double.
 void fixedLimits() {
     judge({{"x+10^(0-6)*sqrt(x)", "0", only({0})}, {"x+10^20*sqrt(x)", "1", only({1e-40L})},
@@ -794,6 +839,20 @@ void halfAngleInDegrees() {
             {"sqrt(1-sin(20))", 0.81115957534527771051L, "", Angle::DEG, false},
             {"sqrt(1+sin(20))", 1.15845593067913840822L, "", Angle::DEG},
             {"sqrt(1+cos(60))", 1.22474487139158904910L, "", Angle::DEG, false}});
+}
+
+// numos_bounds::power(): a square root of a part on both sides of 0 is taken as real, also where
+// it need not be (strict off). Roots that are not real are shown again, as before 2493c3cc.
+void rootOfBothSigns() {
+    judge({{"x*(x^4+8800000000000*pi*x^2+sqrt(5))", "0", only({0})},
+           {"(x-1)*(x^4+8800000000000*pi*x^2+sqrt(5))", "0", only({1})},
+           {"sqrt(x^2+3*ln(5)*x+11)*(x^4+8800000000000*pi*x^2+sqrt(5))", "0", none()}});
+    // The same in complex mode refutes a true root, and the answer is "no solution, Complete".
+    complexCounts({{"sqrt(x-sqrt(2)*10^20)", "i*sqrt(3)", 1}, {"sqrt(x-sqrt(2)*10^18)", "i*sqrt(3)", 1}});
+    complexCounts({{"sqrt(x-sqrt(2)*10^17)", "i", 1}});
+    // An exact complex value can be a fraction with a complex numerator.
+    complexCounts({{"0-37*10^11*x^3-80*10^12*sqrt(2)", "0", 3}, {"0-31*10^28*ln(3)*x^3-1*10^15", "0", 3},
+                   {"76*10^(0-2)*sqrt(5)*x^3+13*10^23", "0", 3}});
 }
 
 // These stay whole and right, whatever is repaired above.
@@ -986,12 +1045,16 @@ int main(int argc, char** argv) {
     group("complex roots of an equation with two terms", complexTwoTerms);
     group("two roots joined because they are near", rootsJoined);
     group("a root beside the end of a domain", besideDomainEnd);
+    group("a root dropped because it is taken for more exact than it is", sharpenedTooFar);
+    group("a root dropped because an odd root of a part near 0 is unknown", oddRootOfNearZero);
+    group("a root with pi and large numbers inside, checked without an end", checkWithoutEnd);
     group("fixed limits that are left", fixedLimits);
     group("a proven root dropped where its power is over the largest double", droppedByOverflow);
     group("equal parts that simplify() leaves apart", partsLeftApart);
     group("simplify() without an end beside sines of parts of pi", simplifyWithoutEnd);
     group("sqrt(1+sin(t)) in degrees", halfAngleInDegrees);
     group("real roots proven in whole numbers", provenRoots);
+    group("a square root of a part of both signs taken as real", rootOfBothSigns);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("S3-T10 roots beside a break", besideBreaks);

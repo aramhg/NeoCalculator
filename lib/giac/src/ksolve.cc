@@ -650,8 +650,9 @@ namespace giac {
   }
 
   // NumOS: the polynomial w at x, how large its terms are there, and the step of Newton.
-  // Far from 0 it is w/x^d in 1/x, which cannot overflow.
-  static complex_double numos_newton(const vector<complex_double> & w,const complex_double & x,double & value,double & size){
+  // Far from 0 it is w/x^d in 1/x, which cannot overflow. near: from that value and its
+  // rounding, how far away the nearest root can be.
+  static complex_double numos_newton(const vector<complex_double> & w,const complex_double & x,double & value,double & size,double * near=0){
     const int d=int(w.size())-1;
     const bool far=std::abs(x)>1;
     const complex_double by=far?1.0/x:x;
@@ -664,6 +665,8 @@ namespace giac {
       size=size*std::abs(by)+std::abs(c);
     }
     value=std::abs(p);
+    if (near)
+      *near=(d*value+4e-16*size)/std::abs(far?(double(d)*p-by*dp)/x:dp);
     return far?x*p/(double(d)*p-by*dp):p/dp;
   }
 
@@ -749,6 +752,28 @@ namespace giac {
 	  unsure=unsure || value<=1e-14*size; // two real roots or none, rounding hides it
 	}
       }
+    }
+    // The checks of the roots rely on 12 digits.
+    for (int i=0;known && good==d && i<int(z.size());++i){
+      double near;
+      if (z.size()==res.size()){
+	for (int step=0;step<3;++step){
+	  const complex_double by=numos_newton(w,z[i],value,size);
+	  if (!(std::abs(by)<=1e-6*std::abs(z[i])))
+	    break;
+	  const complex_double next=z[i]-(res[i].type==_DOUBLE_?complex_double(by.real(),0):by);
+	  const double before=value;
+	  numos_newton(w,next,value,size);
+	  if (value>=before)
+	    break;
+	  z[i]=next;
+	  res[i]=res[i].type==_DOUBLE_?gen(next.real()):gen(next.real(),next.imag());
+	}
+      }
+      numos_newton(w,z[i],value,size,&near);
+      const double off=std::abs(z[i].imag());
+      const double good_to=4e-12*std::abs(z[i]); // farther from the axis it is not real
+      unsure=unsure || (value>0 && !(near<=(complexmode || off<=good_to?good_to:off)));
     }
     if (good<d || unsure) // the answer must not be called complete
       *logptr(contextptr) << gettext("Roots of a polynomial can be missing, switching to approx. solutions") << "\n";
@@ -1845,12 +1870,27 @@ namespace giac {
   // is made of: e^(2*x+1)=10^30 lost its root. The three functions below tell rounding
   // from a candidate that is not a root; they run only over the old limits.
 
-  // The value of a real expression of whole numbers and roots, each root to 2^-bits.
+  static bool numos_rational(const gen & g){
+    return g.type==_FRAC?is_integer(g._FRACptr->num) && is_integer(g._FRACptr->den):g.type==_INT_ || g.type==_ZINT;
+  }
+
+  // abs() of a complex value would be a root again. It can be a fraction too, so no
+  // test of the type says that a value is complex.
+  static gen numos_size(const gen & g,GIAC_CONTEXT){
+    return abs(re(g,contextptr),contextptr)+abs(im(g,contextptr),contextptr);
+  }
+
+  // The value of an expression of whole numbers and roots, each root to 2^-bits: a real
+  // one, in complex mode also with i and square roots of negative numbers.
   // False: something else is inside. undef: divided by 0.
   static bool numos_algebraic_value(const gen & g,int bits,gen & value,int depth,GIAC_CONTEXT){
     if (g.type==_INT_ || g.type==_ZINT || g.type==_FRAC){
       value=g;
-      return g.type!=_FRAC || (is_integer(g._FRACptr->num) && is_integer(g._FRACptr->den));
+      return numos_rational(g);
+    }
+    if (g.type==_CPLX){
+      value=g;
+      return complex_mode(contextptr) && numos_rational(*g._CPLXptr) && numos_rational(*(g._CPLXptr+1));
     }
     if (g.type!=_SYMB || depth>32)
       return false;
@@ -1886,16 +1926,28 @@ namespace giac {
     if (is_undef(value))
       return true;
     // Whole numbers this long take too much time.
-    const gen top=value.type==_FRAC?value._FRACptr->num:value,bottom=value.type==_FRAC?value._FRACptr->den:gen(1);
-    if (absint(n.val)*(sizeinbase2(top)+sizeinbase2(bottom))>20000)
+    int size=0;
+    const gen real=re(value,contextptr),imaginary=im(value,contextptr);
+    for (int i=0;i<(is_exactly_zero(imaginary)?1:2);++i){
+      const gen part=i?imaginary:real;
+      size+=sizeinbase2(part.type==_FRAC?part._FRACptr->num:part)+sizeinbase2(part.type==_FRAC?part._FRACptr->den:gen(1));
+    }
+    if (absint(n.val)*size>20000)
       return false;
     if (u==at_neg){
       value=-value;
       return true;
     }
     if (d.val>1){
-      if (!is_positive(value,contextptr))
+      if (!is_exactly_zero(imaginary))
 	return false;
+      value=real;
+      const bool negative=!is_positive(value,contextptr);
+      if (negative && (d.val!=2 || !complex_mode(contextptr)))
+	return false;
+      if (negative)
+	value=-value;
+      const gen top=value.type==_FRAC?value._FRACptr->num:value,bottom=value.type==_FRAC?value._FRACptr->den:gen(1);
       gen scale=pow(plus_two,bits),num=iquo(top*pow(scale,d.val),bottom);
       if (d.val==2)
 	num=isqrt(num);
@@ -1910,6 +1962,8 @@ namespace giac {
 	  return false;
       }
       value=num/scale;
+      if (negative)
+	value=cst_i*value;
     }
     if (n.val<0 && is_exactly_zero(value))
       value=undef;
@@ -2024,6 +2078,70 @@ namespace giac {
     NUMOS_KNOWN
   };
 
+  enum numos_verdict {
+    NUMOS_NO, // proven
+    NUMOS_DOUBTFUL, // rounding tells that it is none
+    NUMOS_OPEN,
+    NUMOS_ROOT // proven, if root is that of a factor of the equation
+  };
+
+  // The answer must not be called complete.
+  static void numos_unproven(GIAC_CONTEXT){
+    *logptr(contextptr) << gettext("Rounding hides if a number is a root, switching to approx. solutions") << "\n";
+  }
+
+  // A root of a number with pi or a logarithm inside: to divide by it, normal() works in
+  // an extension of those, and can go on without end.
+  static bool numos_heavy(const gen & g,bool under,int depth){
+    if (depth>64)
+      return true;
+    if (g.type==_IDNT)
+      return under;
+    if (g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i){
+	if (numos_heavy((*g._VECTptr)[i],under,depth+1))
+	  return true;
+      }
+      return false;
+    }
+    if (g.type!=_SYMB)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    if (under && (u==at_ln || u==at_exp))
+      return true;
+    if (u==at_sqrt)
+      under=true;
+    if (u==at_pow && f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->back().type==_FRAC)
+      under=true;
+    return numos_heavy(f,under,depth+1);
+  }
+
+  static bool numos_divides(const gen & g,int depth){
+    if (depth>64)
+      return true;
+    if (g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i){
+	if (numos_divides((*g._VECTptr)[i],depth+1))
+	  return true;
+      }
+      return false;
+    }
+    if (g.type!=_SYMB)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    // Not by a whole number.
+    if (u==at_inv && f.type!=_INT_ && f.type!=_ZINT)
+      return true;
+    if (u==at_pow && f.type==_VECT && f._VECTptr->size()==2){
+      const gen & base=f._VECTptr->front(),& expo=f._VECTptr->back();
+      if (base.type!=_INT_ && base.type!=_ZINT && expo.type!=_SYMB && is_strictly_positive(-expo,context0))
+	return true;
+    }
+    return numos_divides(f,depth+1);
+  }
+
   // The walk over an expression at x=root. In real mode a part with x may not leave the reals.
   struct numos_bounds {
     const gen & x;
@@ -2031,28 +2149,34 @@ namespace giac {
     double accuracy; // of a rounded root
     bool edge; // the end of a domain may be on either side
     bool pole; // a denominator may be 0
+    bool vague; // a pole or a factor 0 is only possible, not proven
     bool outside; // of the domain, for sure
+    gen node; // the first part with such an end
     gen top; // of a rational function: its numerator in lowest terms, or 0
     const context * contextptr;
-    numos_bounds(const gen & x_,const gen & root_,const context * contextptr_):x(x_),root(root_),accuracy(8*epsilon(contextptr_)),edge(false),pole(false),outside(false),contextptr(contextptr_){}
+    numos_bounds(const gen & x_,const gen & root_,const context * contextptr_):x(x_),root(root_),accuracy(8*epsilon(contextptr_)),edge(false),pole(false),vague(false),outside(false),contextptr(contextptr_){}
     bool number() const { return root.type==_DOUBLE_ || root.type==_CPLX; }
     numos_known power(const gen & base,numos_box a,const gen & expo,const numos_box & p,bool strict,numos_box & res,int depth);
     numos_known find(const gen & g,bool strict,numos_box & res,int depth);
-    // Most roots are good to the last digits, and then the side is known.
-    bool sharpen(){
-      const bool res=edge && number() && accuracy>1e-15;
-      if (res)
-	accuracy=1e-15;
-      return res;
+    bool factors(const gen & g,bool strict,bool below,gen & base,bool & undefined);
+    // Is e exactly 0 at an exact root, because the part at its end is 0 there? Only the
+    // argument of that part is simplified, normal() of all of e can go on without end.
+    bool zero_at_end(const gen & e) const {
+      if (number() || node.type!=_SYMB)
+	return false;
+      const gen & f=node._SYMBptr->feuille;
+      gen base=f.type==_VECT && !f._VECTptr->empty()?f._VECTptr->front():f;
+      if (node._SYMBptr->sommet==at_exp){
+	const vecteur v=lop(f,at_ln);
+	if (v.size()!=1)
+	  return false;
+	base=v.front()._SYMBptr->feuille;
+      }
+      const gen there=subst(base,x,root,false,contextptr);
+      return is_zero(normal(there,contextptr),contextptr) &&
+	is_zero(ratnormal(subst(subst(e,base,0,false,contextptr),x,root,false,contextptr),contextptr),contextptr);
     }
-    // Is g at root beyond the end of a domain, or beside a pole?
-    bool excludes(const gen & g,bool strict){
-      numos_box box;
-      find(g,strict,box,0);
-      if (sharpen())
-	find(g,strict,box,0);
-      return pole || outside;
-    }
+    numos_verdict judge(const gen & e,bool strict);
   };
 
   // base^expo, a and p have the values
@@ -2063,13 +2187,22 @@ namespace giac {
 	const gen shared=gcd(top,_numer(base,contextptr),contextptr);
 	if (!contains(shared,x) || (find(shared,false,a,depth+1)==NUMOS_KNOWN && !a.zero()))
 	  return NUMOS_UNKNOWN;
-	pole=true;
+	pole=vague=true;
 	return NUMOS_NEVER;
       }
       // Only a simpler form can say that a denominator is not 0.
-      const gen simpler=number()?ratnormal(base,contextptr):recursive_normal(subst(base,x,root,false,contextptr),contextptr);
-      if (simpler==base || find(simpler,strict && number(),a,depth+1)!=NUMOS_KNOWN || a.zero()){
+      gen simpler=base;
+      if (number())
+	simpler=ratnormal(base,contextptr);
+      else {
+	const gen there=subst(base,x,root,false,contextptr);
+	if (!numos_heavy(there,false,0))
+	  simpler=recursive_normal(there,contextptr);
+      }
+      const bool failed=simpler!=base && find(simpler,strict && number(),a,depth+1)!=NUMOS_KNOWN;
+      if (simpler==base || failed || a.zero()){
 	pole=true;
+	vague=vague || failed || a.size()>0;
 	return NUMOS_NEVER;
       }
     }
@@ -2098,6 +2231,15 @@ namespace giac {
       }
       return NUMOS_KNOWN;
     }
+    if (p.real() && p.low[0]>0 && a.zero() && !(a.real() && a.low[0]==0)){
+      const bool even=expo.type==_FRAC?is_zero(smod(expo._FRACptr->den,2)):!contains(expo,x);
+      if (a.real() && !even){ // an odd root: the size is known, the argument is not
+	edge=true;
+	const double size=numos_abs(a).high[0],high=std::max(std::pow(size,p.low[0]),std::pow(size,p.high[0]));
+	res=numos_box(-high,high,-high,high).rounded();
+	return NUMOS_KNOWN;
+      }
+    }
     if (a.real() && p.real() && p.low[0]>0 && a.low[0]<=0){
       // An exponent with x may be a whole number there.
       const bool even=expo.type==_FRAC?is_zero(smod(expo._FRACptr->den,2)):!contains(expo,x);
@@ -2106,7 +2248,8 @@ namespace giac {
 	return NUMOS_NEVER;
       }
       if (a.high[0]>=0){
-	if (a.low[0]<0 && (!strict || !even))
+	// Both signs and no real mode: the root of the negative part is not real.
+	if (a.low[0]<0 && !strict)
 	  return NUMOS_UNKNOWN;
 	edge=edge || a.low[0]<0;
 	const double low=std::pow(a.high[0],p.low[0]),high=std::pow(a.high[0],p.high[0]);
@@ -2139,17 +2282,25 @@ namespace giac {
       return NUMOS_KNOWN;
     }
     gen exact,better;
-    const gen here=number() || g.type!=_SYMB?g:subst(g,x,root,false,contextptr);
-    if (here.type==_SYMB && numos_algebraic_value(here,256,exact,0,contextptr) && numos_algebraic_value(here,512,better,0,contextptr)){
+    // Complex mode, quoted: eval() makes 0 of sqrt(sqrt(2)*10^17-1-sqrt(2)*10^17).
+    const gen here=number() || g.type!=_SYMB?g:subst(g,x,root,complex_mode(contextptr),contextptr);
+    // A sum can become one fraction, whose terms cancel in doubles.
+    if ((here.type==_SYMB || (here.type==_FRAC && g.type==_SYMB)) && numos_algebraic_value(here,256,exact,0,contextptr) && numos_algebraic_value(here,512,better,0,contextptr)){
       if (is_undef(better))
 	return NUMOS_UNKNOWN;
       // Only what falls with the precision is left of 0.
-      if (is_strictly_greater(pow(plus_two,64)*abs(better-exact,contextptr),abs(better,contextptr),contextptr))
-	better=0;
-      better=evalf_double(better,1,contextptr);
-      if (better.type!=_DOUBLE_)
-	return NUMOS_UNKNOWN;
-      res=numos_box(better._DOUBLE_val,better._DOUBLE_val).rounded();
+      double part[2]={0,0};
+      for (int i=0;i<2;++i){
+	gen one=i?im(better,contextptr):re(better,contextptr);
+	const gen before=i?im(exact,contextptr):re(exact,contextptr);
+	if (is_strictly_greater(pow(plus_two,64)*abs(one-before,contextptr),abs(one,contextptr),contextptr))
+	  one=0;
+	one=evalf_double(one,1,contextptr);
+	if (one.type!=_DOUBLE_)
+	  return NUMOS_UNKNOWN;
+	part[i]=one._DOUBLE_val;
+      }
+      res=numos_box(part[0],part[0],part[1],part[1]).rounded();
       return res.lost()?NUMOS_UNKNOWN:NUMOS_KNOWN;
     }
     if (g.type!=_SYMB){
@@ -2173,6 +2324,28 @@ namespace giac {
       return NUMOS_KNOWN;
     }
     numos_known known;
+    // exp(c*ln(y)) is y^c, which has a value where y may be 0.
+    if (u==at_exp){
+      gen c=1,y;
+      const vecteur v=f.is_symb_of_sommet(at_prod)?gen2vecteur(f._SYMBptr->feuille):vecteur(1,f);
+      for (unsigned i=0;i<v.size();++i){
+	if (v[i].is_symb_of_sommet(at_ln) && is_zero(y))
+	  y=v[i]._SYMBptr->feuille;
+	else if (v[i].is_symb_of_sommet(at_inv) && v[i]._SYMBptr->feuille.type==_INT_ && v[i]._SYMBptr->feuille.val)
+	  c=c/v[i]._SYMBptr->feuille;
+	else
+	  c=c*v[i];
+      }
+      numos_box a;
+      if (!is_zero(y) && c.type==_FRAC && is_strictly_positive(c,contextptr) &&
+	  find(y,strict,a,depth+1)==NUMOS_KNOWN && a.zero()){
+	const double q=evalf_double(c,1,contextptr)._DOUBLE_val;
+	known=power(y,a,c,numos_box(q,q).rounded(),strict,res,depth+1);
+	if (is_zero(node) && edge)
+	  node=g;
+	return known==NUMOS_KNOWN && res.lost()?NUMOS_UNKNOWN:known;
+      }
+    }
     if (u==at_plus || u==at_prod){
       const vecteur v=gen2vecteur(f);
       res=u==at_plus?numos_box():numos_box(1,1);
@@ -2181,8 +2354,10 @@ namespace giac {
 	numos_box one;
 	known=find(v[i],strict,one,depth+1);
 	// A constant that may be 0, as ln(6)-ln(2)-ln(3): times a large x it proves nothing.
-	if (known==NUMOS_NEVER || (known==NUMOS_KNOWN && u==at_prod && number() && !contains(v[i],x) && one.zero() && one.size()>0))
+	if (known==NUMOS_NEVER || (known==NUMOS_KNOWN && u==at_prod && number() && !contains(v[i],x) && one.zero() && one.size()>0)){
+	  vague=vague || known!=NUMOS_NEVER;
 	  return NUMOS_NEVER;
+	}
 	unknown=unknown || known==NUMOS_UNKNOWN;
 	res=u==at_plus?res+one:res*one;
       }
@@ -2198,6 +2373,8 @@ namespace giac {
 	known=find(expo,strict,p,depth+1);
       if (known==NUMOS_KNOWN)
 	known=power(f._VECTptr->front(),a,expo,p,strict,res,depth+1);
+      if (is_zero(node) && edge)
+	node=g;
       return known==NUMOS_KNOWN && res.lost()?NUMOS_UNKNOWN:known;
     }
     if (f.type==_VECT)
@@ -2241,63 +2418,160 @@ namespace giac {
       else
 	return NUMOS_UNKNOWN;
     }
+    if (is_zero(node) && edge)
+      node=g;
     return known==NUMOS_KNOWN && res.lost()?NUMOS_UNKNOWN:known;
   }
 
-  // Is the residual of e at x=sol only rounding? Then sol is a root.
-  static bool numos_only_rounding(const gen & e,const gen & x,const gen & sol,GIAC_CONTEXT){
-    const bool isreal=!complex_mode(contextptr);
-    numos_bounds at(x,sol,contextptr);
+  // Is g a product where only powers of one polynomial, base, can be 0 at root? undefined:
+  // base is in a denominator or a logarithm too. below: g is in a denominator.
+  bool numos_bounds::factors(const gen & g,bool strict,bool below,gen & base,bool & undefined){
+    gen part=g;
+    if (g.type==_SYMB){
+      const unary_function_ptr & u=g._SYMBptr->sommet;
+      const gen & f=g._SYMBptr->feuille;
+      if (u==at_prod){
+	const vecteur v=gen2vecteur(f);
+	for (unsigned i=0;i<v.size();++i){
+	  if (!factors(v[i],strict,below,base,undefined))
+	    return false;
+	}
+	return true;
+      }
+      if (u==at_neg || u==at_abs || u==at_sqrt || u==at_inv)
+	return factors(f,strict,below!=(u==at_inv),base,undefined);
+      if (u==at_pow && f.type==_VECT && f._VECTptr->size()==2){
+	const gen & expo=f._VECTptr->back();
+	if ((expo.type==_INT_ && expo.val) || expo.type==_FRAC)
+	  return factors(f._VECTptr->front(),strict,below!=is_positive(-expo,contextptr),base,undefined);
+      }
+      if (u==at_ln)
+	part=f;
+    }
     numos_box box;
-    if (isreal && at.find(x,false,box,0)==NUMOS_KNOWN && !box.zero(1))
+    numos_bounds at(x,root,contextptr);
+    if (at.find(part,strict,box,0)!=NUMOS_KNOWN || at.edge)
       return false;
-    const gen there=subst(e,x,sol,false,contextptr);
+    if (box.zero()){
+      // A logarithm is 0 where its argument is 1.
+      if (!(part==g) && g.is_symb_of_sommet(at_ln) && box.low[0]<=1 && box.high[0]>=1)
+	return false;
+      if (lvarx(part,x)!=vecteur(1,x) || !(is_zero(base) || base==part))
+	return false;
+      base=part;
+      undefined=undefined || below || !(part==g);
+      return true;
+    }
+    return part==g || (at.find(g,strict,box,0)==NUMOS_KNOWN && !at.edge && !box.zero());
+  }
+
+  // Without a look at the size of e.
+  numos_verdict numos_bounds::judge(const gen & e,bool strict){
+    numos_box box;
+    find(e,strict,box,0);
+    if (outside)
+      return NUMOS_NO;
+    gen base;
+    bool undefined=false;
+    if (factors(e,strict,false,base,undefined) && !is_zero(base))
+      return undefined?NUMOS_NO:NUMOS_ROOT;
+    if (pole)
+      return vague?NUMOS_DOUBTFUL:NUMOS_NO;
+    if (edge && number()){
+      // Most roots are good to the last digits, and then the side is known.
+      numos_bounds sharp(x,root,contextptr);
+      sharp.accuracy=1e-15;
+      sharp.find(e,strict,box,0);
+      if (sharp.outside || sharp.pole){
+	// A root because the part at its end is 0 there?
+	numos_bounds with(x,root,contextptr),without(x,root,contextptr);
+	if (!(with.find(subst(e,node,1,false,contextptr),strict,box,0)==NUMOS_KNOWN && !box.zero() &&
+	      without.find(subst(e,node,0,false,contextptr),strict,box,0)==NUMOS_KNOWN && box.zero()))
+	  return NUMOS_DOUBTFUL;
+      }
+    }
+    return NUMOS_OPEN;
+  }
+
+  // Is the residual of e only rounding? Then the number of at is a root.
+  static numos_verdict numos_only_rounding(const gen & e,numos_bounds & at){
+    const context * contextptr=at.contextptr;
+    const bool isreal=!complex_mode(contextptr);
+    numos_box box;
+    if (isreal && at.find(at.x,false,box,0)==NUMOS_KNOWN && !box.zero(1))
+      return NUMOS_NO;
+    const gen there=subst(e,at.x,at.root,false,contextptr);
+    const gen quoted=isreal?there:subst(e,at.x,at.root,true,contextptr);
     gen first,second;
-    if (!at.number() && numos_algebraic_value(there,256,first,0,contextptr) && numos_algebraic_value(there,512,second,0,contextptr)){
+    if (!at.number() && numos_algebraic_value(quoted,256,first,0,contextptr) && numos_algebraic_value(quoted,512,second,0,contextptr)){
       // The residual of a root falls with the precision, any other one stays.
       if (is_undef(first) || is_undef(second))
-	return false;
-      return is_exactly_zero(first) || is_strictly_greater(abs(first,contextptr),pow(plus_two,64)*abs(second,contextptr),contextptr);
+	return NUMOS_NO;
+      const gen big=numos_size(first,contextptr),little=numos_size(second,contextptr);
+      if (is_exactly_zero(first) || is_strictly_greater(big,pow(plus_two,64)*little,contextptr))
+	return NUMOS_ROOT;
+      if (!is_strictly_greater(big,pow(plus_two,12)*little,contextptr))
+	return NUMOS_NO;
+      // Under a root of degree 5 or more it falls slowly, as (x^2-a)^(1/5) does.
+      if (at.find(e,isreal,box,0)!=NUMOS_KNOWN || !box.zero())
+	return NUMOS_DOUBTFUL;
+      numos_unproven(contextptr);
+      return NUMOS_ROOT;
     }
     // Large terms can cancel and hide the rest, so a simpler form is asked too. Not with
     // many roots inside: that can take hours.
     numos_known known=at.find(e,isreal,box,0);
-    if (known==NUMOS_NEVER || (known==NUMOS_KNOWN && !box.zero()))
-      return false;
-    if (lvarfracpow(there).size()<=6){
+    if (known==NUMOS_NEVER)
+      return at.vague?NUMOS_DOUBTFUL:NUMOS_NO;
+    if (known==NUMOS_KNOWN && !box.zero())
+      return NUMOS_NO;
+    if (lvarfracpow(there).size()<=6 && (at.number() || !numos_heavy(there,false,0) || !numos_divides(there,0))){
       const numos_known simpler=at.find(at.number()?ratnormal(e,contextptr):recursive_normal(there,contextptr),isreal && at.number(),box,0);
-      if (simpler==NUMOS_NEVER || (simpler==NUMOS_KNOWN && !box.zero()))
-	return false;
+      if (simpler==NUMOS_NEVER)
+	return at.vague?NUMOS_DOUBTFUL:NUMOS_NO;
+      if (simpler==NUMOS_KNOWN && !box.zero())
+	return NUMOS_NO;
       if (simpler==NUMOS_KNOWN)
 	known=simpler;
     }
-    if (at.edge){ // on the wrong side it is no root
-      if (at.sharpen()){
-	const numos_known sharp=at.find(e,isreal,box,0);
-	if (sharp==NUMOS_NEVER)
-	  return false;
-	if (known==NUMOS_UNKNOWN && sharp==NUMOS_KNOWN && box.zero())
-	  known=sharp;
-      }
-      *logptr(contextptr) << gettext("The end of a domain is too near, switching to approx. solutions") << "\n";
+    if (known==NUMOS_UNKNOWN && at.edge && at.number()){
+      numos_bounds sharp(at.x,at.root,contextptr);
+      sharp.accuracy=1e-15;
+      known=sharp.find(e,isreal,box,0);
+      if (known==NUMOS_KNOWN && !box.zero())
+	return NUMOS_DOUBTFUL;
     }
-    return known==NUMOS_KNOWN;
+    return known==NUMOS_KNOWN?NUMOS_ROOT:NUMOS_DOUBTFUL;
   }
 
-  // Is x=sol, found with abs(g)=g (sign 1) or abs(g)=-g (sign -1), a root of e, with abs(g) inside?
-  static bool numos_abs_root(const gen & e,const gen & g,int sign,const gen & x,const gen & sol,GIAC_CONTEXT){
+  // Is x=sol, found with abs(g)=g (sign 1) or abs(g)=-g (sign -1), a root of e, with
+  // with_abs=abs(g) inside?
+  static bool numos_abs_root(const gen & e,const gen & with_abs,int sign,const gen & x,const gen & sol,GIAC_CONTEXT){
+    const gen & g=with_abs._SYMBptr->feuille;
     numos_bounds at(x,sol,contextptr);
     numos_box box;
-    if (at.find(g,true,box,0)==NUMOS_KNOWN && box.real()){
+    const bool known=at.find(g,true,box,0)==NUMOS_KNOWN;
+    if (known && box.real()){
       if (!box.zero())
 	return sign*box.low[0]>0;
       // Rounding hides the sign, but e may be not 0 with either one.
-      if (box.size()>0 && at.find(e,true,box,0)==NUMOS_KNOWN && !box.zero())
-	return false;
+      if (box.size()>0){
+	if (at.find(e,true,box,0)==NUMOS_KNOWN && !box.zero())
+	  return false;
+	// With g=0 there the sign does not matter, and a rational g has its sign for sure.
+	if (!is_zero(ratnormal(subst(e,with_abs,0,false,contextptr),contextptr))){
+	  const gen there=normal(subst(g,x,sol,false,contextptr),contextptr);
+	  if (there.type!=_INT_ && there.type!=_ZINT && there.type!=_FRAC)
+	    numos_unproven(contextptr);
+	}
+      }
     }
     const gen g1=subst(g,x,sol,false,contextptr),g1f=evalf(g1,1,contextptr);
-    return (g1f.type==_DOUBLE_ && is_positive(sign*g1,contextptr)) ||
+    const bool res=(g1f.type==_DOUBLE_ && is_positive(sign*g1,contextptr)) ||
       normal(abs(g1,contextptr)-sign*g1,contextptr)==0; // was ratnormal, but insufficient
+    if (!res && !known && !at.outside && !at.pole)
+      numos_unproven(contextptr);
+    return res;
   }
 
   // evalf of sqrt(10^30+1)-10^15 is wrong, its terms cancel. Such a root becomes a number.
@@ -2312,11 +2586,26 @@ namespace giac {
     return wrong && err<=1e-11*size?number:sol;
   }
 
+  // Is x=sol a root of e? undefined, small: what evalf finds for e there. Only what is
+  // proven to be no root is dropped in silence, for the rest doubt is set.
+  static bool numos_is_root(const gen & e,const gen & x,const gen & sol,bool undefined,bool small,bool & doubt,GIAC_CONTEXT,bool * refuted=0){
+    numos_bounds at(x,sol,contextptr);
+    numos_verdict verdict=undefined || at.number()?at.judge(e,!complex_mode(contextptr)):NUMOS_OPEN;
+    if (verdict==NUMOS_OPEN){
+      verdict=small?NUMOS_ROOT:numos_only_rounding(e,at);
+      doubt=doubt || (verdict==NUMOS_ROOT && at.edge && !at.zero_at_end(e));
+    }
+    doubt=doubt || verdict==NUMOS_DOUBTFUL;
+    if (refuted)
+      *refuted=verdict==NUMOS_NO;
+    return verdict==NUMOS_ROOT;
+  }
+
   static vecteur solve_numeric_check(const gen & e,const gen & x,const vecteur & sol,GIAC_CONTEXT){
     if (is_undef(sol))
       return sol;
     vecteur res;
-    bool near=false;
+    bool doubt=false;
     vecteur eid=lidnt(e);
     if (eid.size()==1 && lvar(e)==eid){ // it was a univariate polynomial equation, no need to check
       // NumOS: but a denominator can be 0 beside a rounded root
@@ -2330,14 +2619,14 @@ namespace giac {
 	  ok=!is_exactly_zero(at.top) && (at.find(at.top,false,box,0)!=NUMOS_KNOWN || box.zero());
 	  if (ok && at.find(e,false,box,0)==NUMOS_NEVER){
 	    ok=false;
-	    near=true;
+	    doubt=doubt || numos_bounds(x,sol[i],contextptr).judge(e,false)!=NUMOS_NO;
 	  }
 	}
 	if (ok)
 	  res.push_back(sol[i]);
       }
-      if (near)
-	*logptr(contextptr) << gettext("A denominator is too near to 0, switching to approx. solutions") << "\n";
+      if (doubt)
+	numos_unproven(contextptr);
       return res;
     }
     for (unsigned i=0;i<sol.size();++i){
@@ -2355,20 +2644,13 @@ namespace giac {
 	}
       }
       tmp=evalf_double(tmp,1,contextptr);
-      numos_bounds at(x,one,contextptr);
-      // NumOS: not where a denominator is 0 or a root not real
-      if ((is_undef(tmp) || at.number()) && at.excludes(e,!complex_mode(contextptr))){
-	near=near || !at.outside;
-	continue;
-      }
       // the following test accepts undef, otherwise we might miss some solutions
-      if ((tmp.type>_CPLX ) || is_greater(1e-6,abs(tmp,contextptr),contextptr))
-	res.push_back(sol[i]);
-      else if (numos_only_rounding(e,x,one,contextptr))
-	res.push_back(one==sol[i]?numos_accurate(one,x,contextptr):sol[i]);
+      const bool small=tmp.type>_CPLX || is_greater(1e-6,abs(tmp,contextptr),contextptr);
+      if (numos_is_root(e,x,one,is_undef(tmp),small,doubt,contextptr))
+	res.push_back(one==sol[i] && !small?numos_accurate(one,x,contextptr):sol[i]);
     }
-    if (near)
-      *logptr(contextptr) << gettext("A denominator is too near to 0, switching to approx. solutions") << "\n";
+    if (doubt)
+      numos_unproven(contextptr);
     return res;
   }
 
@@ -2441,6 +2723,7 @@ namespace giac {
       }
     }
     if ( (approx_mode(contextptr) || has_num_coeff(e)) && lidnt(e)==makevecteur(x)){
+      bool refuted=false; // every root of the exact equation was checked away
       if (!approx_mode(contextptr) && has_num_coeff(e)){
   gen e_exact=exact(e,contextptr);
   if (!is_undef(e_exact) && !has_num_coeff(e_exact)){
@@ -2463,11 +2746,15 @@ namespace giac {
       solve_ckrange(x,num_res,isolate_mode,contextptr);
       if (!num_res.empty())
         return num_res;
+      refuted=true;
     }
   }
       }
       vecteur vtmp=makevecteur(e,x);
       vecteur res=gen2vecteur(in_fsolve(vtmp,contextptr));
+      // NumOS: and the search finds nothing either; undef would be refused as an error.
+      if (refuted && res.size()==1 && is_undef(res[0]))
+	return vecteur(0);
       res=solve_numeric_check(e_check,x,res,contextptr);
       solve_ckrange(x,res,isolate_mode,contextptr);
       return res;
@@ -2502,7 +2789,7 @@ namespace giac {
 	    res=mergevecteur(res,*tmp._VECTptr);
 	  continue;
 	}
-	if (numos_abs_root(expr,g,1,x,*it,contextptr))
+	if (numos_abs_root(expr,*itla,1,x,*it,contextptr))
 	  res.push_back(*it);
       }
       ee=subst(expr,*itla,-g,false,contextptr);
@@ -2523,7 +2810,7 @@ namespace giac {
 	    res=mergevecteur(res,*tmp._VECTptr);
 	  continue;
 	}
-	if (numos_abs_root(expr,g,-1,x,*it,contextptr))
+	if (numos_abs_root(expr,*itla,-1,x,*it,contextptr))
 	  res.push_back(*it);
       }
       return res;
@@ -2580,6 +2867,7 @@ namespace giac {
       int pospi;
       if ((pospi=equalposcomp(othervar,cst_pi))) 
 	othervar.erase(othervar.begin()+pospi-1);
+      bool doubt=false;
       if (othervar.size()<=listvars.size()){
 	const_iterateur it=fullres.begin(),itend=fullres.end();
 	for (;it!=itend;++it){
@@ -2592,22 +2880,32 @@ namespace giac {
 #else
 	    gen tmp=evalf(subst(e_check,x,*it,false,contextptr),1,contextptr);
 #endif
-	    if ( (tmp.type==_DOUBLE_ ) && is_greater(1e-8,abs(tmp,contextptr),contextptr)){
+	    const bool small=tmp.type==_DOUBLE_ && is_greater(1e-8,abs(tmp,contextptr),contextptr);
+	    if (small && it->type!=_DOUBLE_ && it->type!=_CPLX){
 	      if ( (calc_mode(contextptr)==1 || abs_calc_mode(contextptr)==38) && has_op(*it,*at_rootof))
 		res.push_back(evalf(*it,1,contextptr));
 	      else
 		res.push_back(*it);
 	      continue;
 	    }
-	    if ((tmp.type==_DOUBLE_ || tmp.type==_CPLX || is_undef(tmp)) && !is_zero(tmp,contextptr) &&
-		numos_only_rounding(e_check,x,*it,contextptr)){
-	      res.push_back(numos_accurate(*it,x,contextptr));
-	      continue;
+	    if (small || ((tmp.type==_DOUBLE_ || tmp.type==_CPLX || is_undef(tmp)) && !is_zero(tmp,contextptr))){
+	      bool refuted=false;
+	      if (numos_is_root(e_check,x,*it,is_undef(tmp),small,doubt,contextptr,&refuted)){
+		res.push_back(numos_accurate(*it,x,contextptr));
+		continue;
+	      }
+	      if (small || refuted)
+		continue;
 	    }
-	    if (is_undef(tmp))
+	    // NumOS: what is kept by a limit, or dropped with no number, is not proven
+	    if (is_undef(tmp)){
 	      tmp=limit(e_check,x,*it,0,contextptr);
+	      doubt=doubt || is_zero(tmp,contextptr);
+	    }
 	    if (is_zero(tmp,contextptr))
 	      res.push_back(*it);
+	    else
+	      doubt=doubt || (tmp.type>_CPLX && !is_undef(tmp) && !is_inf(tmp));
 	  }
 	}
       }
@@ -2616,6 +2914,8 @@ namespace giac {
 	  *logptr(contextptr) << gettext("Warning, solutions were not checked!") << "\n";
 	res=fullres;
       }
+      if (doubt)
+	numos_unproven(contextptr);
       purgenoassume(assumedvars,contextptr);
       return res;
     }

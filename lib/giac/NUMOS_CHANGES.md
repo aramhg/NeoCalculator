@@ -236,14 +236,37 @@ fixed limits made for roots near 1. True roots far from 0 were dropped: `e^x=10^
   of each step. So `sqrt(u)=-1` has no root where u is only rounding, and `x^3-sqrt(2)*x=10^12`
   keeps its complex roots. Where a denominator can be 0 the point is no root; of a function of
   x with rational coefficients this is decided by the common divisor. In real mode a part
-  outside of its domain excludes the point. At the end of a domain the root stays, with
-  the text above.
+  outside of its domain excludes the point.
+- The rule of these checks: a candidate is dropped in silence only when it is proven to be no
+  root. One that is dropped or kept because of rounding logs the text above, so the answer is
+  not called complete. `judge()` decides a point from domains, poles and `factors()` (a product
+  where only powers of one polynomial can be 0) before the residual is looked at.
+- The roots that `numos_proot()` returns are improved by up to 3 steps of Newton. One that may
+  still be off by more than 4e-12 of its size is reported as possibly missing.
+- An odd root of a part round 0 has a known size; `exp(c*ln(y))`, the form the solver makes of
+  such a root, is read as `y^c` where y may be 0.
+- `recursive_normal()` is not asked to divide by a root of pi or of a logarithm
+  (`numos_heavy()`, `numos_divides()`): it can go on without end,
+  `(pi*x-8)/(x+10^6*sqrt(x)-9)=10^6` was refused after 17 s.
+- Where the exact equation had only roots that are none and the search finds nothing, the
+  answer is empty, not undef: `sqrt(sqrt(x))=sqrt(sqrt(-11))` was refused.
+- At the end of a domain a root is proven only if the equation is exactly 0 there
+  (`zero_at_end()`, exact roots only).
+- A residual of exact numbers that falls by 2^12, but not by 2^64, from 256 to 512 bits (as
+  under a fifth root) is a root only if the bounds agree, and then not proven.
+- Complex mode: an even root of a part on both sides of 0 is not real, so the bounds say
+  nothing there. Taken as real it showed false real roots and refuted true ones.
+- The exact values of a candidate know `i` and the square root of a negative number in
+  complex mode, and are taken from the unevaluated substitution: `eval()` gives 0 for
+  `sqrt(sqrt(2)*10^17-1-sqrt(2)*10^17)`. So `sqrt(x-sqrt(2)*10^20)=i*sqrt(3)` shows its root.
 - `numos_abs_root()`: the sign of g in `abs(g)` comes from the same bounds, not from `evalf`,
   which gives `abs(x+3*sqrt(x)-8*10^13)=-1/1000` two roots.
 - `numos_accurate()`: a root whose `evalf` is wrong, as `sqrt(10^30+1)-10^15`, becomes a number.
 
 Known limits: a residual below 1e-6 is still accepted, unless a denominator or a domain
-excludes the point: `x+10^(-6)*sqrt(x)=0` has a false root. `2^(x+1)-10^30` over its own square still has a false root.
+excludes the point: `x+10^(-6)*sqrt(x)=0` has a false root. `2^(x+1)-10^30` over its own square
+still has a false root. The elimination of several fractional powers can give no candidate at
+all for a root, as for `(x-sqrt(3))^(1/3)+((x-sqrt(3))*(x^5+2*sqrt(2)*x+99*10^12))^(1/3)=0`.
 
 ## Complex roots of equations with two terms (`ksolve.cc`)
 
