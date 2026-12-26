@@ -510,6 +510,16 @@ void distinctRootsQa() {
           "1001 is a root to eight digits: " + roots.exactText);
 }
 
+// solve() read x, a name, as a function in these. A segfault only by chance: this runs the code.
+void rootsBesideNames() {
+    for (const std::string given : {"solve(abs(ln(sqrt(x)-1)+1)=pi/2,x)", "solve(sqrt(x+1)=x-1,x)",
+                                    "solve(x*sign(x)+x=2,x)"}) {
+        const auto r = engine().evaluate(given.c_str(), vpam::AngleMode::RAD);
+        check(r.status == MathEngineStatus::Ok && r.exactText.rfind("list[", 0) == 0 && r.exactText != "list[]",
+              given + ": " + r.exactText);
+    }
+}
+
 void angles() {
     using vpam::AngleMode;
     auto& e = engine();
@@ -976,6 +986,7 @@ int main() {
     negativeNestedRoots();
     multipleRootsBesideParameters();
     distinctRootsQa();
+    rootsBesideNames();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     std::fflush(stdout);
     std::_Exit(g_failed != 0);

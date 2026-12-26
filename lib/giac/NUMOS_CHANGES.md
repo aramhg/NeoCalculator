@@ -378,3 +378,10 @@ the roots of the coefficients as numbers.
   `partfrac(1/((x-sqrt(pi))*(x^2-sqrt(2))))` ran out of control and ended the program.
 
 Test: `multipleRootsBesideParameters()` in `tests/s31/giac_contract_test.cpp`.
+
+## A name read as a function in `solve` (`ksolve.cc`)
+
+`lvarfracpow()` and `in_solve()` read the function of every variable found, also of a name such
+as `x`: stray memory, and a segfault once in some hundred runs. Test: `rootsBesideNames()` in
+`tests/s31/giac_contract_test.cpp` runs both places. The crash depends on the memory layout, so
+the test passes without the guard too.

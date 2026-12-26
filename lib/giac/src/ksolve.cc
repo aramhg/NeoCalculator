@@ -810,7 +810,8 @@ namespace giac {
     if (s>1){
       for (int i=0;i<s;++i){
 	gen xvar=lv[i];
-	if (xvar._SYMBptr->sommet==at_sign){
+	// NumOS: x can be one of them, and a name has no function to read
+	if (xvar.type==_SYMB && xvar._SYMBptr->sommet==at_sign){
 	  gen new_e=subst(e,xvar,1,false,contextptr);
 	  vecteur vplus;
 	  in_solve(new_e,x,vplus,isolate_mode,contextptr);
@@ -1610,6 +1611,10 @@ namespace giac {
     vecteur l0=lvar(e),l;
     iterateur it=l0.begin(),itend=l0.end();
     for (;it!=itend;++it){
+      // NumOS: lvar() gives names too. Read as functions they are stray memory: a segfault
+      // once in some hundred runs.
+      if (it->type!=_SYMB)
+	continue;
       if (it->_SYMBptr->sommet==at_surd){
 	vecteur & arg=*it->_SYMBptr->feuille._VECTptr;
 	if (arg.size()==2 && arg.back().type==_INT_){
