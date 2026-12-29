@@ -658,3 +658,13 @@ the two sides call each other. Where substitution does not give the limit, an od
 radicand has a root and is divided by a root is an error now, in real mode only. This also
 refuses such limits that could be found. The causes are not repaired.
 Test: `limitOfNestedRootsEnds()` in `tests/s31/giac_stage3_test.cpp`.
+
+## Claims of `solve()` that are taken back (`src/math/giac/GiacSolveDoubts.inc`)
+
+The equation as written is checked in long doubles. An answer is refused (not "no solution",
+"all values" or a root) where a constant of it can be 0, where a root does not fit it or
+makes a divisor vanish, and where nothing can be said about `f^g` with a constant `f` that is
+not positive. It is not called complete where `f` holds the unknown, where a polynomial has
+more sign changes than roots found, or where its powers are over the range of a double. A
+root at which an exact divisor is 0 is dropped. These checks do not repair Giac: many of
+these equations are refused now although their answer is known.

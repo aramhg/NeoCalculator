@@ -1391,6 +1391,23 @@ void limitOfNestedRootsEnds() {
             check(r.base.ok() && r.base.exactText == wanted, std::string(text) + ": " + r.base.exactText);
         });
 }
+// The claims taken back are taken back with complex values too.
+void claimsWithComplexValues() {
+    for (const auto& [left, right] : std::vector<std::pair<const char*, const char*>>{
+             {"x+ln(6)", "x+ln(2)+ln(3)"}, {"x^0", "1"}, {"frac(x,frac(1,x))", "0"}, {"x^5+x", "10^309"},
+             {"(0-1)^x", "1"}, {"x^3+x^2", "10^(0-26)"}})
+        inCopy(left, [left = left, right = right] {
+            auto with = context();
+            with.domain = SolveDomainPolicy::RealAndComplex;
+            const auto r = run(SolveOp{{{ex(left), ex(right)}}, {"x"}}, with);
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            const std::string got = std::string(left) + " = " + right + " with complex values: " + shown(r);
+            if (!set || set->kind == SolutionSetKind::Unsupported) return check(true, got);
+            const bool complete = r.completeness == Completeness::Complete;
+            const bool none = std::string(left) == "frac(x,frac(1,x))";
+            check(none ? set->groups.empty() : set->kind == SolutionSetKind::Solutions && !complete, got);
+        });
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1450,6 +1467,7 @@ int main(int argc, char** argv) {
     group("pi and e that cancel in a radicand", constantsThatCancel);
     group("a true root dropped for a huge residual", rootsOfHugeResiduals);
     group("roots lost in rounding of an exact equation", roundedRoots);
+    group("claims taken back with complex values", claimsWithComplexValues);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("odd roots of negative numbers", oddRoots);

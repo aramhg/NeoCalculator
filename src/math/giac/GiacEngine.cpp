@@ -3375,6 +3375,8 @@ int written(const giac::gen& g, const giac::gen& variable, int depth = 0) {
     return out;
 }
 
+#include "math/giac/GiacSolveDoubts.inc"
+
 // True when the roots were searched for numerically, so others can be missing:
 // x^2*exp(-x) = 10^-6 has three, and two of them are closer than a step.
 bool addScannedRoots(const giac::gen& expression, const giac::gen& variable, bool degrees,
@@ -3646,6 +3648,82 @@ StructuredSolveResult runStructuredSolve(
             result.diagnostic = "no root was found, but there can be one for some values of the other names";
             return result;
         };
+        // NumOS: claims that the checks below find unproven are taken back.
+        const bool single = equationGens.size() == 1 && variables.size() == 1;
+        giac::gen left, right;
+        if (single) splitEquality(equationGens.front(), left, right);
+        const auto withdrawn = [&](const char* why) {
+            result.status = MathEngineStatus::Unsupported;
+            result.setKind = SolutionSetKind::Unsupported;
+            result.groups.clear();
+            result.rawExactText.clear();
+            result.diagnostic = why;
+            return result;
+        };
+        const auto undefinedAt = [&](long double x) {
+            long double a = 0, b = 0;
+            return (solve_doubts::value(left, variables.front(), x, authoredInDegrees, a) && !std::isfinite(a)) ||
+                   (solve_doubts::value(right, variables.front(), x, authoredInDegrees, b) && !std::isfinite(b));
+        };
+        // With complex numbers ln() and sqrt() of a negative number have values.
+        const auto plain = [&](const giac::gen& side) {
+            return giac::lop(side, giac::at_ln).empty() && giac::lop(side, giac::at_log10).empty() &&
+                   giac::lop(side, giac::at_sqrt).empty();
+        };
+        const bool domainKnown = real || (single && plain(left) && plain(right));
+        bool unsure = false, noNone = false;
+        const char* why = "the roots of this equation cannot be proven";
+        size_t proven = 0;   // real roots of a polynomial, counted by the signs
+        std::vector<std::pair<giac::gen, bool>> difference;
+        if (single) {
+            solve_doubts::terms(left, false, difference);
+            solve_doubts::terms(right, true, difference);
+            const giac::gen& name = variables.front();
+            if (solve_doubts::hiddenZero(difference, name, authoredInDegrees, ctx) ||
+                solve_doubts::anyHiddenZero(left, name, authoredInDegrees, ctx) ||
+                solve_doubts::anyHiddenZero(right, name, authoredInDegrees, ctx))
+                return withdrawn("a constant of the equation can be 0");
+            {
+                const auto free = [&](bool constant) {
+                    return solve_doubts::freeBase(left, name, authoredInDegrees, constant) ||
+                           solve_doubts::freeBase(right, name, authoredInDegrees, constant);
+                };
+                unsure = free(false);
+                noNone = free(true);
+            }
+            solve_doubts::Poly p, q;
+            if (solve_doubts::polynomial(left, name, authoredInDegrees, p) &&
+                solve_doubts::polynomial(right, name, authoredInDegrees, q)) {
+                // x*ln(4) = 2*x*ln(2): two irrational coefficients that cancel in numbers only.
+                for (size_t i = 0; i < std::min(p.size(), q.size()); ++i)
+                    if (p[i] != 0 && std::fabs(p[i] * 1000 - std::round(p[i] * 1000)) > 1e-9L &&
+                        std::fabs(p[i] - q[i]) <= 1e-15L * std::fabs(p[i]) &&
+                        !giac::is_exactly_zero(giac::ratnormal(left - right, ctx)))
+                        return withdrawn("a coefficient of the equation can be 0");
+                p.resize(std::max(p.size(), q.size()), 0);
+                for (size_t i = 0; i < q.size(); ++i) p[i] -= q[i];
+                while (p.size() > 1 && p.back() == 0) p.pop_back();
+                long double bound = 1;   // Fujiwara: no root is farther from 0
+                for (size_t i = 0; i + 1 < p.size(); ++i)
+                    bound = std::max(bound, 2 * std::pow(std::fabs(p[i] / p.back()), 1.0L / (p.size() - 1 - i)));
+                // A root put back in doubles overflows, and was dropped as none.
+                if ((p.size() - 1) * std::log10(bound) > 308) unsure = noNone = true;
+                else if (p.size() > 2) {
+                    solve_doubts::Poly slope;
+                    for (size_t i = 1; i < p.size(); ++i) slope.push_back(p[i] * i);
+                    // It only touches 0, or misses it by rounding.
+                    for (const long double x : solve_doubts::realRootsOf(slope, bound)) {
+                        long double size = 0;
+                        const long double v = solve_doubts::at(p, x, &size);
+                        if (raw.empty() && std::fabs(v) <= 1e-15L * size) noNone = true;
+                    }
+                    proven = solve_doubts::realRootsOf(p, bound).size();
+                    if (proven && raw.empty()) noNone = true;
+                }
+            }
+        }
+        if (unsure && result.coverage == SolveCoverage::Finite) result.coverage = SolveCoverage::Searched;
+        if (raw.empty() && noNone) return withdrawn(why);
         if (raw.empty() && conditional) return unproven();
         if (raw.empty()) {
             result.status = MathEngineStatus::Ok;
@@ -3762,6 +3840,31 @@ StructuredSolveResult runStructuredSolve(
                 }
             }
             if(excludedCandidate){dropped=true;continue;}
+            // NumOS: at an integer or a fraction a divisor that is 0 shows without rounding.
+            if (domainKnown && single && group.values.size() == 1 &&
+                (group.values[0].type == giac::_INT_ || group.values[0].type == giac::_FRAC)) {
+                long double x = 0;
+                if (solve_doubts::value(group.values[0], variables.front(), 0, false, x) && undefinedAt(x)) {
+                    dropped = true;
+                    continue;
+                }
+            }
+            // NumOS: a root must fit the equation far better than to a fixed residual, and a
+            // divisor there must be more than rounding.
+            if (single && group.values.size() == 1) {
+                const giac::gen& root = group.values[0];
+                const bool rational = root.type == giac::_INT_ || root.type == giac::_ZINT || root.type == giac::_FRAC;
+                long double x = 0;
+                const auto approx = giac::evalf_double(root, 1, ctx);
+                if (rational ? solve_doubts::value(root, variables.front(), 0, false, x) : approx.type == giac::_DOUBLE_) {
+                    if (!rational) x = approx._DOUBLE_val;
+                    if (rational && solve_doubts::farFromZero(difference, variables.front(), x, authoredInDegrees))
+                        return withdrawn("a root does not fit the equation");
+                    if (solve_doubts::divisorCancels(left, variables.front(), x, authoredInDegrees) ||
+                        solve_doubts::divisorCancels(right, variables.front(), x, authoredInDegrees))
+                        return withdrawn("a divisor can be 0 at a root");
+                }
+            }
             for (auto& value : group.values)
                 if (!inOwnMode(value)) return tooComplex();
             // The search can also find a complex root: x^x = 0.1.
@@ -3790,6 +3893,8 @@ StructuredSolveResult runStructuredSolve(
                 const bool open = containsAnyVariable(value, variables, 0, variableBudget);
                 if (variableBudget < 0) return tooComplex();
                 if (open) {
+                    if (domainKnown && single && (undefinedAt(0) || undefinedAt(1) || undefinedAt(-1)))
+                        return withdrawn("the equation is not defined for every value");
                     result.status = MathEngineStatus::Ok;
                     result.setKind = SolutionSetKind::AllValues;
                     result.groups.clear();
@@ -3808,6 +3913,7 @@ StructuredSolveResult runStructuredSolve(
             normalized.push_back(std::move(group));
         }
 
+        if (normalized.empty() && noNone) return withdrawn(why);
         if (normalized.empty() && conditional) return unproven();
         std::stable_sort(normalized.begin(), normalized.end(),
                          [](const RawSolutionGroup& a,
@@ -3861,6 +3967,8 @@ StructuredSolveResult runStructuredSolve(
             }
             result.groups.push_back(std::move(group));
         }
+        if (proven > result.groups.size() && result.coverage == SolveCoverage::Finite)
+            result.coverage = SolveCoverage::Searched;
         // rootof() can stand for a number that is not the root: 1/sqrt(x-10^6*sqrt(3)) =
         // 1/sqrt(c) gave one near 10^47, not real, and "no solution" was called complete.
         if (dropped && result.groups.empty() && result.coverage == SolveCoverage::Finite &&
