@@ -1370,6 +1370,27 @@ void areaOfHighPowerOfAbs() {
               std::string(text) + ": " + r.base.exactText + " | " + r.base.approximateText);
     });
 }
+// An odd root over another root: the limit had no end. The function has no value on that side, so
+// an error is the answer. The others have a root inside a root and must stay.
+void limitOfNestedRootsEnds() {
+    for (const char* text : {"limit(1/surd(surd(x,2)/surd(x+4,3),3),x,0,-1)",
+                             "limit(1/surd(surd(surd(-25*x,2),3)/surd(x^3,2),3),x=0)",
+                             "limit(1/surd(surd(x,2)/surd(ln(abs(x+4)),3),3),x,0,-1)"})
+        inCopy(text, [text] {
+            const auto r = GiacEngine::instance().evaluateStructured(text, true, Angle::RAD);
+            check(!r.base.ok(), std::string(text) + ": " + r.base.exactText);
+        });
+    for (const auto& [text, wanted] : std::vector<std::pair<const char*, const char*>>{
+             {"limit(surd(surd(x,3),3),x=-512)", "-2"},
+             {"limit(surd(x^2+surd(x,3),3),x=8)-surd(66,3)", "0"},
+             {"limit(surd(surd(x,3)+10,3),x=-8,1)", "2"},
+             {"limit(surd(surd(x,3),3)/surd(x,9),x=0)", "1"},
+             {"limit(surd(sqrt(x),3),x=0,1)", "0"}})
+        inCopy(text, [text = text, wanted = wanted] {
+            const auto r = GiacEngine::instance().evaluateStructured(text, true, Angle::RAD);
+            check(r.base.ok() && r.base.exactText == wanted, std::string(text) + ": " + r.base.exactText);
+        });
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1442,6 +1463,7 @@ int main(int argc, char** argv) {
     group("zeros of a denominator listed as roots", rootsOfTheDenominator);
     group("limits in degrees over an odd root", degreeLimitsOverAnOddRoot);
     group("a wrong area under a high power of abs()", areaOfHighPowerOfAbs);
+    group("a limit over nested odd roots without an end", limitOfNestedRootsEnds);
 
     std::printf("%d checks, %d failed, %.1f s\n", g_counts->checks, g_counts->failed,
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());

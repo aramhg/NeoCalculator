@@ -1778,6 +1778,53 @@ namespace giac {
     return true;
   }
 
+  // NumOS: is there a root in g, and one that g is divided by? below is true under a division.
+  // Here surd(u,-3) stands for 1/surd(u,3).
+  static void numos_roots_of_quotient(const gen & g,bool below,bool & above,bool & divides,int depth){
+    if (g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i)
+	numos_roots_of_quotient((*g._VECTptr)[i],below,above,divides,depth);
+      return;
+    }
+    if (g.type!=_SYMB || depth>64)
+      return;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    const bool power=u==at_pow && f.type==_VECT && f._VECTptr->size()==2;
+    const bool odd=(u==at_surd || u==at_NTHROOT) && f.type==_VECT && f._VECTptr->size()==2;
+    if (odd || u==at_sqrt || (power && f._VECTptr->back().type==_FRAC)){
+      const gen order=odd?(*f._VECTptr)[u==at_surd?1:0]:gen(1);
+      (below!=(order.type==_INT_ && order.val<0)?divides:above)=true;
+    }
+    if (u==at_inv)
+      below=!below;
+    numos_roots_of_quotient(f,below,above,divides,depth+1);
+  }
+
+  // NumOS: an odd root over a quotient of roots. The limits of both sides of such a form can
+  // call each other without end: 1/surd(surd(x,2)/surd(x+4,3),3) before 0.
+  static bool numos_odd_root_of_quotient(const gen & g,int depth){
+    if (g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i){
+	if (numos_odd_root_of_quotient((*g._VECTptr)[i],depth))
+	  return true;
+      }
+      return false;
+    }
+    if (g.type!=_SYMB || depth>64)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    if ((u==at_surd || u==at_NTHROOT) && f.type==_VECT && f._VECTptr->size()==2){
+      const gen base=(*f._VECTptr)[u==at_surd?0:1],order=(*f._VECTptr)[u==at_surd?1:0];
+      bool above=false,divides=false;
+      numos_roots_of_quotient(base,false,above,divides,0);
+      if (order.type==_INT_ && order.val%2 && above && divides)
+	return true;
+    }
+    return numos_odd_root_of_quotient(f,depth+1);
+  }
+
   // NumOS: the limit from both limits of one side.
   static gen numos_both_sides(const gen & right,const gen & left,GIAC_CONTEXT){
     if (is_inf(right) && is_inf(left))
@@ -3043,6 +3090,8 @@ namespace giac {
 	  }
 	}
       }
+      if (!complex_mode(contextptr) && numos_odd_root_of_quotient(e,0))
+	return gensizeerr(gettext("Limit of an odd root of a quotient of roots"));
       // NumOS: before partfrac(), which can fail for a sum of odd roots.
       gen leading;
       if (!numos_in_area && (has_op(e,*at_surd) || has_op(e,*at_NTHROOT)) &&

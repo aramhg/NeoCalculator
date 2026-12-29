@@ -650,3 +650,11 @@ Tests: groups `nearConjugates`, `rootsBesideTheRealAxis`, `constantsThatCancel` 
   `numos_quadratic()` takes the roots of such a quadratic as q/a and c/q; a composite polynomial
   is rebuilt from the equation; `numos_shift()` moves roots that are close together and far from 0
   beside 0 before the coefficients become doubles, `(x-10000)*(x-10001)*(x-10002)+pi/100`.
+
+## A limit over an odd root of a quotient of roots (`kseries.cc`, `in_limit`)
+
+`limit(1/surd(surd(x,2)/surd(x+4,3),3),x,0,-1)` and two forms like it did not end: the limits of
+the two sides call each other. Where substitution does not give the limit, an odd root whose
+radicand has a root and is divided by a root is an error now, in real mode only. This also
+refuses such limits that could be found. The causes are not repaired.
+Test: `limitOfNestedRootsEnds()` in `tests/s31/giac_stage3_test.cpp`.
