@@ -5510,12 +5510,23 @@ namespace giac {
   // error, but in solve.
   // common_EXT() does not come here, it keeps its polynomial when no factor is found.
   static bool numos_ext_factor(const polynome &p,const gen & e,gen & an,polynome & p_content,factorization & f,bool complexmode,gen & extra_div){
-    if (!ext_factor(p,e,an,p_content,f,complexmode,extra_div))
+    // With some pairs of roots, as sqrt(101) and sqrt(3), the resultant asks for more memory
+    // than a vector can have. In solve() a quadratic kept whole has its formula.
+    bool factored=false,too_large=false;
+    try {
+      factored=ext_factor(p,e,an,p_content,f,complexmode,extra_div);
+    }
+    catch (std::length_error &){
+      if (!numos_solving || p.lexsorted_degree()!=2)
+	throw;
+      too_large=true;
+    }
+    if (!too_large && !factored)
       return false;
-    int d=p.lexsorted_degree();
+    int d=too_large?0:p.lexsorted_degree();
     for (size_t i=0;i<f.size();++i)
       d -= f[i].fact.lexsorted_degree()*f[i].mult;
-    if (!d && !is_zero(an))
+    if (!too_large && !d && !is_zero(an))
       return true;
     if (d==1 || d==2){
       polynome q(monomial<gen>(plus_one,0,p.dim)),quo(p.dim),rem(p.dim);

@@ -668,3 +668,9 @@ not positive. It is not called complete where `f` holds the unknown, where a pol
 more sign changes than roots found, or where its powers are over the range of a double. A
 root at which an exact divisor is 0 is dropped. These checks do not repair Giac: many of
 these equations are refused now although their answer is known.
+
+## A quadratic over two roots (`kgausspol.cc`, `numos_ext_factor`)
+
+In complex mode `x^2+sqrt(101)*x+sqrt(3)=0` ended in `vector::reserve` inside the resultant of
+`algfactor()`. In `solve` a quadratic is now kept whole there, and the formula gives its
+roots. Test: `quadraticOverTwoRoots()` in `tests/s31/giac_stage3_test.cpp`.

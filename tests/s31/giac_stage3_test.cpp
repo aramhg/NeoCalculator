@@ -1408,6 +1408,24 @@ void claimsWithComplexValues() {
             check(none ? set->groups.empty() : set->kind == SolutionSetKind::Solutions && !complete, got);
         });
 }
+// The factorization over these two roots ran out of memory, and the formula was not tried.
+void quadraticOverTwoRoots() {
+    for (const auto& [left, one, other] : std::vector<std::tuple<const char*, Real, Real>>{
+             {"x^2+sqrt(101)*x+sqrt(3)", (-std::sqrt(101.0L) - std::sqrt(101.0L - 4 * std::sqrt(3.0L))) / 2,
+              (-std::sqrt(101.0L) + std::sqrt(101.0L - 4 * std::sqrt(3.0L))) / 2}})
+        inCopy(left, [left = left, one = one, other = other] {
+            auto with = context();
+            with.domain = SolveDomainPolicy::RealAndComplex;
+            const auto r = run(SolveOp{{{ex(left), ex("0")}}, {"x"}}, with);
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            const std::string got = std::string(left) + ": " + shown(r);
+            std::vector<Real> found;
+            if (set)
+                for (const auto& group : set->groups) found.push_back(number(group.values[0]));
+            std::sort(found.begin(), found.end());
+            check(found.size() == 2 && same(found[0], one) && same(found[1], other), got);
+        });
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1468,6 +1486,7 @@ int main(int argc, char** argv) {
     group("a true root dropped for a huge residual", rootsOfHugeResiduals);
     group("roots lost in rounding of an exact equation", roundedRoots);
     group("claims taken back with complex values", claimsWithComplexValues);
+    group("a quadratic over two roots in complex mode", quadraticOverTwoRoots);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("odd roots of negative numbers", oddRoots);
