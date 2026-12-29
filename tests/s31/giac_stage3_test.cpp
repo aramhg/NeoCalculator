@@ -1426,6 +1426,30 @@ void quadraticOverTwoRoots() {
             check(found.size() == 2 && same(found[0], one) && same(found[1], other), got);
         });
 }
+// Three real roots far from 0: the shifted polynomial must not end as a complete answer
+// that lacks them.
+void rootsOfAShiftedPolynomial() {
+    for (const char* text : {"(x-10000000000)*(x-10000000002)*(x-10000000100)+pi/100",
+                             "(x-10000000007)*(x-10000000008)*(x-10000000107)+pi",
+                             "(x-1000000000007)*(x-1000000000009)*(x-1000000000012)+pi/7"})
+        inCopy(text, [text] {
+            const auto r = GiacEngine::instance().solveStructured(SolveEquation{text, "0"}, "x",
+                                                                  SolveDomainPolicy::RealOnly, Angle::RAD);
+            check(r.coverage != SolveCoverage::Finite || r.groups.size() == 3,
+                  std::string(text) + ": complete with " + std::to_string(r.groups.size()) + " of 3 roots");
+        });
+}
+// The same class without a shift: two roots, or a small one beside a huge one, were lost.
+void rootsLostBesideHugeRoots() {
+    for (const char* text : {"x^2-(sqrt(10^20+1)-10^10)", "x^2+sqrt(10^30+3)*x+pi"})
+        inCopy(text, [text] {
+            const auto r = GiacEngine::instance().solveStructured(SolveEquation{text, "0"}, "x",
+                                                                  SolveDomainPolicy::RealOnly, Angle::RAD);
+            const bool claimsAll = r.setKind == SolutionSetKind::NoSolution ||
+                                   (r.setKind == SolutionSetKind::Solutions && r.coverage == SolveCoverage::Finite);
+            check(!claimsAll || r.groups.size() == 2, std::string(text) + ": " + r.rawExactText);
+        });
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1487,6 +1511,8 @@ int main(int argc, char** argv) {
     group("roots lost in rounding of an exact equation", roundedRoots);
     group("claims taken back with complex values", claimsWithComplexValues);
     group("a quadratic over two roots in complex mode", quadraticOverTwoRoots);
+    group("a complete answer without the roots of a shifted polynomial", rootsOfAShiftedPolynomial);
+    group("roots lost beside huge roots", rootsLostBesideHugeRoots);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("odd roots of negative numbers", oddRoots);

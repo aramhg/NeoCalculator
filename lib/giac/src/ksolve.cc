@@ -1175,6 +1175,9 @@ namespace giac {
 	  return;
 	}
 	const gen shift=numos_shift(w,lv,contextptr);
+	// Far roots can still be lost about the shift, so nothing found there proves the rest.
+	if (!is_zero(shift))
+	  *logptr(contextptr) << gettext("Roots of a shifted polynomial can be missing, switching to approx. solutions") << "\n";
 	if (is_zero(shift))
 	  w=*evalf(r2sym(w,lv,contextptr),1,contextptr)._VECTptr;
 	else

@@ -696,6 +696,18 @@ Also open, outside these checks:
   such as `sqrt(10^20+1)-10^10`, is taken for one that can be 0.
 - Its sign count of a polynomial runs in `long double`, which the board does in software; a
   degree near 30 with many turning points was not timed there.
-- `int(x^(-1/3)/(x+5),x,0,8)` gives `-infinity` (0.797), `int(3*surd(x,3)/(x+5),x,-2,1)` does
-  not end, and in complex mode `x+sqrt(x-5*pi)=39+sqrt(39-5*pi)` ends the program.
+- `limit()` of an odd root of a quotient of roots is still slow or does not end for two long
+  forms, and the guard refuses some such limits at infinity that could be found.
+- `int(x^(-1/3)/(x+5),x,0,8)` gives `-infinity` (true 0.797).
+- `int(3*surd(x,3)/(x+5),x,-2,1)` does not end.
+- `x*ln(4)=2*x*ln(2)+1` lists a division by zero as a searched root.
+- AddressSanitizer reports a read of freed memory behind `gentypeerr`.
 - A calculation inside Giac cannot be cancelled.
+
+## Roots of a shifted polynomial (`ksolve.cc`)
+
+`numos_shift()` keeps roots far from 0 that rounding lost, but not all of them: three cubics
+with roots near 10^10 and 10^12 ended as "no solution" or with one root, both as complete.
+An answer for which a shift was used is never complete now, and never "no solution": the
+engine refuses that one. Test: `rootsOfAShiftedPolynomial()` in
+`tests/s31/giac_stage3_test.cpp`.

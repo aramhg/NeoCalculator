@@ -3671,7 +3671,8 @@ StructuredSolveResult runStructuredSolve(
                    giac::lop(side, giac::at_sqrt).empty();
         };
         const bool domainKnown = real || (single && plain(left) && plain(right));
-        bool unsure = false, noNone = false;
+        // ksolve.cc prints this where it shifted a polynomial: roots can be lost there.
+        bool unsure = false, noNone = result.diagnostic.find("shifted polynomial") != std::string::npos;
         const char* why = "the roots of this equation cannot be proven";
         size_t proven = 0;   // real roots of a polynomial, counted by the signs
         std::vector<std::pair<giac::gen, bool>> difference;
@@ -3689,7 +3690,7 @@ StructuredSolveResult runStructuredSolve(
                            solve_doubts::freeBase(right, name, authoredInDegrees, constant);
                 };
                 unsure = free(false);
-                noNone = free(true);
+                noNone = noNone || free(true);
             }
             solve_doubts::Poly p, q;
             if (solve_doubts::polynomial(left, name, authoredInDegrees, p) &&
