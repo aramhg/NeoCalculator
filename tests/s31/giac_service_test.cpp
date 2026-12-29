@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -2054,6 +2055,29 @@ void cancelled() {
     values(run(EvaluateOp{ex("2+2")}), "4", "", "the engine goes on after both");
 }
 
+// In complex mode i was added to the extension of sqrt(pi): factor() ended the program.
+// The roots have to be all there, not only no crash.
+void rootsBesideParameters() {
+    for (const auto& [left, degree] : std::vector<std::pair<const char*, size_t>>{
+             {"x^2-sqrt(pi)", 2}, {"x^2+sqrt(pi)", 2}, {"x^3+100*sqrt(pi)", 3}, {"x^2+x+sqrt(pi)", 2},
+             {"x^2+1/sqrt(pi)", 2}, {"x^2+sqrt(ln(2))", 2}, {"x^2-sqrt(2*pi)", 2},
+             {"x^2+sqrt(2)*x+sqrt(pi)", 2}}) {
+        const auto result = GiacEngine::instance().solveStructured({left, "0"}, "x",
+                                                                   SolveDomainPolicy::RealAndComplex, Angle::RAD);
+        std::set<std::string> found;
+        for (const auto& group : result.groups) {
+            for (const auto& value : group.values) {
+                found.insert(value.approximateText);
+                const auto residual = GiacEngine::instance().evaluateStructured(
+                    ("abs(subst(" + std::string(left) + ",x=" + value.exactText + "))<10^(-8)").c_str(), true, Angle::RAD);
+                check(residual.base.exactText == "true" || residual.base.exactText == "1",
+                      std::string("a wrong root of ") + left + ": " + value.exactText);
+            }
+        }
+        check(found.size() == degree, std::string("not every root of ") + left);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2090,6 +2114,7 @@ int main() {
         integralsThatEnd();
         cancelled();
         twoTasks();
+        rootsBesideParameters();
     }
     GiacEngine::instance().shutdown();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);

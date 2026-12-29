@@ -25,6 +25,7 @@
 using namespace std;
 #include <fstream>
 #include <string>
+#include <stdexcept>
 #include "gen.h"
 #include "sym2poly.h"
 #include "usual.h"
@@ -1532,8 +1533,12 @@ namespace giac {
     }
     vecteur res;
     for (it=a.begin();it!=itend;++it){
-      if (it->type!=_EXT)
+      // NumOS: a number beside the extensions went on and was read as one:
+      // simplify(abs(((-8/27)^(3/2))^(-1/2))) ended the program.
+      if (it->type!=_EXT){
 	res.push_back(*it);
+	continue;
+      }
       int n=equalposcomp(alg_extin,*(it->_EXTptr+1));
       if (!n)
 	return vecteur(1,gensizeerr(contextptr));
@@ -2315,8 +2320,14 @@ namespace giac {
 	  for (int ntry=0;ntry<10;++ntry,tst=false){
 	    gen tmp00=subst(tmp0,vinit,vzero,false,contextptr);
 	    gen tmp10=subst(tmp1,vinit,vzero,false,contextptr);
-	    if (!lvar(makevecteur(tmp00,tmp10)).empty())
-	      break;
+	    // NumOS: a root of a number left here, as the sqrt(2) of -2*sqrt(2)*sqrt(pi), is
+	    // not a parameter. The first root was taken for it, and factor() changed the sign.
+	    if (!lvar(makevecteur(tmp00,tmp10)).empty()){
+	      tmp00=evalf_double(tmp00,1,contextptr);
+	      tmp10=evalf_double(tmp10,1,contextptr);
+	      if (!lvar(makevecteur(tmp00,tmp10)).empty())
+		break;
+	    }
 	    if (tmp10.type==_VECT && _size(_gcd(makesequence(tmp10,derivative(*tmp10._VECTptr)),contextptr),contextptr)>1)
 	      tmp00=cst_i; // retry
 	    else {
@@ -3260,7 +3271,34 @@ namespace giac {
     }
     return r2sym(fg,l,contextptr);
   }
+  // Is a polynomial or an extension of the internal form inside an expression?
+  static bool numos_internal(const gen & g,int depth){
+    if (g.type==_POLY || g.type==_EXT || depth>64)
+      return true;
+    if (g.type==_SYMB)
+      return numos_internal(g._SYMBptr->feuille,depth+1);
+    if (g.type==_FRAC)
+      return numos_internal(g._FRACptr->num,depth+1) || numos_internal(g._FRACptr->den,depth+1);
+    if (g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i){
+	if (numos_internal((*g._VECTptr)[i],depth+1))
+	  return true;
+      }
+    }
+    return false;
+  }
+
   gen rationalgcd(const gen & a, const gen & b,GIAC_CONTEXT){
+    // NumOS: factor() over an extension with parameters, as for sqrt(x^2+100*sqrt(pi)),
+    // makes such expressions. They have no variables here: they became polynomials of
+    // no variable, and adding one to another read a null pointer. Nothing can be
+    // returned that is known to be right, so the calculation is given up.
+    if ((a.type==_SYMB || a.type==_FRAC) && numos_internal(a,0)
+	|| (b.type==_SYMB || b.type==_FRAC) && numos_internal(b,0)){
+      // Thrown in spite of NO_STDEXCEPT, under which setsizeerr() does nothing: an
+      // error value would be used as the gcd, and factor() would go on without end.
+      throw std::runtime_error("gcd of an expression in internal form");
+    }
     gen A,B,C,D;
     if (is_algebraic_program(a,A,B) && is_algebraic_program(b,C,D)){
       if (A==C)
@@ -3485,6 +3523,163 @@ namespace giac {
     return rdiv(N,D);
   }
 
+  // NumOS: the value of g in doubles, and how large the terms are of which it is what is
+  // left: its rounding error is a small part of that. False: cannot tell.
+  static bool numos_terms(const gen & g,std::complex<double> & value,double & size,int depth,GIAC_CONTEXT){
+    if (depth>64)
+      return false;
+    if (g.type==_SYMB){
+      const unary_function_ptr & u=g._SYMBptr->sommet;
+      const gen & f=g._SYMBptr->feuille;
+      if (u==at_neg || u==at_inv || u==at_sqrt){
+	if (!numos_terms(f,value,size,depth+1,contextptr))
+	  return false;
+	const double v=std::abs(value);
+	if (u==at_neg)
+	  value=-value;
+	else if (u==at_inv){
+	  value=1.0/value;
+	  size=size/v/v;
+	}
+	else {
+	  value=std::sqrt(value);
+	  size=std::abs(value)*std::max(1.0,size/v);
+	}
+	return std::isfinite(size);
+      }
+      if ((u==at_plus || u==at_prod) && f.type==_VECT){
+	const bool sum=u==at_plus;
+	value=sum?0:1;
+	size=sum?0:1;
+	for (unsigned i=0;i<f._VECTptr->size();++i){
+	  std::complex<double> one;
+	  double large;
+	  if (!numos_terms((*f._VECTptr)[i],one,large,depth+1,contextptr))
+	    return false;
+	  if (sum){
+	    value+=one;
+	    size+=large;
+	  }
+	  else {
+	    value*=one;
+	    size*=large;
+	  }
+	}
+	return std::isfinite(size);
+      }
+      if (u==at_pow && f.type==_VECT && f._VECTptr->size()==2){
+	std::complex<double> n;
+	double large;
+	if (!numos_terms(f._VECTptr->front(),value,size,depth+1,contextptr) ||
+	    !numos_terms(f._VECTptr->back(),n,large,depth+1,contextptr))
+	  return false;
+	const double v=std::abs(value);
+	value=std::pow(value,n);
+	size=std::abs(value)*std::max(1.0,std::abs(n)*size/v);
+	return std::isfinite(size);
+      }
+      // A polynomial at a root: its terms can be 10^60 times what is left of them.
+      if (u==at_rootof && f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->front().type==_VECT && f._VECTptr->back().type==_VECT){
+	const gen theta=evalf_double(symbolic(at_rootof,gen(makevecteur(makevecteur(1,0),f._VECTptr->back()),f.subtype)),1,contextptr);
+	if (theta.type!=_DOUBLE_ && theta.type!=_CPLX)
+	  return false;
+	const std::complex<double> t=gen2complex_d(theta);
+	// proot() can give a number that is no root of these coefficients, as 1.9 for one
+	// whose roots are near 2400.
+	const vecteur & m=*f._VECTptr->back()._VECTptr;
+	std::complex<double> residual=0;
+	double terms=0;
+	for (unsigned i=0;i<m.size();++i){
+	  std::complex<double> one;
+	  double large;
+	  if (!numos_terms(m[i],one,large,depth+1,contextptr))
+	    return false;
+	  residual=residual*t+one;
+	  terms=terms*std::abs(t)+large;
+	}
+	if (!(std::abs(residual)<=1e-9*terms))
+	  return false;
+	const vecteur & p=*f._VECTptr->front()._VECTptr;
+	value=0;
+	size=0;
+	for (unsigned i=0;i<p.size();++i){
+	  std::complex<double> one;
+	  double large;
+	  if (!numos_terms(p[i],one,large,depth+1,contextptr))
+	    return false;
+	  value=value*t+one;
+	  size=size*std::abs(t)+large;
+	}
+	return std::isfinite(size);
+      }
+    }
+    const gen v=evalf_double(g,1,contextptr);
+    if (v.type!=_DOUBLE_ && v.type!=_CPLX)
+      return false;
+    value=gen2complex_d(v);
+    size=std::abs(value);
+    return std::isfinite(size);
+  }
+
+  // NumOS: factor() must not return a product that differs from its input. The way back
+  // from a factorization over roots of parameters can still give wrong coefficients. The
+  // two are compared at three points; only where two differ, so that rounding next to a
+  // root does not count. Returning the input loses no root.
+  static bool numos_differs(const gen & in,const gen & out,GIAC_CONTEXT){
+    vecteur roots(lop(in,at_sqrt));
+    if (roots.empty())
+      roots=lop(in,at_rootof);
+    if (roots.empty()){
+      vecteur powers(lop(in,at_pow));
+      for (unsigned i=0;i<powers.size() && roots.empty();++i){
+	const gen & a=powers[i]._SYMBptr->feuille;
+	if (a.type==_VECT && a._VECTptr->size()==2 && a._VECTptr->back().type!=_INT_)
+	  roots=vecteur(1,powers[i]);
+      }
+    }
+    // Sums of rational coefficients cancel in doubles, as (x-1)^50 expanded.
+    if (roots.empty())
+      return false;
+    if (numos_internal(out,0))
+      return true;
+    vecteur vars(lidnt(makevecteur(in,out)));
+    for (unsigned i=0;i<vars.size();){
+      if (vars[i]==cst_pi)
+	vars.erase(vars.begin()+i);
+      else
+	++i;
+    }
+    static const double points[3]={0.6137,1.7321,7.3129};
+    int wrong=0;
+    for (int k=0;k<3;++k){
+      vecteur values(vars.size());
+      for (unsigned i=0;i<vars.size();++i)
+	values[i]=points[k]+0.4183*i;
+      const gen at=subst(makevecteur(in,out),vars,values,true,contextptr);
+      const gen v=evalf_double(at,1,contextptr);
+      if (v.type!=_VECT || v._VECTptr->size()!=2)
+	continue;
+      gen a=v._VECTptr->front(),b=v._VECTptr->back();
+      if ((a.type!=_DOUBLE_ && a.type!=_CPLX) || (b.type!=_DOUBLE_ && b.type!=_CPLX))
+	continue;
+      const std::complex<double> za=gen2complex_d(a),zb=gen2complex_d(b);
+      const double scale=std::max(std::abs(za),std::abs(zb));
+      if (std::isfinite(scale) && std::abs(za-zb)>1e-6*scale){
+	// Only a difference far above the rounding errors counts: the product of a linear
+	// factor with rootof() and coefficients near 10^65 is right, and -11 in doubles
+	// where it is -1415404. Refused, it left solve() on a path without end.
+	std::complex<double> unused;
+	double first,second;
+	if (at.type==_VECT && at._VECTptr->size()==2 &&
+	    numos_terms(at._VECTptr->front(),unused,first,0,contextptr) &&
+	    numos_terms(at._VECTptr->back(),unused,second,0,contextptr) &&
+	    std::abs(za-zb)>1e-9*(first+second))
+	  ++wrong;
+      }
+    }
+    return wrong>1;
+  }
+
   gen factor(const gen & ee,bool with_sqrt,const gen & divide_an_by,GIAC_CONTEXT){
     if (xcas_mode(contextptr)==3 && is_integer(ee))
       return _ifactor(ee,contextptr);
@@ -3496,6 +3691,10 @@ namespace giac {
       L=lidnt(L);
       // make cfactor(-x/4*pi^2+i*sqrt(3+x)/2+x^2+3/4) work
       e=in_factor(e,with_sqrt && L.empty(),divide_an_by,contextptr);
+      if (ee.type==_SYMB && is_one(divide_an_by) && numos_differs(ee,e,contextptr)){
+	*logptr(contextptr) << gettext("The factorization over these roots is wrong, not factored") << "\n";
+	return ee;
+      }
       return e;
     }
     return in_factor(e,with_sqrt,divide_an_by,contextptr);
@@ -3832,11 +4031,18 @@ namespace giac {
     if (is_equal(args))
       return apply_to_equal(args,_partfrac,contextptr);
     args=exact(args,contextptr);
-    if (args.type!=_VECT)
-      return partfrac(args,withsqrt(contextptr),contextptr);
-    if (args._VECTptr->size()>2)
+    if (args.type==_VECT && args._VECTptr->size()>2)
       return gentoomanyargs(_partfrac_s);
-    return partfrac(args._VECTptr->front(),args._VECTptr->back(),withsqrt(contextptr),contextptr);
+    const gen in=args.type==_VECT?args._VECTptr->front():args;
+    res=args.type!=_VECT?partfrac(in,withsqrt(contextptr),contextptr):
+      partfrac(in,args._VECTptr->back(),withsqrt(contextptr),contextptr);
+    // NumOS: as for factor(). With one root written as sqrt(2*pi) and as sqrt(2)*sqrt(pi)
+    // the residues are wrong.
+    if (in.type==_SYMB && numos_differs(in,res,contextptr)){
+      *logptr(contextptr) << gettext("The fractions over these roots are wrong, not split") << "\n";
+      return in;
+    }
+    return res;
   }
   static define_unary_function_eval (__partfrac,&_partfrac,_partfrac_s);
   define_unary_function_ptr5( at_partfrac ,alias_at_partfrac,&__partfrac,0,true);

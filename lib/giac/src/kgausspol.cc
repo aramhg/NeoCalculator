@@ -202,6 +202,10 @@ namespace giac {
       const index_m & pow_b = b->index;
       // a and b are non-empty, compare powers
       if (pow_a!=pow_b){
+	// NumOS: a term without exponents, as factor() can leave with roots and
+	// pi in the coefficients, was read through a null pointer.
+	if ((pow_a.begin()==pow_a.end())!=(pow_b.begin()==pow_b.end()))
+	  throw std::runtime_error("malformed polynomial in a sum");
 	if (is_strictly_greater(pow_a, pow_b)) {
 	  // a has lesser power, get coefficient from a
 	  new_coord.push_back(*a);
@@ -589,6 +593,17 @@ namespace giac {
   }
 
 
+  // Has a term no exponents, as a polynomial of no variable added to one of some?
+  static bool numos_malformed(const polynome & p){
+    if (!p.dim)
+      return false;
+    for (vector< monomial<gen> >::const_iterator it=p.coord.begin();it!=p.coord.end();++it){
+      if (it->index.begin()==it->index.end())
+	return true;
+    }
+    return false;
+  }
+
   // Fast multiplication using hash maps, might also use an int for reduction
   // but there is no garantee that res is smod-ed modulo reduce
   void mulpoly(const polynome & th, const polynome & other,polynome & res,const gen & reduce){
@@ -619,6 +634,11 @@ namespace giac {
       res=other;
       return ;
     }
+    // NumOS: factor() with roots and pi in the coefficients makes such a term, and
+    // degree() read its exponents through a null pointer. setsizeerr() does nothing
+    // under NO_STDEXCEPT.
+    if (numos_malformed(th) || numos_malformed(other))
+      throw std::runtime_error("malformed polynomial in a product");
     index_t d1=th.degree(),d2=other.degree(),d(th.dim);
     double d10,d20;
     if ( 0 && 
@@ -4429,6 +4449,39 @@ namespace giac {
 
   static bool do_factor(const polynome &p,polynome & p_content,factorization & f,bool isprimitive,bool with_sqrt,bool complexmode,const gen & divide_an_by,gen & extra_div);
 
+  // NumOS: where the minimal polynomial of an extension is. common_EXT() rewrites one that
+  // is shared as an element of the new field, as (a^3+a)/6 for i; handed to it again, that
+  // element was overwritten by a, and i became a/6. The minimal polynomial is inside.
+  static gen & numos_minpoly(gen & g){
+    gen * p=&g;
+    for (;;){
+      if (p->type==_FRAC)
+	p=&p->_FRACptr->num;
+      if (p->type!=_EXT)
+	return *p;
+      p=p->_EXTptr+1;
+    }
+  }
+
+  static void numos_merge(const gen & e,gen & the_ext){
+    gen ee=*(e._EXTptr+1);
+    common_EXT(numos_minpoly(ee),*(the_ext._EXTptr+1),0,context0);
+    the_ext=ext_reduce(the_ext);
+    if (the_ext.type==_FRAC)
+      the_ext=the_ext._FRACptr->num;
+  }
+
+  // Does a minimal polynomial have coefficients in parameters, as that of sqrt(pi)?
+  static bool numos_parameters(const gen & pmin){
+    if (pmin.type!=_VECT)
+      return true;
+    for (unsigned i=0;i<pmin._VECTptr->size();++i){
+      if ((*pmin._VECTptr)[i].type==_POLY)
+	return true;
+    }
+    return false;
+  }
+
   bool has_embedded_poly(const polynome & p){
     vector< monomial<gen> >::const_iterator it=p.coord.begin(),itend=p.coord.end();
     for (;it!=itend;++it){
@@ -4437,6 +4490,35 @@ namespace giac {
     }
     return false;
   }
+
+  // Is g in an extension whose minimal polynomial has a parameter, as sqrt(pi)?
+  static bool has_parametric_ext(const gen & g){
+    if (g.type==_FRAC)
+      return has_parametric_ext(g._FRACptr->num);
+    if (g.type!=_EXT)
+      return false;
+    const gen & m=*(g._EXTptr+1);
+    if (m.type==_EXT)
+      return has_parametric_ext(m);
+    if (m.type!=_VECT)
+      return false;
+    for (unsigned i=0;i<m._VECTptr->size();++i){
+      if ((*m._VECTptr)[i].type==_POLY)
+	return true;
+    }
+    return false;
+  }
+
+  static bool has_parametric_ext(const polynome & p){
+    vector< monomial<gen> >::const_iterator it=p.coord.begin(),itend=p.coord.end();
+    for (;it!=itend;++it){
+      if (has_parametric_ext(it->value))
+	return true;
+    }
+    return false;
+  }
+
+  int numos_solving=0; // set by solve() in ksolve.cc
 
   bool ext_factor(const polynome &p,const gen & e,gen & an,polynome & p_content,factorization & f,bool complexmode,gen & extra_div){
     if (e._EXTptr->type!=_VECT){
@@ -4451,6 +4533,17 @@ namespace giac {
       gen anreal(an),extra_divreal(extra_div); factorization freal; polynome p_contentreal(p_content);
       if (ip0 && !ext_factor(p,e,anreal,p_contentreal,freal,false,extra_divreal))
 	return false;
+      // i cannot be added to such an extension: common_EXT() has no names
+      // for the parameters and reads past its variables. Keep the real
+      // factors. Complex coefficients have none: leaving p whole lost roots,
+      // so they go on, and common_EXT() reports what it cannot do.
+      if (ip0 && (has_parametric_ext(e) || has_parametric_ext(p))){
+	an=anreal;
+	p_content=p_contentreal;
+	f=freal;
+	extra_div=extra_divreal;
+	return true;
+      }
       // replace i by [1,0]:[1,0,1]
       gen bn=1,the_ext=algebraic_EXTension(makevecteur(1,0),makevecteur(1,0,1));
       gen newp=re(p,context0)+the_ext*ip;
@@ -4465,10 +4558,21 @@ namespace giac {
       }
       lcmdeno(*newp._POLYptr,bn);
       newp=bn*newp;
+      // NumOS: an extension of numbers is merged first. After the coefficients it left those
+      // made of i and re behind in the old field, and factor(sqrt(3)*(x+1)*(x+i)) was 0.
+      // With parameters in it the old order is kept: merged first, sqrt(pi) and i crash.
+      // In solve() too: merged first, the resultant of x+sqrt(x-sqrt(2*10^24+1)+10^12*sqrt(2))=3
+      // in complex mode did not end. factor() there is compared with its input all the same.
+      const bool late=e.type==_EXT && (numos_solving || numos_parameters(*(e._EXTptr+1)));
+      if (e.type==_EXT && !late)
+	numos_merge(e,the_ext);
+      // NumOS: twice, as a coefficient met before the last extension stayed outside the
+      // common field, and factor(x^2+i*x+sqrt(2)/3) was 0.
+      for (int pass=0;pass<2;++pass)
       for (it=newp._POLYptr->coord.begin(),itend=newp._POLYptr->coord.end();it!=itend;++it){
 	if (it->value.type==_EXT){
 	  if (the_ext.type==_EXT){
-	    common_EXT(*(it->value._EXTptr+1),*(the_ext._EXTptr+1),0,context0);
+	    common_EXT(numos_minpoly(*(it->value._EXTptr+1)),*(the_ext._EXTptr+1),0,context0);
 	    the_ext=ext_reduce(the_ext);
 	    if (the_ext.type==_FRAC)
 	      the_ext=the_ext._FRACptr->num;
@@ -4477,13 +4581,8 @@ namespace giac {
 	    the_ext=it->value;
 	}
       }
-      if (e.type==_EXT){
-	gen ee=*(e._EXTptr+1);
-	common_EXT(ee,*(the_ext._EXTptr+1),0,context0);
-	the_ext=ext_reduce(the_ext);
-	if (the_ext.type==_FRAC)
-	  the_ext=the_ext._FRACptr->num;
-      }
+      if (late)
+	numos_merge(e,the_ext);
       for (it=newp._POLYptr->coord.begin();it!=itend;++it){
 	if (it->value.type==_EXT)
 	  it->value=ext_reduce(it->value);
@@ -5404,6 +5503,43 @@ namespace giac {
   }
 #endif
 
+  // NumOS: the factors of a polynomial with roots in it must have its degree. With roots of
+  // two parameters, as sqrt(ln(2)) and sqrt(pi), the norm is not that of the whole field and
+  // some gcds with its factors are 1: factor((x-sqrt(ln(2)))*(x^2+sqrt(pi))) was 1. A rest
+  // of degree 1 or 2 is the last factor, as the solver has its formula. A larger one is an
+  // error, but in solve.
+  // common_EXT() does not come here, it keeps its polynomial when no factor is found.
+  static bool numos_ext_factor(const polynome &p,const gen & e,gen & an,polynome & p_content,factorization & f,bool complexmode,gen & extra_div){
+    if (!ext_factor(p,e,an,p_content,f,complexmode,extra_div))
+      return false;
+    int d=p.lexsorted_degree();
+    for (size_t i=0;i<f.size();++i)
+      d -= f[i].fact.lexsorted_degree()*f[i].mult;
+    if (!d && !is_zero(an))
+      return true;
+    if (d==1 || d==2){
+      polynome q(monomial<gen>(plus_one,0,p.dim)),quo(p.dim),rem(p.dim);
+      for (size_t i=0;i<f.size();++i){
+	for (int m=0;m<f[i].mult;++m)
+	  q=q*f[i].fact;
+      }
+      if (divrem1(p,q,quo,rem,0,true) && rem.coord.empty() && quo.lexsorted_degree()==d){
+	an=1;
+	f.push_back(facteur<polynome>(quo,1));
+	return true;
+      }
+    }
+    // Outside solve an error: partfrac() of a polynomial left whole ran for minutes.
+    if (!numos_solving)
+      throw std::runtime_error("factor: this factorization over roots cannot be done");
+    // Kept whole: the product is right, and the solver finds the roots of the coefficients as
+    // numbers. As an error it lost "no solution" and the roots of the other factors.
+    f.clear();
+    f.push_back(facteur<polynome>(p,1));
+    an=1;
+    return true;
+  }
+
   static bool do_factor(const polynome &p,polynome & p_content,factorization & f,bool isprimitive,bool with_sqrt,bool complexmode,const gen & divide_an_by,gen & extra_div){
     f.clear();
     if (p.coord.empty()){
@@ -5442,7 +5578,7 @@ namespace giac {
       // check if one coeff is an alg. extension (only one is allowed)
       if (p_content.coord.front().value.type==_EXT){
 	gen an;
-	if (!ext_factor(p_primit,p_content.coord.front().value,an,p_content,f,complexmode,extra_div))
+	if (!numos_ext_factor(p_primit,p_content.coord.front().value,an,p_content,f,complexmode,extra_div))
 	  return false;
 	p_content=an*p_content;
 	return true;
@@ -5450,7 +5586,7 @@ namespace giac {
     }
     if (divide_an_by.type==_EXT){
       gen an;
-      if (!ext_factor(p_primit,divide_an_by,an,p_content,f,complexmode,extra_div))
+      if (!numos_ext_factor(p_primit,divide_an_by,an,p_content,f,complexmode,extra_div))
 	return false;
       p_content=an*p_content;
       return true;
@@ -5477,7 +5613,7 @@ namespace giac {
 	    return true;
 	}
 	gen an;
-	if (!ext_factor(p_primit,ckalg_it->value,an,p_content,f,complexmode,extra_div))
+	if (!numos_ext_factor(p_primit,ckalg_it->value,an,p_content,f,complexmode,extra_div))
 	  return false;
 	if (with_sqrt){
 	  factorization fz(f);

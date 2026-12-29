@@ -4007,6 +4007,14 @@ namespace giac {
 	return symbolic(u,makesequence(f._VECTptr->front(),abs(f._VECTptr->back(),contextptr)));
       if (u==at_ln)
 	return real_abs(s,contextptr);
+      // NumOS: the shortcuts below take the argument of a root as positive or 0, and
+      // abs(sqrt(1-pi)) was sqrt(1-pi).
+      if (u==at_sqrt || (u==at_pow && f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->back()==plus_one_half)){
+	const gen radicand=u==at_sqrt?f:f._VECTptr->front();
+	const gen value=evalf_double(radicand,1,contextptr);
+	if (value.type==_CPLX || (value.type==_DOUBLE_ && value._DOUBLE_val<0))
+	  return sqrt(abs(radicand,contextptr),contextptr);
+      }
       if (!has_i(s)){
 	if (u==at_exp || u==at_sqrt || (u==at_pow && f[1]==plus_one_half))
 	  return s;
@@ -6155,6 +6163,8 @@ namespace giac {
     return res;
   }
 
+  bool numos_denest_sqrt(const gen & e,gen & res,GIAC_CONTEXT); // kusual.cc
+
   gen pow(const gen & base,const gen & exponent,GIAC_CONTEXT){
     // if (!( (++control_c_counter) & control_c_counter_mask))
 #ifdef COMPILE_FOR_STABILITY
@@ -6203,19 +6213,9 @@ namespace giac {
 	  return inv(sqrt(base,contextptr),contextptr);
       }
       if (exponent._FRACptr->num==1 && exponent._FRACptr->den==2 && base.type==_SYMB){
-	vecteur v=lvar(base);
-	if (v.size()==1 && v.front().is_pow() && v.front()._SYMBptr->feuille[1]==plus_one_half && is_integer(v.front()._SYMBptr->feuille[0])){
-	  gen a,b,c=v.front()._SYMBptr->feuille[0];
-	  if (is_linear_wrt(base,v.front(),b,a,contextptr) && (is_integer(a) ||a.type==_FRAC) && (is_integer(b) || b.type==_FRAC)){
-	    gen d=a*a-b*b*c;
-	    if (is_positive(d,contextptr)){
-	      d=sqrt(d,contextptr);
-	      if (is_integer(d) || d.type==_FRAC){
-		return sqrt((a+d)/2,contextptr)+sign(b,contextptr)*sqrt((a-d)/2,contextptr);
-	      }
-	    }
-	  }
-	}
+	gen denested;
+	if (numos_denest_sqrt(base,denested,contextptr))
+	  return denested;
       }
       return pow(base,(symb_prod2(exponent._FRACptr->num,symb_inv(exponent._FRACptr->den))),contextptr);
     }

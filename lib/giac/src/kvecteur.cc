@@ -1557,11 +1557,17 @@ namespace giac {
       return false;
     matrice m(companion(v)),md;
     int dim=int(m.size());
-    matrice I(midn(dim));
     std_matrix<gen> H,P;
     matrix_double H1,P1;
     matrice2std_matrix_gen(m,H);
-    matrice2std_matrix_gen(I,P);
+    // NumOS: not midn(), which over LIST_SIZE_LIMIT, from degree 29 on, is a 1x1 error:
+    // hessenberg_schur() wrote behind it, solve((x^(1/3)+1)^(-1/7)+x^2=4) ended the program.
+    P.reserve(dim);
+    for (int i=0;i<dim;++i){
+      vecteur w(dim);
+      w[i]=plus_one;
+      P.push_back(w);
+    }
     bool complex_schur=false;
     for (unsigned i=0;!complex_schur && i<H.size();++i){
       for (unsigned j=0;j<H[i].size();++j){

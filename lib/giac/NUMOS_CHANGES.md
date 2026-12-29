@@ -325,3 +325,139 @@ Giac `surd()` for it (`src/math/giac/GiacRealRoots.inc`); these places in Giac d
 
 Tests: group `odd roots of negative numbers` in `tests/s31/giac_stage3_test.cpp`, `calculus` in
 `tests/s31/giac_service_test.cpp`, `oddRoots` in `tests/s31/giac_contract_test.cpp`.
+## Equations that ended the program in the solver (`ksym2poly.cc`, `kgausspol.cc`, `ksolve.cc`)
+
+Three causes, all in equations with fractional powers of a polynomial `u` with pi, e or roots
+of numbers in it. Each is refused now with an error, so that no answer says "no solution".
+The factorizations and the elimination behind them are not repaired. `setsizeerr()` does
+nothing under `NO_STDEXCEPT`, therefore `std::runtime_error` is thrown directly.
+
+- `factor()` over an algebraic extension with pi inside builds expressions whose leaves are
+  its own polynomials, and `gcd()` of two of them goes to `rationalgcd()`. They have no
+  variables there, became polynomials of no variable, and adding one to another read through a
+  null pointer: `sqrt(u)-u^(1/3)=0` with `u=x^2+100*sqrt(pi)`. `rationalgcd()` refuses such
+  arguments. A returned error value was taken for the gcd, and `factor()` did not end.
+- `factor()` can also leave terms without exponents in a polynomial of 3 variables;
+  `degree()` in `mulpoly()` read them through a null pointer: `sqrt(u)+abs(u)=0` with
+  `u=sqrt(2)*x^3-pi*x+e`. `mulpoly()` refuses them.
+- `solve_fracpow()` called itself through `gsolve()` until the stack was full, about 2000
+  levels: `u^(3/2)-x^3-sqrt(2)*x-1=0` with `u=x^3-sqrt(2)*x-1`. It stops after 16.
+
+Tests: `gcdOfInternalForm()` in `tests/s31/giac_contract_test.cpp`.
+
+### Extensions with parameters (`kgausspol.cc`, `kalg_ext.cc`)
+
+- In complex mode `ext_factor()` added i to the extension of `sqrt(pi)`. `common_EXT()` has no
+  names for the parameters there, and `r2sym()` read past its empty variable list:
+  `x^2-sqrt(pi)=0` ended the program. For real coefficients `ext_factor()` now returns the
+  real factors, and the formula gives the complex roots. Factors over i are not split.
+- `common_EXT()` with parameters in only one of the two extensions raises an error before
+  that read: `u^(1/4)-u^(1/3)=0` with `u=x^2+sqrt(pi)*x+sqrt(2)`, and
+  `x^2-(1+i)*sqrt(pi)=0`.
+- A term without exponents met in `Add_gen()` raises an error, as in `mulpoly()`.
+
+Tests: `rootsBesideParameters()` in `tests/s31/giac_service_test.cpp`, `solveStillCrashes()`
+in `tests/s31/giac_stage3_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.
+
+## factor() over roots and i (`kgausspol.cc`)
+
+`ext_factor()` replaces `i` by the root of `x^2+1` and merges it with the extensions of the other
+coefficients into one field.
+
+- `common_EXT()` rewrites a minimal polynomial that is shared as an element of the new field.
+  Handed to it again it was overwritten by the generator, and `i` became `a/6`:
+  `factor(x^2+sqrt(2)*x+i)` was a factorization of another polynomial, and `solve` in complex
+  mode said "no solution". `numos_minpoly()` passes the minimal polynomial inside instead.
+- A coefficient met before the last extension was merged stayed outside the common field, so
+  `factor(x^2+i*x+sqrt(2)/3)` was 0. The merging runs twice.
+
+Test: `factorWithI()` in `tests/s31/giac_contract_test.cpp`. GPL-3.0-or-later provenance is
+unchanged.
+
+## factor() never returns another polynomial (`ksym2poly.cc`, `kgausspol.cc`)
+
+- `r2sym()` chooses between the two roots of a quadratic by their values. A `sqrt(2)` left
+  beside the parameters was taken for a parameter, and the first root was returned:
+  `factor(x^2-sqrt(pi+1)*x-sqrt(2)*sqrt(pi))` had `+sqrt(2)*sqrt(pi)`, and `solve` found no
+  root. Such numbers are evaluated now.
+- `ext_factor()` merges an extension of numbers before the other coefficients, so
+  `factor(sqrt(3)*(x+1)*(x+i))` is not 0. With parameters in the extension the old order is
+  kept.
+- `numos_ext_factor()`: with roots of two parameters, as `sqrt(ln(2))` and `sqrt(pi)`, factors
+  are lost. A rest of degree 1 or 2 is divided out and kept, otherwise the polynomial is kept whole.
+- `numos_differs()`: the result of `factor()` over roots is compared with the input at three
+  points; where it differs, the input is returned.
+
+Not covered: these towers are still not factored.
+Test: `factorNeverChanges()` in
+`tests/s31/giac_contract_test.cpp`. GPL-3.0-or-later provenance is unchanged.
+
+## Further crashes (`ksym2poly.cc`, `kalg_ext.cc`, `kvecteur.cc`)
+
+- `common_algext()` went on after a number beside the extensions and read it as one:
+  `simplify(abs(((-8/27)^(3/2))^(-1/2)))`.
+- `polynome2vecteur()` wrote outside its vector for a remainder of too high a degree; it
+  reports a failure now: `simplify((cos(pi/10)+pi)^4)` stays unsimplified.
+- `proot_real1()` made its identity with `midn()`, which is a 1x1 error over
+  `LIST_SIZE_LIMIT` entries, from degree 29 on:
+  `solve((x^(1/3)+1)^(-1/7)+x^2=4)` in complex mode. No root of it is proven still.
+- `_partfrac()` returns its input where the fractions differ from it, as `factor()` does.
+
+- `symb_abs()` (`kgen.cc`, real mode) returned the argument for the root of a negative constant:
+  `abs(sqrt(1-pi))` was `sqrt(1-pi)`, and the repaired `abs(((-8/27)^(3/2))^(-1/2))` a complex
+  number.
+
+Tests: `crashesBecomeAnswers()` in `tests/s31/giac_contract_test.cpp`. GPL-3.0-or-later
+provenance is unchanged.
+
+## Denesting in `^(1/2)` (`kgen.cc`, `kusual.cc`)
+
+`pow()` had its own copy of the denesting of `sqrt(a+b*sqrt(c))`, without the case of a
+negative radicand: `(sqrt(3)-2)^(1/2)` was `i*(sqrt(2)+sqrt(6))/2`. Both use
+`numos_denest_sqrt()` now. Test: `negativeNestedRoots()` in `tests/s31/giac_contract_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.
+
+## Multiple roots beside two parameter roots (`ksolve.cc`, `kgausspol.cc`, `kalg_ext.cc`)
+
+Where the factorization over roots such as `sqrt(pi)` and `sqrt(ln(2))` fails, `solve` finds
+the roots of the coefficients as numbers.
+
+- `numos_proot()`: a double root came as a conjugate pair and was dropped in real mode, or as
+  two wrong values, and the answer was complete. With roots closer to each other than 1000
+  times their rounding error (`numos_close_roots()`) the answer is partial. The values are
+  not joined: a mean of two different roots was a number that is no root.
+- `numos_ext_factor()`: where factors are lost, `solve` keeps the polynomial whole, so that
+  equations with two terms per factor keep their roots and "no solution". Elsewhere it stays
+  an error: `partfrac()` of a polynomial left whole ran for minutes.
+- `common_EXT()`: a factorization inside a factorization with parameters is refused:
+  `partfrac(1/((x-sqrt(pi))*(x^2-sqrt(2))))` ran out of control and ended the program.
+
+Test: `multipleRootsBesideParameters()` in `tests/s31/giac_contract_test.cpp`.
+
+## A name read as a function in `solve` (`ksolve.cc`)
+
+`lvarfracpow()` and `in_solve()` read the function of every variable found, also of a name such
+as `x`: stray memory, and a segfault once in some hundred runs. Test: `rootsBesideNames()` in
+`tests/s31/giac_contract_test.cpp` runs both places. The crash depends on the memory layout, so
+that test passes without the guard too; `nameIsNoRoot()` there makes it certain for
+`lvarfracpow()`.
+
+## The factor check and `rootof()` (`ksym2poly.cc`, `ksolve.cc`)
+
+`numos_differs()` counts a difference only where it is far above the rounding error of the
+terms, and where the root of a `rootof()` evaluates to a root (`numos_terms()`); else the
+product is kept. It refused the factorization of a linear expression for which `proot` gave no
+root, and `solve` went on without end. `solve` says that a root can be missing where the
+elimination finds nothing with irrational constants. Test: `rootsAfterElimination()` in
+`tests/s31/giac_contract_test.cpp`.
+
+In `solve`, `ext_factor()` merges the extensions in the old order (`kgausspol.cc`): in the new
+one a complex nested radical did not end. Tests: `complexNestedRadical()`,
+`shiftedRadicalQa()`.
+
+- `ksolve.cc`, solve: a form made to test a root that has a decimal which the equation did not have
+  refutes nothing. `recursive_normal()` made one of `sqrt(500000000001^2*pi^2)`, its terms
+  cancelled, and a root was dropped. In `GiacEngine.cpp`, "no solution" after dropped `rootof()`
+  candidates is not called complete. Test: `rootsNotToBeDenied()` in
+  `tests/s31/giac_contract_test.cpp`.

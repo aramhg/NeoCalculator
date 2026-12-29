@@ -673,6 +673,38 @@ namespace giac {
   // NumOS: proot stops at fixed limits, made for roots near 1, and lost those of
   // x^3-x=10^15. Then all roots are improved together (Aberth), from circles whose sizes
   // are the slopes of the upper hull of the logarithms of the coefficients.
+  // NumOS: are there roots that doubles cannot tell apart, nearer to each other than 1000
+  // times their rounding error? A double root comes as a conjugate pair, dropped in real
+  // mode, or as two near values, so the answer must not be called complete. The values are
+  // left as they are: nothing here proves a multiple root, and one mean of two different
+  // roots was a number that is no root. w holds the coefficients.
+  static bool numos_close_roots(const vector<complex_double> & w,const vecteur & res,GIAC_CONTEXT){
+    const int n=int(res.size());
+    vector<complex_double> z(n);
+    vector<double> error(n);
+    for (int i=0;i<n;++i){
+      const gen x=evalf_double(re(res[i],contextptr),1,contextptr),y=evalf_double(im(res[i],contextptr),1,contextptr);
+      if (x.type!=_DOUBLE_ || y.type!=_DOUBLE_)
+	return false;
+      z[i]=complex_double(x._DOUBLE_val,y._DOUBLE_val);
+      complex_double value=0,slope=0;
+      double size=0;
+      for (unsigned k=0;k<w.size();++k){
+	slope=slope*z[i]+value;
+	value=value*z[i]+w[k];
+	size=size*std::abs(z[i])+std::abs(w[k]);
+      }
+      error[i]=(std::abs(value)+4e-16*size)/std::abs(slope);
+      if (!(error[i]<=1e-5*std::abs(z[i]))) // also where the slope is 0
+	error[i]=1e-5*std::abs(z[i]);
+      for (int j=0;j<i;++j){
+	if (std::abs(z[i]-z[j])<=1000*std::max(error[i],error[j]))
+	  return true;
+      }
+    }
+    return false;
+  }
+
   static vecteur numos_proot(const vecteur & v,bool complexmode,bool unsure,GIAC_CONTEXT){
     vecteur res=proot(v,epsilon(contextptr));
     if (is_undef(res))
@@ -775,6 +807,8 @@ namespace giac {
       const double good_to=4e-12*std::abs(z[i]); // farther from the axis it is not real
       unsure=unsure || (value>0 && !(near<=(complexmode || off<=good_to?good_to:off)));
     }
+    if (known && numos_close_roots(w,res,contextptr))
+      unsure=true;
     if (good<d || unsure) // the answer must not be called complete
       *logptr(contextptr) << gettext("Roots of a polynomial can be missing, switching to approx. solutions") << "\n";
     if (complexmode)
@@ -801,7 +835,8 @@ namespace giac {
     if (s>1){
       for (int i=0;i<s;++i){
 	gen xvar=lv[i];
-	if (xvar._SYMBptr->sommet==at_sign){
+	// NumOS: x can be one of them, and a name has no function to read
+	if (xvar.type==_SYMB && xvar._SYMBptr->sommet==at_sign){
 	  gen new_e=subst(e,xvar,1,false,contextptr);
 	  vecteur vplus;
 	  in_solve(new_e,x,vplus,isolate_mode,contextptr);
@@ -1601,6 +1636,10 @@ namespace giac {
     vecteur l0=lvar(e),l;
     iterateur it=l0.begin(),itend=l0.end();
     for (;it!=itend;++it){
+      // NumOS: lvar() gives names too. Read as functions they are stray memory: a segfault
+      // once in some hundred runs.
+      if (it->type!=_SYMB)
+	continue;
       if (it->_SYMBptr->sommet==at_surd){
 	vecteur & arg=*it->_SYMBptr->feuille._VECTptr;
 	if (arg.size()==2 && arg.back().type==_INT_){
@@ -1676,6 +1715,26 @@ namespace giac {
     return l;
   }
 
+  // Is there a constant inside that is no fraction, such as sqrt(5) or pi?
+  static bool numos_irrational(const gen & g,const gen & x){
+    if (g.type==_VECT){
+      for (const_iterateur it=g._VECTptr->begin(),itend=g._VECTptr->end();it!=itend;++it){
+	if (numos_irrational(*it,x))
+	  return true;
+      }
+      return false;
+    }
+    if (g==cst_pi)
+      return true;
+    if (g.type!=_SYMB)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    const bool whole=u==at_plus || u==at_prod || u==at_neg || u==at_inv ||
+      (u==at_pow && f.type==_VECT && f._VECTptr->size()==2 && is_integer(f._VECTptr->back()));
+    return (!whole && !contains(g,x)) || numos_irrational(f,x);
+  }
+
   static void solve_fracpow(const gen & e,const identificateur & x,const vecteur & eq,const vecteur & listvars,vecteur & fullres,int isolate_mode,GIAC_CONTEXT){
     vecteur equations(eq);
     if (e.type==_IDNT){
@@ -1734,6 +1793,16 @@ namespace giac {
       return;
     }
     // old code with Groebner basis
+    // NumOS: gsolve() can come back here with the same roots inside, as for
+    // u^(3/2)-u with u=x^3-sqrt(2)*x-1, until the stack is full.
+    static int numos_depth=0;
+    struct numos_nested {
+      numos_nested(){ ++numos_depth; }
+      ~numos_nested(){ --numos_depth; }
+    } nested;
+    // Thrown in spite of NO_STDEXCEPT: a return would look like "no solution".
+    if (numos_depth>16)
+      throw std::runtime_error("solving fractional powers does not end");
     equations.push_back(e);      
     int evalf_after=approx_mode(contextptr)?1:0;
     vecteur res=gsolve(equations,listvars,complex_mode(contextptr),evalf_after,contextptr);
@@ -2538,7 +2607,11 @@ namespace giac {
     if (known==NUMOS_KNOWN && !box.zero())
       return NUMOS_NO;
     if (lvarfracpow(there).size()<=6 && (at.number() || !numos_heavy(there,false,0) || !numos_divides(there,0))){
-      const numos_known simpler=at.find(at.number()?ratnormal(e,contextptr):recursive_normal(there,contextptr),isreal && at.number(),box,0);
+      const gen form=at.number()?ratnormal(e,contextptr):recursive_normal(there,contextptr);
+      // NumOS: a form with a decimal that was not there says nothing: recursive_normal() makes
+      // one of sqrt(500000000001^2*pi^2), and its terms cancel.
+      const numos_known simpler=has_num_coeff(form) && !has_num_coeff(at.number()?e:there)?NUMOS_UNKNOWN:
+	at.find(form,isreal && at.number(),box,0);
       if (simpler==NUMOS_NEVER)
 	return at.vague?NUMOS_DOUBTFUL:NUMOS_NO;
       if (simpler==NUMOS_KNOWN && !box.zero())
@@ -2960,6 +3033,11 @@ namespace giac {
       }
       if (doubt)
 	numos_unproven(contextptr);
+      // NumOS: with such constants the elimination can find nothing where there is a root,
+      // or a rootof() whose numbers are wrong, as for x+sqrt(x-7*sqrt(3)) = a number made
+      // from a root of the equation
+      if (res.empty() && (fullres.empty() || !lop(fullres,at_rootof).empty()) && numos_irrational(e_check,x))
+	*logptr(contextptr) << gettext("A root can be missing, switching to approx. solutions") << "\n";
       purgenoassume(assumedvars,contextptr);
       return res;
     }
@@ -3145,7 +3223,12 @@ namespace giac {
     return res;
   }
 
+  extern int numos_solving; // kgausspol.cc
   vecteur solve(const gen & e,const identificateur & x,int isolate_mode,GIAC_CONTEXT){
+    struct in_solve_call {
+      in_solve_call(){ ++numos_solving; }
+      ~in_solve_call(){ --numos_solving; }
+    } const entered;
     ck_isolate_mode(isolate_mode,x,contextptr);
     if (is_undef(e)) return vecteur(0);
     gen expr(exp2pow(e,contextptr));//gen expr(e);

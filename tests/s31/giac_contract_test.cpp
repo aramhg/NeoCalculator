@@ -12,10 +12,21 @@
 #include "math/api/MathApi.h"
 #include "math/giac/GiacEngine.h"
 
+// Giac's headers, as numos_giac is built: they use these two without including them.
+#include <libintl.h>
+#include <unistd.h>
+#include "config.h"
+#include "gen.h"
+#include "identificateur.h"
+#include "solve.h"
+#include "usual.h"
+
+#include <chrono>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -317,6 +328,285 @@ void polynomials() {
 }
 
 // Two modes in turn, through every call that takes one.
+// The text with x replaced: (13/10+7*i/10) and the like. No function name here has an x.
+std::string at(std::string text, const std::string& value) {
+    for (size_t i = text.find('x'); i != std::string::npos; i = text.find('x', i + value.size()))
+        text.replace(i, 1, value);
+    return text;
+}
+
+// factor() lost a part of i where an irrational coefficient stood before one with i, and
+// solve() then answered "no solution" in complex mode. With i first some gave factor() = 0.
+void factorWithI() {
+    for (const std::string p : {"x^2+sqrt(2)*x+i", "x^3+sqrt(2)*x^2+i", "x^2+sqrt(3)*x+i",
+                                "sqrt(2)*x^2+x+i", "x^2+sqrt(2)*x+sqrt(3)*i",
+                                "x^2+sqrt(2+sqrt(3))*x+i", "x^2+sqrt(2)/3*x+2*i", "x^2+i*x+sqrt(2)",
+                                "x^2+i*x+sqrt(2)/3", "x^2+i*x+sqrt(2+sqrt(3))", "x^2+i*sqrt(5)*x+sqrt(2)"}) {
+        const auto factored = engine().evaluate(("factor(" + p + ")").c_str(), vpam::AngleMode::RAD).exactText;
+        for (const std::string value : {"(13/10+7*i/10)", "(3/7)"}) {
+            const auto off = engine().realNumber(
+                "abs((" + at(factored, value) + ")-(" + at(p, value) + "))", vpam::AngleMode::RAD);
+            check(off && *off < 1e-8, "the factors of " + p + " multiply out: " + factored);
+        }
+    }
+    const auto r = engine().solveStructured({"x^2+sqrt(2)*x+i", "0"}, "x", SolveDomainPolicy::RealAndComplex,
+                                            vpam::AngleMode::RAD);
+    check(r.status == MathEngineStatus::Ok && r.setKind != SolutionSetKind::NoSolution,
+          "x^2+sqrt(2)*x+i has two roots: " + r.rawExactText);
+}
+
+// factor() over roots must not change the polynomial. It may refuse, or leave it as it is.
+void factorNeverChanges() {
+    using vpam::AngleMode;
+    for (const std::string p : {"x^2-sqrt(pi+1)*x-sqrt(2)*sqrt(pi)", "x^2+sqrt(pi+1)*x-sqrt(2)*sqrt(pi)",
+                                "sqrt(3)*(x+1)*(x+i)", "(x+1)*(x+i/2)*sqrt(2)",
+                                "(sqrt(2+sqrt(3))*x+sqrt(2+sqrt(3)))*(x+i/2)",
+                                "(x-sqrt(2))*(x^2+sqrt(3))*(x+sqrt(pi))",
+                                "(x-sqrt(ln(2)))*(x^2+sqrt(pi))", "(x+sqrt(ln(2)))*(x^4-sqrt(2*pi))"}) {
+        for (const std::string name : {"factor", "cfactor"}) {
+            // Refused only after two minutes, as before this test: too slow to run here.
+            if (name == "factor" && p == "(x+sqrt(ln(2)))*(x^4-sqrt(2*pi))") continue;
+            const auto r = engine().evaluate((name + "(" + p + ")").c_str(), AngleMode::RAD);
+            if (r.status != MathEngineStatus::Ok) continue;
+            for (const std::string value : {"(13/10+7*i/10)", "(3/7)"}) {
+                const auto off = engine().realNumber(
+                    "abs((" + at(r.exactText, value) + ")-(" + at(p, value) + "))", AngleMode::RAD);
+                check(off && *off < 1e-8, "the " + name + " of " + p + " multiplies out: " + r.exactText);
+            }
+        }
+    }
+    // Two real roots each. A changed sign left none, and "no solution".
+    for (const std::string p : {"x^2-sqrt(pi+1)*x-sqrt(2)*sqrt(pi)", "x^2+sqrt(2*pi)*x-sqrt(pi+1)"}) {
+        const auto r = engine().solveStructured({p, "0"}, "x", SolveDomainPolicy::RealOnly, AngleMode::RAD);
+        check(r.status == MathEngineStatus::Ok && r.setKind != SolutionSetKind::NoSolution,
+              p + " has two real roots: " + r.rawExactText);
+    }
+    // Roots of two parameters: the factors were 1, the integral 0 and no root was found.
+    const std::string q = "x^3-sqrt(ln(2))*x^2+sqrt(pi)*x-sqrt(ln(2))*sqrt(pi)";
+    const auto r = engine().solveStructured({q, "0"}, "x", SolveDomainPolicy::RealOnly, AngleMode::RAD);
+    check(r.status != MathEngineStatus::Ok || r.setKind != SolutionSetKind::NoSolution,
+          q + " has a real root: " + r.rawExactText);
+    const auto area = engine().calculus(
+        {CalculusOperation::IntegrateIndefinite, "1/((x-sqrt(ln(2)))*(x^2+sqrt(pi)))", "x"}, {}, AngleMode::RAD);
+    check(area.status != MathEngineStatus::Ok || area.exactText != "0",
+          "the antiderivative of a reciprocal is not 0");
+}
+
+// Each of these ended the program.
+void crashesBecomeAnswers() {
+    using vpam::AngleMode;
+    for (const std::string given : {"factor(sqrt(pi)*(x+1)*(x+i/2))", "cfactor((x+i)*(x+sqrt(ln(2))))"}) {
+        const auto r = engine().evaluate(given.c_str(), AngleMode::RAD);
+        check(r.status != MathEngineStatus::Ok || !r.exactText.empty(), given + " ends");
+    }
+    const std::string p = "(x-sqrt(ln(2)))*(x^2+sqrt(pi))";
+    const auto roots = engine().solveStructured({p, "0"}, "x", SolveDomainPolicy::RealAndComplex, AngleMode::RAD);
+    check(roots.status != MathEngineStatus::Ok || roots.setKind != SolutionSetKind::NoSolution,
+          p + " has three roots: " + roots.rawExactText);
+    const std::string power = "abs(((-8/27)^(3/2))^(-1/2))";
+    const auto value = engine().realNumber(power, AngleMode::RAD);
+    const auto simple = engine().simplify(power.c_str(), AngleMode::RAD);
+    check(value && simple.status == MathEngineStatus::Ok, power + " is simplified: " + simple.exactText);
+    // The absolute value of a root of a negative number was the root itself.
+    for (const std::string given : {power, std::string("abs(sqrt(1-pi))"), std::string("abs((-1/2)^(1/2))")}) {
+        const auto shown = engine().evaluate(given.c_str(), AngleMode::RAD);
+        check(shown.status == MathEngineStatus::Ok && shown.approximateText.find('i') == std::string::npos,
+              given + " is real: " + shown.exactText + " ~ " + shown.approximateText);
+    }
+    // The numeric roots of the polynomial of degree 43 behind it are too rough to be proven,
+    // so none found is allowed, but not as a proven statement.
+    const auto deep = engine().solveStructured({"(x^(1/3)+1)^(-1/7)+x^2", "4"}, "x",
+                                               SolveDomainPolicy::RealAndComplex, AngleMode::RAD);
+    check(deep.status != MathEngineStatus::Ok || deep.setKind != SolutionSetKind::NoSolution ||
+              deep.coverage != SolveCoverage::Finite,
+          "a root is not denied: " + deep.rawExactText);
+}
+
+// ^(1/2) denests a root of a+b*sqrt(c) as sqrt() does, also where it is negative.
+void negativeNestedRoots() {
+    using vpam::AngleMode;
+    for (const std::string inner : {"sqrt(3)-2", "-3-2*sqrt(2)", "-6+2*sqrt(5)", "-7-4*sqrt(3)"}) {
+        for (const std::string power : {"", "abs", "^(3/2)"}) {
+            std::string given = "(" + inner + ")^(1/2)";
+            if (power == "abs") given = "abs(" + given + ")";
+            if (power == "^(3/2)") given = "((" + inner + ")^(1/2))^(3)";
+            const std::string other =
+                power == "abs" ? "sqrt(-(" + inner + "))"
+                               : power.empty() ? "i*sqrt(-(" + inner + "))" : "(i*sqrt(-(" + inner + ")))^3";
+            const auto apart = engine().evaluate(("abs(evalf(" + given + "-(" + other + ")))<1/1000000").c_str(),
+                                                 AngleMode::RAD);
+            check(apart.exactText == "true" || apart.exactText == "1",
+                  given + " = " + other + ": " + apart.exactText);
+        }
+        const std::string x = "x-(" + inner + ")^(1/2)";
+        const auto root = engine().solveStructured({x, "0"}, "x", SolveDomainPolicy::RealAndComplex, AngleMode::RAD);
+        const auto value = engine().evaluate(
+            ("abs(evalf(sum(" + root.rawExactText + ")-i*sqrt(-(" + inner + "))))<1/1000000").c_str(), AngleMode::RAD);
+        check(value.exactText == "true" || value.exactText == "1", x + ": " + root.rawExactText);
+    }
+}
+
+// Multiple roots where the factorization over two parameter roots fails: the numeric roots
+// must be all there, once each, and the answer is not proven.
+void multipleRootsBesideParameters() {
+    using vpam::AngleMode;
+    const auto solve = [](const std::string& p) {
+        return engine().solveStructured({p, "0"}, "x", SolveDomainPolicy::RealOnly, AngleMode::RAD);
+    };
+    for (const auto& [a, b] : std::vector<std::pair<std::string, std::string>>{
+             {"sqrt(pi)", "sqrt(ln(2))"}, {"sqrt(pi)", "sqrt(ln(3))"}, {"sqrt(ln(2))", "sqrt(pi)"}}) {
+        // (x-a)*(x-b)^2
+        const std::string p = "x^3-(" + a + "+2*" + b + ")*x^2+(2*" + a + "*" + b + "+" + b + "^2)*x-" + a + "*" + b + "^2";
+        const auto r = solve(p);
+        // Doubles cannot prove the double root: two near values or one fewer are
+        // shown, and then the answer is not complete. Every value is a or b.
+        bool right = true;
+        for (const auto& group : r.groups)
+            for (const auto& root : group.values) {
+                const auto apart = engine().evaluate(("abs(evalf((" + root.exactText + "-" + a + ")*(" +
+                                                      root.exactText + "-" + b + ")))<1/100000").c_str(), AngleMode::RAD);
+                right = right && (apart.exactText == "true" || apart.exactText == "1");
+            }
+        const size_t commas = std::count(r.rawExactText.begin(), r.rawExactText.end(), ',');
+        check(r.status != MathEngineStatus::Ok ||
+                  (right && (r.coverage != SolveCoverage::Finite ||
+                             (commas == 1 && r.rawExactText.find("sqrt") != std::string::npos))),
+              p + ": " + r.rawExactText);
+    }
+    const auto none = solve("x^4+(sqrt(ln(3))+sqrt(pi))*x^2+sqrt(ln(3))*sqrt(pi)");
+    check(none.status == MathEngineStatus::Ok && none.setKind == SolutionSetKind::NoSolution, "no real root");
+    const auto two = solve("x^6+(sqrt(ln(3))+sqrt(pi)-sqrt(e))*x^4+(sqrt(ln(3))*sqrt(pi)-sqrt(e)*sqrt(ln(3))-"
+                           "sqrt(e)*sqrt(pi))*x^2-sqrt(e)*sqrt(ln(3))*sqrt(pi)");
+    check(two.status == MathEngineStatus::Ok && std::count(two.rawExactText.begin(), two.rawExactText.end(), ',') == 1,
+          "two roots: " + two.rawExactText);
+    // These ended the program, or ran for minutes.
+    for (const std::string given : {"partfrac(1/((x-sqrt(ln(2)))*(x+sqrt(pi+1))))",
+                                    "partfrac(1/((x-sqrt(ln(2)))*(x-sqrt(2*pi))))",
+                                    "partfrac(1/((x-sqrt(2*pi))*(x^2-sqrt(2))))",
+                                    "partfrac(1/((x-sqrt(pi))*(x^2-sqrt(2))))"}) {
+        const auto r = engine().evaluate(given.c_str(), AngleMode::RAD);
+        check(r.status != MathEngineStatus::Ok || !r.exactText.empty(), given + " ends");
+    }
+}
+
+// QA: roots that are different must stay different, and all of them must be there.
+void distinctRootsQa() {
+    using vpam::AngleMode;
+    const auto solve = [](const std::string& p) {
+        return engine().solveStructured({p, "0"}, "x", SolveDomainPolicy::RealOnly, AngleMode::RAD);
+    };
+    const auto count = [](const StructuredSolveResult& r) {
+        return r.setKind == SolutionSetKind::NoSolution
+                   ? size_t(0)
+                   : 1 + size_t(std::count(r.rawExactText.begin(), r.rawExactText.end(), ','));
+    };
+    // Roots near 1000.98, 1002.03 and 1002.98: one was left, and the answer complete.
+    const struct { const char* p; size_t roots; } cases[] = {
+        {"(x-1001)*(x-1002)*(x-1003)+pi/100", 3},
+        {"(x-1001)*(x-1002)*(x-1003)+pi", 1},
+        {"(x+1001)*(x+1002)*(x+1003)+e/100", 3},
+        // Roots 1-5.6e-7, 1+5.6e-7 and 2: the two were joined to 1, which is no root.
+        {"(x-1)^2*(x-2)+pi/10^13", 3},
+        // Only 2: a complex pair beside 1 was shown as the real root 1.
+        {"(x-1)^2*(x-2)-pi/10^14", 1},
+    };
+    for (const auto& one : cases) {
+        const auto r = solve(one.p);
+        check(r.status == MathEngineStatus::Ok && count(r) == one.roots,
+              std::string(one.p) + " has " + std::to_string(one.roots) + " real roots: " + r.rawExactText);
+    }
+    const auto roots = engine().evaluate("proot([1,-3006,3012011,-1006011006])", AngleMode::RAD);
+    check(roots.exactText.find("1000.9999") != std::string::npos || roots.exactText.find("1001.0000") != std::string::npos ||
+              roots.exactText.find("1001.0,") != std::string::npos,
+          "1001 is a root to eight digits: " + roots.exactText);
+}
+
+// solve() read x, a name, as a function in these. A segfault only by chance: this runs the code.
+void rootsBesideNames() {
+    for (const std::string given : {"solve(abs(ln(sqrt(x)-1)+1)=pi/2,x)", "solve(sqrt(x+1)=x-1,x)",
+                                    "solve(x*sign(x)+x=2,x)"}) {
+        const auto r = engine().evaluate(given.c_str(), vpam::AngleMode::RAD);
+        check(r.status == MathEngineStatus::Ok && r.exactText.rfind("list[", 0) == 0 && r.exactText != "list[]",
+              given + ": " + r.exactText);
+    }
+}
+
+// The same read in lvarfracpow(): the first word of a name stood for its function. Here it is
+// made that of surd(), so the crash does not wait for chance.
+void nameIsNoRoot() {
+    giac::gen name{giac::identificateur("t")};
+    int*& word = name._IDNTptr->ref_count;
+    int* const saved = word;
+    std::memcpy(&word, giac::at_surd, sizeof word);
+    const bool none = giac::lvarfracpow(name).empty();
+    word = saved;
+    check(none, "a name is no fractional power");
+}
+
+// factor() refused a product whose rootof() doubles cannot evaluate, and solve() did not end.
+// Each has a root: a root, or an answer that is not complete, or an error.
+void rootsAfterElimination() {
+    for (const auto& [left, right] : std::vector<std::pair<std::string, std::string>>{
+             {"x+sqrt(x-7*sqrt(3))", "10^6*sqrt(2)+2+sqrt((10^6*sqrt(2)+2)-7*sqrt(3))"},
+             {"x+sqrt(x-10^12*sqrt(2))", "10^15*sqrt(5)+1+sqrt((10^15*sqrt(5)+1)-10^12*sqrt(2))"}}) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto r = engine().solveStructured({left, right}, "x", SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+        const auto taken = std::chrono::steady_clock::now() - start;
+        check(r.status != MathEngineStatus::Ok || r.setKind != SolutionSetKind::NoSolution ||
+                  r.coverage != SolveCoverage::Finite,
+              "no solution is not complete: " + left);
+        // 1 s and 7 s on a desktop.
+        check(taken < std::chrono::seconds(120), "ends: " + left);
+    }
+}
+
+// qa13: x = K is a root by construction, so "no solution, complete" is false. 3042c22e refused these.
+void shiftedRadicalQa() {
+    for (const std::string K : {"2*(10^12*sqrt(2))", "3*(10^12*sqrt(2))"}) {
+        const std::string c = "10^12*sqrt(2)";
+        const auto r = engine().solveStructured({"x+sqrt(x-" + c + ")", K + "+sqrt(" + K + "-" + c + ")"}, "x",
+                                                SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+        check(!(r.status == MathEngineStatus::Ok && r.setKind == SolutionSetKind::NoSolution &&
+                r.coverage == SolveCoverage::Finite),
+              "root x=" + K + " reported as no solution, complete");
+    }
+}
+
+// In complex mode these did not end. 3 s together on a desktop.
+void complexNestedRadical() {
+    const std::string K = "sqrt(10^18+1)+1/7";
+    std::vector<std::pair<std::string, std::string>> given{
+        {"x+sqrt(x-sqrt(10^18+1))", K + "+sqrt(" + K + "-sqrt(10^18+1))"}};
+    for (const std::string C : {"10^12*sqrt(2)", "10^8*sqrt(5)", "sqrt(2)/10^12"})
+        given.push_back({"x+sqrt(x-sqrt((" + C + ")^2+1)+" + C + ")", "3"});
+    const auto start = std::chrono::steady_clock::now();
+    for (const auto& [left, right] : given) {
+        const auto r = engine().solveStructured({left, right}, "x", SolveDomainPolicy::RealAndComplex, vpam::AngleMode::RAD);
+        check(r.status != MathEngineStatus::Ok || r.setKind == SolutionSetKind::NoSolution || !r.groups.empty(),
+              "answered: " + left);
+    }
+    check(std::chrono::steady_clock::now() - start < std::chrono::seconds(120), "complex nested radicals end");
+}
+
+// Each has a root, the left side there is the right one. "No solution" was called complete.
+void rootsNotToBeDenied() {
+    const auto solve = [](const std::string& left, const std::string& right) {
+        return engine().solveStructured({left, right}, "x", SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+    };
+    // The elimination finds nothing, or rootof() stands for a wrong number.
+    for (const auto& [left, right] : std::vector<std::pair<std::string, std::string>>{
+             {"x+(x+3*sqrt(5))^(1/3)", "10^12*sqrt(5)+5+((10^12*sqrt(5)+5)+3*sqrt(5))^(1/3)"},
+             {"1/sqrt(x-10^6*sqrt(3))", "1/sqrt((10^24*sqrt(3)+1)-10^6*sqrt(3))"}}) {
+        const auto r = solve(left, right);
+        check(r.status != MathEngineStatus::Ok || r.setKind != SolutionSetKind::NoSolution ||
+                  r.coverage != SolveCoverage::Finite,
+              "no solution is not complete: " + left);
+    }
+    // The form made to test them had sqrt(c*pi^2) as a decimal.
+    const auto both = solve("x^2+10^12*pi*x", "(sqrt(2)+pi)^2+10^12*pi*(sqrt(2)+pi)");
+    check(both.status == MathEngineStatus::Ok && both.groups.size() == 2, "both roots: " + both.rawExactText);
+}
+
 void angles() {
     using vpam::AngleMode;
     auto& e = engine();
@@ -741,6 +1031,30 @@ void snapshots() {
     }
     std::filesystem::remove_all(folder);
 }
+// factor() over an extension with pi inside gave gcd() expressions of its own internal
+// polynomials: the program ended with a null pointer.
+void gcdOfInternalForm() {
+    const std::string u = "(x^2+100*sqrt(pi))";
+    for (const auto domain : {SolveDomainPolicy::RealOnly, SolveDomainPolicy::RealAndComplex}) {
+        const auto r = engine().solveStructured({"sqrt" + u + "-" + u + "^(1/3)", "0"}, "x", domain,
+                                                vpam::AngleMode::RAD);
+        // No root is real, the complex ones are not found: an error, never "no solution".
+        check(r.status != MathEngineStatus::Ok, "a factorization that cannot be done is refused");
+    }
+    // Another end of the program: the solver of fractional powers called itself.
+    const std::string w = "(x^3-sqrt(2)*x-1)";
+    const auto deep = engine().solveStructured({w + "^(3/2)-x^3-sqrt(2)*x-1", "0"}, "x",
+                                               SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+    check(deep.status != MathEngineStatus::Ok, "a solver that does not end is stopped");
+    // A third one: factor() multiplied a polynomial with terms that had no exponents.
+    const std::string v = "(sqrt(2)*x^3-pi*x+e)";
+    const auto bad = engine().solveStructured({"sqrt" + v + "+abs" + v, "0"}, "x",
+                                              SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+    check(bad.status != MathEngineStatus::Ok, "a malformed polynomial is refused");
+    check(engine().evaluate("factor(x^2-2*sqrt(2)*x+2)", vpam::AngleMode::RAD).exactText ==
+              "(x-sqrt(2))^2",
+          "factorization with a root after the refusal");
+}
 } // namespace
 
 // For reals b^(p/q) with an odd q is the real root; with complex numbers the principal value.
@@ -797,6 +1111,19 @@ int main() {
     sets();
     polynomials();
     oddRoots();
+    gcdOfInternalForm();
+    factorWithI();
+    factorNeverChanges();
+    crashesBecomeAnswers();
+    negativeNestedRoots();
+    multipleRootsBesideParameters();
+    rootsNotToBeDenied();
+    distinctRootsQa();
+    rootsBesideNames();
+    nameIsNoRoot();
+    rootsAfterElimination();
+    shiftedRadicalQa();
+    complexNestedRadical();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     std::fflush(stdout);
     std::_Exit(g_failed != 0);

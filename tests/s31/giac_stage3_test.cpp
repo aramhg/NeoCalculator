@@ -907,6 +907,67 @@ void rootsOnTheCut() {
     complexShown({{"sqrt(x^3+e*x^2+10^6)", "i*sqrt(3)", 3}, {"sqrt(x^3+e*x+10^7)", "i*sqrt(3)", 3},
                   {"sqrt(x^3+sqrt(2)*x^2+10^7)", "i*2", 3}, {"sqrt(x^4+x+10^4)", "i*2", 4},
                   {"sqrt(x^3+e*x^2+10^6)", "0-i*sqrt(3)", 0}, {"sqrt(x^4+x+10^4)", "0-i*2", 0}});
+// The same three families with other polynomials still end the program. Each must end with
+// an answer or with an error.
+void solveStillCrashes() {
+    struct Case { const char* left; SolveDomainPolicy domain; };
+    const std::vector<Case> cases = {
+        {"sqrt(x^3+sqrt(e)*x^2-e*x+sqrt(5))+abs(x^3+sqrt(e)*x^2-e*x+sqrt(5))", SolveDomainPolicy::RealOnly},
+        {"sqrt(x^5+sqrt(e)*x^4-sqrt(2)*x+sqrt(pi))+abs(x^5+sqrt(e)*x^4-sqrt(2)*x+sqrt(pi))", SolveDomainPolicy::RealOnly},
+        {"(x^2+sqrt(pi)*x+sqrt(2))^(1/4)-(x^2+sqrt(pi)*x+sqrt(2))^(1/3)", SolveDomainPolicy::RealOnly},
+        {"x^2+sqrt(pi)", SolveDomainPolicy::RealAndComplex},
+        {"x^3+100*sqrt(pi)", SolveDomainPolicy::RealAndComplex}};
+    for (const auto& one : cases)
+        inCopy(one.left, [&] {
+            GiacEngine::instance().solveStructured({one.left, "0"}, "x", one.domain, vpam::AngleMode::RAD);
+        });
+}
+
+// Each has a root for every degree, so "no roots" is wrong: a refusal is allowed.
+void noRootsBesideParameters() {
+    for (const char* left : {"x^2-sqrt(2)*sqrt(pi)*x+sqrt(pi+1)",
+                             "x^4-sqrt(2)*x^3+sqrt(pi+1)*x-sqrt(2)*sqrt(pi)",
+                             "x^5+sqrt(2*pi)*x^4+sqrt(2)*sqrt(pi)"})
+        inCopy(left, [&] {
+            const auto r = GiacEngine::instance().solveStructured({left, "0"}, "x", SolveDomainPolicy::RealAndComplex,
+                                                                  vpam::AngleMode::RAD);
+            check(r.setKind != SolutionSetKind::NoSolution, std::string("no roots said of ") + left);
+        });
+}
+
+// A product of factors is its input. factor() of the first one was 1 before the repair too.
+void factorsBesideParameters() {
+    const std::string p = "(x-sqrt(ln(2)))*(x^2+sqrt(pi))";
+    for (const char* operation : {"factor", "cfactor"})
+        inCopy(operation + p, [&] {
+            const auto r = GiacEngine::instance().evaluateStructured((operation + ("(" + p + ")")).c_str(), true,
+                                                                     vpam::AngleMode::RAD);
+            if (r.base.status != MathEngineStatus::Ok) return;
+            const auto same = GiacEngine::instance().evaluateStructured(
+                ("abs(subst((" + r.base.exactText + ")-(" + p + "),x=3))<10^(-8)").c_str(), true, vpam::AngleMode::RAD);
+            check(same.base.exactText == "true" || same.base.exactText == "1",
+                  operation + std::string("(") + p + ") = " + r.base.exactText);
+        });
+}
+
+// The same fault seen elsewhere: a factor lost beside the others, a primitive of 0, and
+// residues that are wrong where one constant is written in two ways. Each is zero at x=3.
+void transformsBesideParameters() {
+    const struct { const char *given, *same; } all[] = {
+        {"cfactor((x^2+1)*(x+sqrt(2)*sqrt(pi)))", "(x^2+1)*(x+sqrt(2)*sqrt(pi))"},
+        {"diff(int(1/((x-sqrt(ln(2)))*(x^2+sqrt(pi))),x),x)", "1/((x-sqrt(ln(2)))*(x^2+sqrt(pi)))"},
+        {"partfrac(1/((x-sqrt(2*pi))*(x+sqrt(2)*sqrt(pi))*(x-sqrt(ln(2)))))",
+         "1/((x-sqrt(2*pi))*(x+sqrt(2)*sqrt(pi))*(x-sqrt(ln(2))))"}};
+    for (const auto& one : all)
+        inCopy(one.given, [&] {
+            const auto r = GiacEngine::instance().evaluateStructured(one.given, true, vpam::AngleMode::RAD);
+            if (r.base.status != MathEngineStatus::Ok) return;
+            const auto same = GiacEngine::instance().evaluateStructured(
+                ("abs(subst((" + r.base.exactText + ")-(" + one.same + "),x=3))<10^(-8)").c_str(), true,
+                vpam::AngleMode::RAD);
+            check(same.base.exactText == "true" || same.base.exactText == "1",
+                  std::string(one.given) + " = " + r.base.exactText);
+        });
 }
 
 // These stay whole and right, whatever is repaired above.
@@ -1111,6 +1172,10 @@ int main(int argc, char** argv) {
     group("a square root of a part of both signs taken as real", rootOfBothSigns);
     group("a root with pi inside taken or dropped without a test", untestedRoots);
     group("roots whose radicand is on the cut of the root", rootsOnTheCut);
+    group("solve ends the program", solveStillCrashes);
+    group("\"no roots\" beside parameters", noRootsBesideParameters);
+    group("a factorization that is not the input", factorsBesideParameters);
+    group("transforms beside parameters", transformsBesideParameters);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("odd roots of negative numbers", oddRoots);
