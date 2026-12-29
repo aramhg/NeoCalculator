@@ -2586,6 +2586,7 @@ namespace giac {
 
 
   static int numos_level=0; // NumOS: above 0 under numos_evalf()
+  unsigned numos_lost=0;
   gen gen::evalf(int level,const context * contextptr) const{
     // CERR << "evalf " << *this << " " << level << endl;
 #ifdef COMPILE_FOR_STABILITY
@@ -2598,8 +2599,9 @@ namespace giac {
     if (level==0)
       return *this;
     gen evaled;
+    const unsigned before=numos_lost;
     if (in_evalf(level,evaled,contextptr))
-      return numos_level?numos_rescaled(*this,evaled,contextptr):evaled;
+      return numos_level?numos_rescaled(*this,evaled,contextptr,before):evaled;
     else
       return *this;
   }
@@ -2704,12 +2706,143 @@ namespace giac {
     int shift;
     if (size==0)
       e=-1e300; // below every other
-    if (!numos_fits(size))
+    // Down to where numos_ldexp() gives 0, a subnormal has the 13 digits which are shown
+    if (!numos_fits(size) && !(size>=std::numeric_limits<double>::min()/256 && size<1))
       return size==0;
     frexp(size,&shift);
-    m=m*gen(ldexp(1.0,-shift));
+    // In two steps: 2^-shift of a subnormal has no double
+    m=m*gen(ldexp(1.0,-shift/2))*gen(ldexp(1.0,shift/2-shift));
     e += shift;
     return true;
+  }
+
+  // Does g put sizes together? Any other function takes arguments which are right or undef.
+  static bool numos_arithmetic(const gen & g){
+    if (g.type!=_SYMB)
+      return true;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    return u==at_plus || u==at_prod || u==at_neg || u==at_binary_minus || u==at_division || u==at_inv || u==at_sqrt || u==at_pow;
+  }
+
+  // log2 of a number above an integer, and of one below it. Not sizeinbase2(): for a small
+  // integer it answered INT_MIN.
+  static double numos_above(const gen & g){
+    if (g.type==_ZINT)
+      return mpz_sizeinbase(*g._ZINTptr,2);
+    return g.val==0?-1e300:std::log(fabs(double(g.val)))/M_LN2+1e-9;
+  }
+  static double numos_below(const gen & g){ // not for 0
+    if (g.type==_ZINT) // the size can count one bit more, and a sign
+      return mpz_sizeinbase(*g._ZINTptr,2)-3.0;
+    return std::log(fabs(double(g.val)))/M_LN2-1e-9;
+  }
+
+  // log2 of a number which |g| is not below, or -HUGE_VAL if not known: for a denominator.
+  static double numos_floor(const gen & g,GIAC_CONTEXT,int depth=0){
+    if (depth>64)
+      return -HUGE_VAL;
+    if (g.type==_INT_ || g.type==_ZINT)
+      return is_exactly_zero(g)?-HUGE_VAL:numos_below(g);
+    if (g.type!=_SYMB)
+      return -HUGE_VAL;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    if (u==at_neg)
+      return numos_floor(f,contextptr,depth+1);
+    if (u==at_sqrt){
+      const double b=numos_floor(f,contextptr,depth+1);
+      return b/2;
+    }
+    const vecteur v=gen2vecteur(f);
+    if (u==at_prod){
+      double sum=0;
+      for (unsigned i=0;i<v.size() && sum!=-HUGE_VAL;++i)
+	sum+=numos_floor(v[i],contextptr,depth+1);
+      return sum;
+    }
+    if (u==at_pow && v.size()==2){
+      const bool fraction=v[1].type==_FRAC && v[1]._FRACptr->num.type==_INT_ && v[1]._FRACptr->den.type==_INT_;
+      const double k=v[1].type==_INT_?v[1].val:fraction?double(v[1]._FRACptr->num.val)/v[1]._FRACptr->den.val:-1;
+      return k>0?k*numos_floor(v[0],contextptr,depth+1):-HUGE_VAL;
+    }
+    if (u!=at_exp && u!=at_cosh)
+      return -HUGE_VAL;
+    const gen y=evalf(f,1,contextptr);
+    if (y.type!=_DOUBLE_ || !(fabs(y._DOUBLE_val)<1e300))
+      return -HUGE_VAL;
+    return u==at_exp?y._DOUBLE_val/M_LN2-1:fabs(y._DOUBLE_val)/M_LN2-2;
+  }
+
+  // log2 of a number which |g| does not exceed, or HUGE_VAL if not known.
+  static double numos_bound(const gen & g,GIAC_CONTEXT,int depth=0){
+    if (depth>64)
+      return HUGE_VAL;
+    if (g.type==_INT_ || g.type==_ZINT)
+      return numos_above(g);
+    if (g.type==_DOUBLE_)
+      return g._DOUBLE_val==0?-1e300:std::log(fabs(g._DOUBLE_val))/M_LN2+1;
+    if (g.type==_FRAC){
+      const gen & d=g._FRACptr->den;
+      if ((d.type!=_INT_ && d.type!=_ZINT) || is_exactly_zero(d))
+	return HUGE_VAL;
+      return numos_bound(g._FRACptr->num,contextptr,depth+1)-numos_below(d);
+    }
+    if (g.type==_IDNT)
+      return g==cst_pi?2:HUGE_VAL;
+    if (g.type!=_SYMB)
+      return HUGE_VAL;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    const vecteur v=gen2vecteur(f);
+    if (u==at_neg || u==at_abs)
+      return numos_bound(f,contextptr,depth+1);
+    if (u==at_prod || u==at_plus){
+      double sum=0,largest=-1e300;
+      for (unsigned i=0;i<v.size();++i){
+	const double b=numos_bound(v[i],contextptr,depth+1);
+	if (b==HUGE_VAL)
+	  return b;
+	sum+=b;
+	largest=std::max(largest,b);
+      }
+      return u==at_prod?sum:largest+v.size();
+    }
+    if (u==at_pow && v.size()==2){
+      if (v[1].type==_INT_ && v[1].val<0){
+	const double below=numos_floor(v[0],contextptr,depth+1);
+	return below==-HUGE_VAL?HUGE_VAL:v[1].val*below;
+      }
+      const bool fraction=v[1].type==_FRAC && v[1]._FRACptr->num.type==_INT_ && v[1]._FRACptr->den.type==_INT_;
+      const double k=v[1].type==_INT_?v[1].val:fraction?double(v[1]._FRACptr->num.val)/v[1]._FRACptr->den.val:-1;
+      if (!(k>0))
+	return HUGE_VAL;
+      const double b=numos_bound(v[0],contextptr,depth+1);
+      return b==HUGE_VAL?b:k*b;
+    }
+    if (u==at_sqrt)
+      return numos_bound(f,contextptr,depth+1)/2;
+    if (u==at_atan) // at most 64|y|, also in degrees
+      return numos_bound(f,contextptr,depth+1)+6;
+    if (u==at_inv){
+      const double below=numos_floor(f,contextptr,depth+1);
+      return below==-HUGE_VAL?HUGE_VAL:-below;
+    }
+    // exp, cosh, sin and cos of a real argument
+    if (u!=at_exp && u!=at_cosh && u!=at_sin && u!=at_cos)
+      return HUGE_VAL;
+    const gen y=evalf(f,1,contextptr);
+    if (y.type!=_DOUBLE_ || !(fabs(y._DOUBLE_val)<1e300))
+      return HUGE_VAL;
+    if (u==at_cos)
+      return 0;
+    if (u==at_sin) // |sin(y)| <= |y|, in every angle unit
+      return std::min(0.0,numos_bound(f,contextptr,depth+1));
+    return u==at_exp?y._DOUBLE_val/M_LN2+1:fabs(y._DOUBLE_val)/M_LN2+1;
+  }
+
+  // Is g, as 801/e^1000, below the smallest double for certain?
+  bool numos_vanishes(const gen & g,GIAC_CONTEXT){
+    return numos_bound(g,contextptr)<-1075;
   }
 
   static bool numos_scaled_evalf(const gen & g,gen & m,double & e,GIAC_CONTEXT,bool whole=false){
@@ -2735,17 +2868,32 @@ namespace giac {
       double te,largest=-1e300;
       m=sum?0.0:1.0;
       e=sum?-1e300:0;
+      double skipped=-1e300; // log2 above every term which was left out
       for (unsigned i=0;i<v.size();++i){
-	if (!numos_scaled_evalf(v[i],t,te,contextptr))
-	  return false;
-	double up=sum?giacmax(e,te):e+te;
-	largest=giacmax(largest,te);
-	m=sum?m*gen(ldexp(1.0,int(giacmax(e-up,-200.0))))+t*gen(ldexp(1.0,int(giacmax(te-up,-200.0)))):m*t;
+	if (!numos_scaled_evalf(v[i],t,te,contextptr)){
+	  // A term with a known bound, as 2*e^-1000, can be left out beside larger ones. A
+	  // function below the range, as sin(10^-320), is one too.
+	  if (!sum)
+	    return false;
+	  double bound=numos_bound(v[i],contextptr);
+	  if (bound==HUGE_VAL && v[i].type==_SYMB && !numos_arithmetic(v[i]) && abs(gen2complex_d(evalf(v[i],1,contextptr)))<std::numeric_limits<double>::min())
+	    bound=-1022;
+	  if (bound==HUGE_VAL)
+	    return false;
+	  skipped=std::max(skipped,bound);
+	  continue;
+	}
+	double up=sum?std::max(e,te):e+te;
+	largest=std::max(largest,te);
+	m=sum?m*gen(ldexp(1.0,int(std::max(e-up,-200.0))))+t*gen(ldexp(1.0,int(std::max(te-up,-200.0)))):m*t;
 	e=up;
 	if (!numos_normalize(m,e))
 	  return false;
       }
       // Terms that cancel leave only their rounding
+      // What is left after cancelling is at least 2^(largest-13)
+      if (skipped!=-1e300 && !(largest-skipped>100))
+	return false;
       return !sum || largest==-1e300 || e>largest-12;
     }
     if (f && *f==at_neg)
@@ -2775,20 +2923,36 @@ namespace giac {
     m=evalf(g,1,contextptr);
     if (g.type==_CPLX && numos_out_of_range(m))
       return numos_scaled_evalf(symbolic(at_plus,makesequence(*g._CPLXptr,symbolic(at_prod,makesequence(*(g._CPLXptr+1),cst_i)))),m,e,contextptr);
+    // A 0 that is not written as 0 can be a value below the range: sin(10^-400). Not
+    // is_zero(m), which is true of 1e-200.
+    if (abs(gen2complex_d(m))==0 && !is_zero(g))
+      return false;
     return (m.type==_DOUBLE_ || (m.type==_CPLX && m._CPLXptr->type==_DOUBLE_ && (m._CPLXptr+1)->type==_DOUBLE_)) && numos_normalize(m,e);
   }
   // Below min()/256 a double has fewer than 13 digits, and a product would show them
   static double numos_ldexp(double d,double e){
-    d=ldexp(d,int(giacmin(giacmax(e,-5000.0),5000.0)));
+    d=ldexp(d,int(std::min(std::max(e,-5000.0),5000.0)));
     return fabs(d)<std::numeric_limits<double>::min()/256?0.0:d;
   }
-  gen numos_rescaled(const gen & g,const gen & evaled,GIAC_CONTEXT){
+  gen numos_rescaled(const gen & g,const gen & evaled,GIAC_CONTEXT,unsigned before){
     // evalf of a part comes back here: sin(1+sin(1+...10^400)) doubled the time with each sin
     numos_deeper inside;
     gen m;
     double e;
-    if (numos_level>4 || !numos_out_of_range(evaled) || !numos_scaled_evalf(g,m,e,contextptr,true) || (is_zero(m) && is_zero(evaled)))
+    const bool out=numos_out_of_range(evaled),lost=numos_lost!=before;
+    if (!out && (!lost || (evaled.type!=_DOUBLE_ && evaled.type!=_CPLX)))
       return evaled;
+    if (numos_level>4 || !numos_scaled_evalf(g,m,e,contextptr,true)){
+      // With a part out of range evaled can be any number: 10^400*sin(10^-400) was 0
+      if (lost && numos_arithmetic(g))
+	return undef;
+      if (!is_zero(evaled))
+	++numos_lost;
+      return evaled;
+    }
+    if (!out || (is_zero(m) && is_zero(evaled)))
+      return evaled;
+    ++numos_lost;
     complex<double> z=gen2complex_d(m);
     gen real=numos_ldexp(z.real(),e);
     return z.imag()==0?real:gen(real,numos_ldexp(z.imag(),e));

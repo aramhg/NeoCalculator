@@ -1265,6 +1265,7 @@ static bool exactNumberTooLarge(const giac::gen& g, giac::context* ctx) {
 // Integer exponents stay integers: a negative base needs them.
 static giac::gen withDoubles(const giac::gen& g, giac::context* ctx, int depth = 0) {
     if (depth > enginecontract::kMaxTreeDepth * 2) return giac::undef;
+    const unsigned before = giac::numos_lost;   // as it was without the parts of g
     switch (g.type) {
         case giac::_INT_: case giac::_ZINT: case giac::_FRAC: case giac::_IDNT:
             return giac::numos_evalf(g, ctx);
@@ -1284,7 +1285,7 @@ static giac::gen withDoubles(const giac::gen& g, giac::context* ctx, int depth =
                 if (exponent.type == giac::_INT_)
                     inner = giac::makesequence(inner._VECTptr->front(), exponent);
             }
-            return giac::numos_rescaled(g, giac::symbolic(function, inner).eval(1, ctx), ctx);
+            return giac::numos_rescaled(g, giac::symbolic(function, inner).eval(1, ctx), ctx, before);
         }
         default: return g;
     }
@@ -1624,12 +1625,19 @@ giac::gen simplifiedParts(const giac::gen& g, giac::context* ctx, int depth = 0)
 }
 
 // Companion numeric form, only when it adds information.
+namespace {
+bool containsUndef(const giac::gen& g, int depth, int& budget);
+}
+
 // The number is taken of the value with surd(), and shown with powers as the value is.
 static void approximateForm(const giac::gen& exact, bool real, giac::context* ctx, const std::string& exactText,
                             std::string& text, EngineResultNode* tree, bool* hasTree) {
     try {
         giac::gen approx = giac::numos_evalf(exact, ctx);
         if (giac::is_undef(approx) || !finiteDoubles(approx)) return;
+        // Nor a list or a matrix in which an entry has no decimal.
+        int approxBudget = kTreeNodeBudget, exactBudget = kTreeNodeBudget;
+        if (containsUndef(approx, 0, approxBudget) && !containsUndef(exact, 0, exactBudget)) return;
         if (real) approx = asPowers(approx);
         const PrintDigits digits(ctx);
         std::string printed = approx.print(ctx);
@@ -2783,6 +2791,28 @@ bool containsUndef(const giac::gen& g, int depth, int& budget) {
     }
 }
 
+// A number of about 10^150 or more. ksolve.cc drops a root without a word when the square
+// of one overflows a double, from 10^155: sqrt(x^2+10^200) = x+1 has one. The limit is a
+// margin below that.
+bool containsUnsquarable(const giac::gen& g, int depth, int& budget) {
+    if (depth > 64 || --budget < 0) return true;
+    switch (g.type) {
+        case giac::_ZINT:
+            return mpz_sizeinbase(*g._ZINTptr, 2) > 500;
+        case giac::_FRAC:
+            return containsUnsquarable(g._FRACptr->num, depth + 1, budget) ||
+                   containsUnsquarable(g._FRACptr->den, depth + 1, budget);
+        case giac::_VECT:
+            for (const auto& child : *g._VECTptr)
+                if (containsUnsquarable(child, depth + 1, budget)) return true;
+            return false;
+        case giac::_SYMB:
+            return containsUnsquarable(g._SYMBptr->feuille, depth + 1, budget);
+        default:
+            return false;
+    }
+}
+
 bool containsSolveCall(const giac::gen& g, int depth, int& budget) {
     if (depth > 64 || --budget < 0) return true;
     if (g.type == giac::_SYMB) {
@@ -3470,7 +3500,7 @@ StructuredSolveResult runStructuredSolve(
         giac::complex_mode(policy == SolveDomainPolicy::RealAndComplex, ctx);
         giac::angle_radian(true, ctx);
         giac::vecteur raw;
-        bool searched = false;
+        bool searched = false, unsquarable = false;
         try {
             if (equationGens.size() == 1 && variables.size() == 1) {
                 // TUTOR-ENGINE-01 probe: this vendored direct solve entry can
@@ -3497,6 +3527,9 @@ StructuredSolveResult runStructuredSolve(
                 // Keep authored equations above for domain/candidate validation
                 // and never use tutor answers here.
                 const giac::gen solveInput=giac::equal2diff(canonical);
+                int sizeBudget = kSolveWalkBudget;
+                unsquarable = !(isPolynomial(left) && isPolynomial(right)) &&
+                              containsUnsquarable(solveInput, 0, sizeBudget);
                 raw = giac::solve(solveInput, variables.front(),
                                   policy == SolveDomainPolicy::RealAndComplex ? 1 : 0,
                                   ctx);
@@ -3552,7 +3585,7 @@ StructuredSolveResult runStructuredSolve(
         // ksolve.cc prints this when it could not isolate the variable.
         searched = searched || result.diagnostic.find("switching to approx") != std::string::npos;
         const bool conditional = dependsOnNames(equationGens, variables, ctx);
-        searched = searched || conditional;
+        searched = searched || conditional || unsquarable;
         if (searched && result.coverage == SolveCoverage::Finite)
             result.coverage = SolveCoverage::Searched;
 
@@ -4002,7 +4035,12 @@ std::optional<double> GiacEngine::realNumber(const std::string& exactText, vpam:
         const giac::gen parsed(exactText, _state->ctx);
         giac::gen value = withDoubles(parsed, _state->ctx);
         if (value.type != giac::_DOUBLE_ && !exactNumberTooLarge(parsed, _state->ctx))
-            value = giac::numos_evalf(parsed.eval(giac::eval_level(_state->ctx), _state->ctx), _state->ctx);
+        {
+            const giac::gen exact = parsed.eval(giac::eval_level(_state->ctx), _state->ctx);
+            value = giac::numos_evalf(exact, _state->ctx);
+            // 0 is the double nearest to e^-1000; a stored value or a point needs one.
+            if (value.type != giac::_DOUBLE_ && giac::numos_vanishes(exact, _state->ctx)) return 0.0;
+        }
         if (value.type == giac::_DOUBLE_ && std::isfinite(value._DOUBLE_val)) return value._DOUBLE_val;
     } catch (...) {
     }

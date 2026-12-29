@@ -2176,6 +2176,99 @@ void eighthTurns() {
     check(radians == "-sqrt(2)*cos(10-pi/4)", "radians stay: " + radians);   // the cosine is negative
 }
 
+// 10^308 has 1024 bits and has a double since mpz_get_d() takes it. x^2 has none at the root
+// 5*10^307, and ksolve.cc drops the root, as it does for constants from 10^155. Until that
+// is repaired there, "no solution" must not be called complete.
+void rootAtTheEndOfDoubles() {
+    for (const auto& [left, right] : std::vector<std::pair<const char*, const char*>>{
+             {"sqrt(x^2+10^308)", "x+1"},
+             {"x+1", "sqrt(x^2+10^308)"},
+             {"sqrt(x^2+10^308)-x", "1"}}) {
+        const auto result = run(SolveOp{{{ex(left), ex(right)}}, {"x"}}, context(Angle::RAD));
+        const auto* set = std::get_if<RootSet>(&result.payload);
+        check(!set || set->kind != SolutionSetKind::NoSolution || result.completeness != Completeness::Complete,
+              std::string("x = (10^308-1)/2 solves ") + left + " = " + right + told(result));
+    }
+}
+
+// A part below the range of a double (sin(10^-400)) was taken for an exact zero, so its
+// product with a part over the range was 0. No number is allowed, a wrong one is not.
+void vanishedParts() {
+    for (const auto& [text, value] : std::vector<std::pair<const char*, double>>{
+             {"10^400*sin(10^(-400))", 1.0},
+             {"10^400*sin(10^(-400))+1", 2.0},
+             {"1/(1+10^400*sin(10^(-400)))", 0.5},
+             {"sqrt(3+10^400*sin(10^(-400)))", 2.0},
+             {"10^400*e^(-1000)", 5.07595889754946e-35},
+             {"(10^400+1)*e^(-921)", 1.03462309152716},
+             {"10^400*ln(1+10^(-200))", 1.0e200},
+             {"10^400*acos(1-10^(-400))", 1.4142135623731e200},
+             {"10^309*sin(10^(-330))", 1.0e-21},
+             {"sqrt(10^400+2*10^200+5)-10^200", 1.0},
+             // Such a term is not nothing beside a huge factor, or where the rest cancels.
+             {"1+10^400*e^(-1000)", 1.0},
+             {"(1+e^(-1000)-1)*10^400", 5.07595889754946e-35}}) {
+        const auto result = GiacEngine::instance().evaluateStructured(text, true, Angle::RAD);
+        const std::string& shown = result.base.approximateText;
+        check(shown.empty() || std::fabs(std::strtod(shown.c_str(), nullptr) - value) <= 1e-9 * value,
+              std::string("a vanished part ") + text + ": " + shown);
+        const auto number = GiacEngine::instance().realNumber(text, Angle::RAD);
+        check(!number || std::fabs(*number - value) <= 1e-9 * value,
+              std::string("a vanished part as a real number ") + text + ": " + std::to_string(number.value_or(0)));
+    }
+}
+
+// Parts which are tiny but no 0 keep their value: Giac's is_zero() is true of 1e-200, and
+// a function of a tiny argument needs no second calculation.
+void tinyParts() {
+    for (const auto& [text, value] : std::vector<std::pair<const char*, double>>{
+             {"10^300*sin(10^(-200))^2", 1.0e-100},
+             {"sin(10^(-200))^2*10^300", 1.0e-100},
+             {"cos(10^(-400))", 1.0},
+             {"sin(1/(10^309+1))*2", 2.0e-309},
+             {"sin(21/10^310)*10^310", 21.0}}) {
+        const auto number = GiacEngine::instance().realNumber(text, Angle::RAD);
+        check(number && std::fabs(*number - value) <= 1e-9 * value,
+              std::string("a tiny part ") + text + ": " + std::to_string(number.value_or(0)));
+    }
+    // A term below the range for certain changes no digit of a sum.
+    for (const auto& [text, shown] : std::vector<std::pair<const char*, const char*>>{
+             {"1+e^(-1000)", "1.0"},
+             {"1/(1+e^(-1000))", "1.0"},
+             {"2-e^(-1000)", "2.0"},
+             {"1+1/cosh(1000)", "1.0"}}) {
+        const auto result = GiacEngine::instance().evaluateStructured(text, true, Angle::RAD);
+        check(result.base.approximateText == shown,
+              std::string("a term below the range ") + text + ": " + result.base.approximateText);
+    }
+}
+
+// The same term with a factor, as an integral from 0 to 1000 gives it, is as far below the
+// range. Before the repair these had a decimal; a list must not show "undef" for such a part.
+void tinyTermsWithFactors() {
+    for (const auto& [text, shown] : std::vector<std::pair<const char*, const char*>>{
+             {"1+2*e^(-1000)", "1.0"},
+             {"1-801*e^(-800)", "1.0"},
+             {"1+e^(-1000)*pi", "1.0"},
+             {"5+3/e^(800)", "5.0"},
+             {"int(x*e^(-x),x,0,1000)", "1.0"},
+             {"ln(2+3*e^(-800))", "0.69314718056"},
+             {"int(x^2*e^(-x),x,0,1000)", "2.0"},
+             {"int(e^(-x)*sin(x),x,0,1000)", "0.5"}}) {
+        const auto result = GiacEngine::instance().evaluateStructured(text, true, Angle::RAD);
+        check(result.base.approximateText == shown,
+              std::string("a term below the range with a factor ") + text + ": " + result.base.approximateText);
+    }
+    const auto list = GiacEngine::instance().evaluateStructured("[1.0,e^(-1000)]", true, Angle::RAD);
+    check(list.base.approximateText.find("undef") == std::string::npos,
+          std::string("a list with a part below the range: ") + list.base.approximateText);
+    // Pol(1, e^-1000) is r = 1, theta = 0 to every digit shown.
+    const auto polar = run(EvaluateOp{ex("Pol(1,e^(-1000))")}, context(Angle::RAD));
+    check(std::get_if<Values>(&polar.payload) != nullptr, "Pol(1,e^(-1000)) is refused" + told(polar));
+    const auto rectangular = run(EvaluateOp{ex("Rec(5,10^(-400))")}, context(Angle::RAD));
+    check(std::get_if<Values>(&rectangular.payload) != nullptr, "Rec(5,10^(-400)) is refused" + told(rectangular));
+}
+
 }  // namespace
 
 int main() {
@@ -2188,6 +2281,10 @@ int main() {
         evaluation();
         variables();
         longFractions();
+        vanishedParts();
+        tinyParts();
+        tinyTermsWithFactors();
+        rootAtTheEndOfDoubles();
         eighthTurns();
         lostValues();
         sampledNames();

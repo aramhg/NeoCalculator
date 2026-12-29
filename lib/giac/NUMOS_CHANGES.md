@@ -480,6 +480,9 @@ one a complex nested radical did not end. Tests: `complexNestedRadical()`,
 - `gmp_replacements.h`: `mpz_get_d()` takes 1024 bits, not 1023: `10^308` has 1024.
 - `kifactor.cc`, `pfacprem()`: from 2^1023 on no square is looked for, as before the
   change above. Else `sqrt(27*10^313-5)/sqrt(25)` became a decimal and lost its root.
+- `numos_lost` counts the parts that left the range. After one, a sum, product, quotient,
+  power or root which cannot be calculated again is undefined, not the number that doubles
+  gave: `10^400*sin(10^-400)+1` was 1. A function keeps its value: `cos(10^-400)` is 1.
 - `src/math/giac/GiacEngine.cpp` uses these functions for approximations and real numbers.
 
 Known limits:
@@ -493,6 +496,14 @@ Known limits:
 - Some calculations with such numbers take about 30 s in `simplify()`, where they crashed
   before. Giac cannot be interrupted.
 - `1.5*10^400/10^399` is "too large", `e^1000/(10^400+1)` has no approximation.
+- A sum keeps its value beside a term that is below the range for certain, as
+  `1+2*e^(-1000)`: `numos_vanishes()` bounds its size through products, quotients, powers,
+  roots, `abs`, `exp`, `cosh`, `sin`, `cos` and `atan`. A term is left out when its
+  bound is 100 bits below the largest of the others. `realNumber()` of such a value is 0.
+  `x*e^(-1000)` and `e^(-1000)` have no decimal, nor has a list with such an entry.
+- `ksolve.cc` drops a root whose residual overflows: `sqrt(x^2+10^308)=x+1` has no root
+  in the answer, nor with any constant from about 10^155. `GiacEngine.cpp` does not call
+  such a result complete.
 - Giac 2.1.0 has the same `evalf_FRAC()` and no fix for this.
 
 Tests: `longFractions()` in `tests/s31/giac_service_test.cpp`.
