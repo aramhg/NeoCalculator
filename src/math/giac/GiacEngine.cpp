@@ -3694,6 +3694,11 @@ StructuredSolveResult runStructuredSolve(
             }
             result.groups.push_back(std::move(group));
         }
+        // rootof() can stand for a number that is not the root: 1/sqrt(x-10^6*sqrt(3)) =
+        // 1/sqrt(c) gave one near 10^47, not real, and "no solution" was called complete.
+        if (dropped && result.groups.empty() && result.coverage == SolveCoverage::Finite &&
+            !giac::lop(giac::gen(raw, giac::_LIST__VECT), giac::at_rootof).empty())
+            result.coverage = SolveCoverage::Searched;
         // The text of the answer does not name what was dropped from it.
         if (dropped) {
             result.rawExactText = "list[";

@@ -2334,7 +2334,11 @@ namespace giac {
     if (known==NUMOS_NEVER || (known==NUMOS_KNOWN && !box.zero()))
       return false;
     if (lvarfracpow(there).size()<=6){
-      const numos_known simpler=at.find(at.number()?ratnormal(e,contextptr):recursive_normal(there,contextptr),isreal && at.number(),box,0);
+      const gen form=at.number()?ratnormal(e,contextptr):recursive_normal(there,contextptr);
+      // NumOS: a form with a decimal that was not there says nothing: recursive_normal() makes
+      // one of sqrt(500000000001^2*pi^2), and its terms cancel.
+      const numos_known simpler=has_num_coeff(form) && !has_num_coeff(at.number()?e:there)?NUMOS_UNKNOWN:
+	at.find(form,isreal && at.number(),box,0);
       if (simpler==NUMOS_NEVER || (simpler==NUMOS_KNOWN && !box.zero()))
 	return false;
       if (simpler==NUMOS_KNOWN)

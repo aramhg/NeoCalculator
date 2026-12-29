@@ -12,11 +12,21 @@
 #include "math/api/MathApi.h"
 #include "math/giac/GiacEngine.h"
 
+// Giac's headers, as numos_giac is built: they use these two without including them.
+#include <libintl.h>
+#include <unistd.h>
+#include "config.h"
+#include "gen.h"
+#include "identificateur.h"
+#include "solve.h"
+#include "usual.h"
+
 #include <chrono>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -521,6 +531,18 @@ void rootsBesideNames() {
     }
 }
 
+// The same read in lvarfracpow(): the first word of a name stood for its function. Here it is
+// made that of surd(), so the crash does not wait for chance.
+void nameIsNoRoot() {
+    giac::gen name{giac::identificateur("t")};
+    int*& word = name._IDNTptr->ref_count;
+    int* const saved = word;
+    std::memcpy(&word, giac::at_surd, sizeof word);
+    const bool none = giac::lvarfracpow(name).empty();
+    word = saved;
+    check(none, "a name is no fractional power");
+}
+
 // factor() refused a product whose rootof() doubles cannot evaluate, and solve() did not end.
 // Each has a root: a root, or an answer that is not complete, or an error.
 void rootsAfterElimination() {
@@ -564,6 +586,25 @@ void complexNestedRadical() {
               "answered: " + left);
     }
     check(std::chrono::steady_clock::now() - start < std::chrono::seconds(120), "complex nested radicals end");
+}
+
+// Each has a root, the left side there is the right one. "No solution" was called complete.
+void rootsNotToBeDenied() {
+    const auto solve = [](const std::string& left, const std::string& right) {
+        return engine().solveStructured({left, right}, "x", SolveDomainPolicy::RealOnly, vpam::AngleMode::RAD);
+    };
+    // The elimination finds nothing, or rootof() stands for a wrong number.
+    for (const auto& [left, right] : std::vector<std::pair<std::string, std::string>>{
+             {"x+(x+3*sqrt(5))^(1/3)", "10^12*sqrt(5)+5+((10^12*sqrt(5)+5)+3*sqrt(5))^(1/3)"},
+             {"1/sqrt(x-10^6*sqrt(3))", "1/sqrt((10^24*sqrt(3)+1)-10^6*sqrt(3))"}}) {
+        const auto r = solve(left, right);
+        check(r.status != MathEngineStatus::Ok || r.setKind != SolutionSetKind::NoSolution ||
+                  r.coverage != SolveCoverage::Finite,
+              "no solution is not complete: " + left);
+    }
+    // The form made to test them had sqrt(c*pi^2) as a decimal.
+    const auto both = solve("x^2+10^12*pi*x", "(sqrt(2)+pi)^2+10^12*pi*(sqrt(2)+pi)");
+    check(both.status == MathEngineStatus::Ok && both.groups.size() == 2, "both roots: " + both.rawExactText);
 }
 
 void angles() {
@@ -1031,8 +1072,10 @@ int main() {
     crashesBecomeAnswers();
     negativeNestedRoots();
     multipleRootsBesideParameters();
+    rootsNotToBeDenied();
     distinctRootsQa();
     rootsBesideNames();
+    nameIsNoRoot();
     rootsAfterElimination();
     shiftedRadicalQa();
     complexNestedRadical();

@@ -384,7 +384,8 @@ Test: `multipleRootsBesideParameters()` in `tests/s31/giac_contract_test.cpp`.
 `lvarfracpow()` and `in_solve()` read the function of every variable found, also of a name such
 as `x`: stray memory, and a segfault once in some hundred runs. Test: `rootsBesideNames()` in
 `tests/s31/giac_contract_test.cpp` runs both places. The crash depends on the memory layout, so
-the test passes without the guard too.
+that test passes without the guard too; `nameIsNoRoot()` there makes it certain for
+`lvarfracpow()`.
 
 ## The factor check and `rootof()` (`ksym2poly.cc`, `ksolve.cc`)
 
@@ -398,3 +399,9 @@ elimination finds nothing with irrational constants. Test: `rootsAfterEliminatio
 In `solve`, `ext_factor()` merges the extensions in the old order (`kgausspol.cc`): in the new
 one a complex nested radical did not end. Tests: `complexNestedRadical()`,
 `shiftedRadicalQa()`.
+
+- `ksolve.cc`, solve: a form made to test a root that has a decimal which the equation did not have
+  refutes nothing. `recursive_normal()` made one of `sqrt(500000000001^2*pi^2)`, its terms
+  cancelled, and a root was dropped. In `GiacEngine.cpp`, "no solution" after dropped `rootof()`
+  candidates is not called complete. Test: `rootsNotToBeDenied()` in
+  `tests/s31/giac_contract_test.cpp`.
