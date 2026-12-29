@@ -2078,6 +2078,104 @@ void rootsBesideParameters() {
     }
 }
 
+// A fraction whose value fits a double though its parts do not, in Ans and in functions.
+void longFractions() {
+    const std::string zeros(399, '0');
+    auto with = context();
+    with.variables.values = {stored(vpam::VAR_ANS, "0.0", 10.0)};
+    with.variables.values[0].exactText = "1" + zeros + "1/1" + zeros;   // 10 + 10^-399
+    const auto root = run(EvaluateOp{ex("sqrt(Ans)")}, with);
+    const auto* v = std::get_if<Values>(&root.payload);
+    check(v && v->items[0].approximateText == "3.16227766017",
+          "S1-LONG-ROOT: sqrt(10+10^-399) is 3.162..., not " + (v ? v->items[0].approximateText : told(root)));
+    const auto polar = run(EvaluateOp{ex("Pol(Ans,1)")}, with);
+    check(polar.diagnostics.code != MathErrorCode::InvalidDomain,
+          "S1-LONG-POL: 10+10^-399 is a real number" + told(polar));
+
+    // The expected values were calculated with 1300 digits. "" is a value over the range.
+    for (const auto& [text, expected] : std::vector<std::pair<const char*, const char*>>{
+             {"sqrt(10^400+1)/10^200", "1.0"},
+             {"-(10^400+1)/10^399", "-10.0"},
+             {"sqrt(2)*10^308/(10^309+1)", "0.141421356237"},
+             {"sqrt(2)*10^300/(10^320+1)", "1.41421356237e-20"},   // not through 1e-320, which has 4 digits
+             {"sqrt(2)/10^309", "1.41421356237e-309"},
+             {"1/10^400", "0.0"},
+             {"5+sqrt(2)*10^308/(10^309+1)", "5.14142135624"},
+             {"(10^400+1)^(1/3)/10^133", "2.15443469003"},
+             {"sqrt(3*10^401+1)-sqrt(10^401)", "2.31494791488e+200"},
+             {"ln(2)*(10^400+1)/10^399", "6.9314718056"},
+             {"ln(10^400+1)", "921.034037198"},
+             {"sin((10^400+1)/10^399)", "-0.544021110889"},
+             {"(10^310+1)^(1/3)", "2.15443469003e+103"},   // crashed for 10^309+1
+             {"(10^309+1)^(1/3)", "1e+103"},
+             {"3*ln(10)*(ln(7*10^399)+6)", "6401.26044102"},   // crashed as well
+             // A root over the range times a small one: repairing Giac's choice of the sign once
+             // turned these negative.
+             {"sqrt(17*10^309+1)*sqrt(2)", "1.84390889146e+155"},
+             {"sqrt(17*10^309+1)*sqrt(3)", "2.25831795813e+155"},
+             {"sqrt(10^400+3)/sqrt(29)", "1.85695338177e+199"},
+             {"sqrt(10^400+3)*sqrt(29)", "5.38516480713e+200"},
+             {"sqrt(7*10^320+1)*sqrt(6)", "6.48074069841e+160"},
+             {"sqrt(10^400+1-10^308)/sqrt(12)", "2.88675134595e+199"},
+             {"-sqrt(10^400+3)/sqrt(29)", "-1.85695338177e+199"},   // simplify() lost the sign
+             {"10^308", "1e+308"},
+             {"10^400", ""},
+             {"-sqrt(10^800+1)", ""}}) {
+        const auto result = run(EvaluateOp{ex(text)}, context(Angle::RAD));
+        const auto* values = std::get_if<Values>(&result.payload);
+        check(values && values->items[0].approximateText == expected,
+              std::string("long fraction ") + text + ": " + (values ? values->items[0].approximateText : told(result)));
+        const auto number = GiacEngine::instance().realNumber(values ? values->items[0].exactText : "", Angle::RAD);
+        const double value = std::strtod(expected, nullptr);
+        check(*expected ? number && std::fabs(*number - value) <= 1e-11 * std::fabs(value) : !number,
+              std::string("long fraction as a real number ") + text);
+    }
+    // realNumber() reads the text as written, where a difference is not a sum.
+    for (const auto& [text, value] : std::vector<std::pair<const char*, double>>{
+             {"(10^400-5)/10^399", 10.0}, {"sqrt(10^400-5)", 1e200}}) {
+        const auto number = GiacEngine::instance().realNumber(text, Angle::RAD);
+        check(number && std::fabs(*number - value) <= 1e-11 * value, std::string("long difference ") + text);
+    }
+    const auto list = GiacEngine::instance().evaluateStructured("[-sqrt(10^400+3)/sqrt(29),1]", true, Angle::RAD);
+    check(list.base.approximateText == "[-1.85695338177e+199, 1.0]", "a sign in a list: " + list.base.approximateText);
+    // Without small factors this number is a square in doubles; it has no double itself.
+    const auto square = run(EvaluateOp{ex("sqrt(27*10^313-5)/sqrt(25)")}, context(Angle::RAD));
+    const auto* kept = std::get_if<Values>(&square.payload);
+    check(kept && kept->items[0].exactText.rfind("sqrt(", 0) == 0, "a root over the range stays exact" + told(square));
+    // The simplifier took other roads with the new values: 5 s and 0.25 s in place of 5 ms.
+    for (const char* text : {"(22+pi+10^401)*sqrt(sqrt(3))/5", "(2+pi+10^200)*sqrt(sqrt(3))/5"}) {
+        const auto began = std::chrono::steady_clock::now();
+        GiacEngine::instance().evaluateStructured(text, true, Angle::RAD);
+        check(std::chrono::steady_clock::now() - began < std::chrono::milliseconds(150),
+              std::string("a huge sum beside nested roots is fast: ") + text);
+    }
+    // Each sin doubled the time: 16 took 30 ms, and 40 would never end.
+    std::string nested = "10^400";
+    for (int i = 0; i < 20; ++i) nested = "sin(1+" + nested + ")";
+    const auto start = std::chrono::steady_clock::now();
+    GiacEngine::instance().realNumber(nested, Angle::RAD);
+    check(std::chrono::steady_clock::now() - start < std::chrono::seconds(1), "a nested number over the range ends");
+}
+
+// The pi/4 in two rules of Giac is an angle: 45 in degrees.
+void eighthTurns() {
+    const auto exact = [](const char* text, Angle angle) {
+        const auto result = run(EvaluateOp{ex(text)}, context(angle));
+        const auto* values = std::get_if<Values>(&result.payload);
+        return values ? values->items[0].exactText : told(result);
+    };
+    for (const auto& [text, expected] : std::vector<std::pair<const char*, const char*>>{
+             {"sqrt(1+sin(20))", "sqrt(2)*cos(35)"},
+             {"sqrt(1-sin(20))", "sqrt(2)*sin(35)"},
+             {"atan((1+tan(10))/(1-tan(10)))", "55"},
+             {"atan((tan(10)-1)/(tan(10)+1))", "-35"}}) {
+        const std::string got = exact(text, Angle::DEG);
+        check(got == expected, std::string("in degrees ") + text + " is " + expected + ", not " + got);
+    }
+    const std::string radians = exact("sqrt(1+sin(20))", Angle::RAD);
+    check(radians == "-sqrt(2)*cos(10-pi/4)", "radians stay: " + radians);   // the cosine is negative
+}
+
 }  // namespace
 
 int main() {
@@ -2089,6 +2187,8 @@ int main() {
         g_run = &running;
         evaluation();
         variables();
+        longFractions();
+        eighthTurns();
         lostValues();
         sampledNames();
         nestedDeeply();

@@ -646,7 +646,8 @@ namespace giac {
       double nf=evalf_double(n,1,contextptr)._DOUBLE_val;
       nf=std::sqrt(nf);
       gen n2=_round(nf,contextptr);
-      if (n2*n2==n){
+      // NumOS: from 1024 bits on no square, as before mpz_get_d() took 1024: it loses the root
+      if (n2*n2==n && is_strictly_greater(pow(plus_two,1023),n,contextptr)){
 	u.push_back(n2);
 	u.push_back(2);	
       }

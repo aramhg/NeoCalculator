@@ -857,11 +857,90 @@ void simplifyWithoutEnd() {
 }
 
 // sqrt(1+sin(t)) = sqrt(2)*|cos(t/2-pi/4)|: pi/4 is in radians there and t in degrees.
+// atan((1+tan(t))/(1-tan(t))) = atan(tan(pi/4+t)) has the same pi/4.
 void halfAngleInDegrees() {
     values({{"sqrt(1+sin(20))", 1.15845593067913840822L, "", Angle::DEG, false},
             {"sqrt(1-sin(20))", 0.81115957534527771051L, "", Angle::DEG, false},
             {"sqrt(1+sin(20))", 1.15845593067913840822L, "", Angle::DEG},
-            {"sqrt(1+cos(60))", 1.22474487139158904910L, "", Angle::DEG, false}});
+            {"sqrt(1+cos(60))", 1.22474487139158904910L, "", Angle::DEG, false},
+            {"sqrt(3-3*sin(200))", 2.00650453026636231L, "", Angle::DEG, false},
+            {"sqrt(1/2+sin(20)/2)", 0.81915204428899178L, "", Angle::DEG},
+            {"atan((1+tan(10))/(1-tan(10)))", 55.0L, "", Angle::DEG, false},
+            {"atan((tan(70)+1)/(tan(70)-1))", 65.0L, "", Angle::DEG, false},
+            {"atan((tan(10)-1)/(tan(10)+1))", -35.0L, "", Angle::DEG},
+            {"atan((1+tan(1/10))/(1-tan(1/10)))", 0.88539816339744831L, "", Angle::RAD, false},
+            {"sqrt(1+sin(1/3))", 1.15203936425634008982L, "", Angle::RAD, false}});
+    // With the unknown in the angle: sqrt(1+sin(x)) = 1 at x = 0 and 180.
+    judge({{"sqrt(1+sin(x))", "1", repeated({{0, 180}}), Angle::DEG},
+           {"atan((1+tan(x))/(1-tan(x)))", "55", repeated({{10, 180}}), Angle::DEG}});
+}
+
+// im(ln(f)) is in radians in degrees too. It was 180*(floats)/pi, and simplify() did not end.
+void argumentOfLogInDegrees() {
+    const std::vector<std::pair<const char*, double>> all = {
+        {"subst(im(ln(x)),x=-2)", 3.141592653589793},
+        {"subst(im(ln(x)),x=3)", 0.0},
+        {"subst(abs(ln(x)+1),x=-2)", 3.568802568947665},
+        {"subst(im(ln(sqrt(x))),x=-4)", 1.5707963267948966},
+        {"subst(im(ln(x*x)),x=-2)", 0.0},
+        {"arg(-2)", 180.0},
+        {"subst(simplify(sqrt(ln(x)^2/(ln(x)^2+1))),x=3)", 0.7395172482756841},
+        {"subst(simplify(sqrt(1-1/(1+ln(x)^2))),x=3)", 0.7395172482756841}};
+    for (const auto& one : all)
+        inCopy(one.first, [&] {
+            const auto r = GiacEngine::instance().evaluate(one.first, Angle::DEG);
+            const std::string& shown = r.approximateText.empty() ? r.exactText : r.approximateText;
+            check(same(std::strtod(shown.c_str(), nullptr), one.second),
+                  std::string(one.first) + " in degrees: " + r.exactText.substr(0, 80) + " ~" + shown);
+        });
+}
+
+// tsimplify() gave undef for forms that have a value: then simplify() answers with the input.
+void simplifyKeepsDefinedInput() {
+    struct Case { const char* text; double value; };
+    const Case values[] = {{"subst(simplify(abs(ln(pi*x)+1)),x=3)", 3.243342174517509},
+                           {"subst(simplify(abs(ln(pi*x)+1)),x=-3)", 4.515403953368217},
+                           {"subst(simplify([abs(ln(pi*x)+1),x+x])[0],x=-3)", 4.515403953368217},
+                           {"subst(simplify([x+x,abs(ln(pi*x)+1)])[0],x=-3)", -6.0},
+                           {"subst(left(simplify(abs(ln(pi*x)+1)=x+x)),x=-3)", 4.515403953368217},
+                           {"subst(right(simplify(x+x=abs(ln(pi*x)+1))),x=-3)", 4.515403953368217}};
+    for (const Angle angle : {Angle::RAD, Angle::DEG}) {
+        for (const auto& one : values)
+            inCopy(one.text, [&] {
+                const auto r = GiacEngine::instance().evaluate(one.text, angle);
+                const std::string& shown = r.approximateText.empty() ? r.exactText : r.approximateText;
+                check(same(std::strtod(shown.c_str(), nullptr), one.value),
+                      std::string(one.text) + ": " + r.exactText.substr(0, 80) + " ~" + shown);
+            });
+        // These have no value: a zero that does not look so divides.
+        for (const std::string text : {"simplify(0/0)", "simplify((sqrt(8)-2*sqrt(2))/(sqrt(12)-2*sqrt(3)))",
+                                       "simplify(abs(ln(pi*x)+1)+0/0)",
+                                       "simplify([abs(ln(pi*x)+1),(sqrt(8)-2*sqrt(2))/(sqrt(12)-2*sqrt(3))])"})
+            inCopy(text, [&] {
+                const auto r = GiacEngine::instance().evaluate(text.c_str(), angle);
+                check(!r.ok(), text + ": " + r.exactText.substr(0, 80) + ", not refused");
+            });
+    }
+}
+
+// A series that cancels to nothing is also read by the logarithm: the program ends.
+void logOfEmptySeries() {
+    for (const char* text : {"limit(ln(floor(x)-1),x,1,1)", "limit(ln((floor(x)-1)^2),x,1,1)",
+                             "limit((floor(x)-1)^x,x,1,1)", "limit(ln(floor(1/x)),x,+infinity)",
+                             "series(ln(abs(x-1)-(x-1)),x=1,4,1)"})
+        inCopy(text, [text] { GiacEngine::instance().evaluate(text, Angle::RAD); });
+}
+
+// ln(0) has no series. A failed expansion made a term 0, or left only the order term.
+void failedExpansion() {
+    for (const char* text : {"series(exp(x)*ln(floor(1/x)),x=+infinity,3)",
+                             "series(exp(-x)*ln(floor(1/x)),x=+infinity,3)",
+                             "series(ln(abs(floor(x)-1)),x=1,3,1)", "series(ln(ln(floor(x)-1)),x=1,3,1)",
+                             "series(ln(ln(floor(1/x))),x=+infinity,3)"})
+        inCopy(text, [text] {
+            const auto r = GiacEngine::instance().evaluate(text, Angle::RAD);
+            check(!r.ok(), std::string("no series of ln(0): ") + text + " = " + r.exactText);
+        });
 }
 
 // numos_bounds::power(): a square root of a part on both sides of 0 is taken as real, also where
@@ -1176,6 +1255,10 @@ int main(int argc, char** argv) {
     group("\"no roots\" beside parameters", noRootsBesideParameters);
     group("a factorization that is not the input", factorsBesideParameters);
     group("transforms beside parameters", transformsBesideParameters);
+    group("im(ln(x)) in degrees", argumentOfLogInDegrees);
+    group("simplify() has no undef for a defined input", simplifyKeepsDefinedInput);
+    group("a logarithm of a series that cancels to nothing", logOfEmptySeries);
+    group("a failed expansion taken for a value", failedExpansion);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("odd roots of negative numbers", oddRoots);

@@ -461,3 +461,113 @@ one a complex nested radical did not end. Tests: `complexNestedRadical()`,
   cancelled, and a root was dropped. In `GiacEngine.cpp`, "no solution" after dropped `rootof()`
   candidates is not called complete. Test: `rootsNotToBeDenied()` in
   `tests/s31/giac_contract_test.cpp`.
+
+## Values whose parts exceed DBL_MAX (`kgen.cc`, `gen.h`, `ksubst.cc`, `kusual.cc`, `kifactor.cc`, `gmp_replacements.h`)
+
+`sqrt(10^400+1)/10^200` is 1 but was shown as `oo`: a part had no double.
+
+- `kgen.cc`, `gen.h`: `numos_evalf(g)` is `evalf` in which a value that came out as 0,
+  infinity, undefined or subnormal is calculated again as `m*2^e` (sums, differences,
+  products, quotients, powers, roots, `ln`, negation, complex numbers). One hook in
+  `gen::evalf`, active only under `numos_evalf()`: with these values in every `evalf` the
+  simplifier factored over algebraic extensions, `(22+pi+10^401)*sqrt(sqrt(3))/5` took 5 s
+  in place of 5 ms. Sums whose terms cancel over 12 bits are left alone, results below
+  `DBL_MIN/256` become 0, more than 4 nested repairs stop (each level doubled the time).
+- `ksubst.cc`, `branch_evalf()`: uses `numos_evalf()`. For `3*ln(10)*(ln(7*10^399)+6)` it
+  was nan, and `int(nan)` ended in a crash.
+- `kusual.cc`, `zint2simpldoublpos()`: a square that `pfacprem()` found with doubles is
+  dropped when the number has no double. `(10^309+1)^(1/3)` crashed.
+- `gmp_replacements.h`: `mpz_get_d()` takes 1024 bits, not 1023: `10^308` has 1024.
+- `kifactor.cc`, `pfacprem()`: from 2^1023 on no square is looked for, as before the
+  change above. Else `sqrt(27*10^313-5)/sqrt(25)` became a decimal and lost its root.
+- `src/math/giac/GiacEngine.cpp` uses these functions for approximations and real numbers.
+
+Known limits:
+
+- Giac chooses the sign of some roots with doubles (`r2sym()` in `ksym2poly.cc`), and
+  `simplify()` gave `-sqrt(10^400+3)/sqrt(29)` a positive result. The value compared there,
+  `theta^2-(a+b)`, cancels 199 digits, so it is not repaired in Giac. Instead
+  `simplifiedSafely()` in `GiacEngine.cpp` compares both forms with `numos_evalf()` where its
+  `measure()` has no number, and keeps the input form if they differ: such a result is not
+  simplified. With a free name, `(-sqrt(10^400+3)/sqrt(29))*x`, the sign is still lost.
+- Some calculations with such numbers take about 30 s in `simplify()`, where they crashed
+  before. Giac cannot be interrupted.
+- `1.5*10^400/10^399` is "too large", `e^1000/(10^400+1)` has no approximation.
+- Giac 2.1.0 has the same `evalf_FRAC()` and no fix for this.
+
+Tests: `longFractions()` in `tests/s31/giac_service_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.
+
+## The eighth of a turn in degrees (`kusual.cc`)
+
+`sqrt()` writes `sqrt(a+a*sin(u))` as `sqrt(2a)*|cos(u/2-pi/4)|`, and `atan()` writes
+`atan((1+tan(u))/(1-tan(u)))` as `atan(tan(pi/4+u))`. Both took `pi/4` in radians also in
+degrees: `sqrt(1+sin(20))` was 1.39596 in place of 1.15846. `numos_eighth_turn()` gives it
+in the unit of the angle mode. Radians are unchanged.
+
+Known and not changed here: in degrees Giac also mixes units when it goes between complex
+exponentials, hyperbolic functions, logarithms and `sin`/`cos`: `cosh(i*sqrt(2))`,
+`re(e^(i*sqrt(2)))`, `re((-2)^sqrt(2))` and `im(ln(1+i))` are wrong. Its commands
+`acos2atan`, `shift_phase` and `ataninv2atan`, which the calculator does not call, add
+`pi/2` in radians too.
+
+Tests: `halfAngleInDegrees()` in `tests/s31/giac_stage3_test.cpp` and `eighthTurns()` in
+`tests/s31/giac_service_test.cpp`. GPL-3.0-or-later provenance is unchanged.
+
+## Truncating an empty series (`kseries.cc`)
+
+`ptruncate()` read the first term of a series that had none: its test was "truncation is
+on, or the series is empty". A series is empty when its terms cancel to exactly 0, and
+its square or higher power ended the program with a null pointer: `limit((floor(x)-1)^2,
+x,1,1)`, and in radians `simplify()`, `int()` and `solve()` of
+`sqrt(1-1/(1+atan((1+x)/(1-x))^2))`. Giac 2.1.0 has the same repair; 1.4.9 does not.
+
+Test: `emptySeries()` in `tests/s31/giac_contract_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.
+
+## A logarithm of an empty series (`kseries.cc`)
+
+The argument of `ln()` can cancel to exactly 0 beside the point: `floor(x)-1` right of 1,
+`floor(1/x)` at infinity. The `ln` branch of `series__SPOL1()` then read and erased the first
+term of an empty series, and the program ended. The expansion now fails, so `limit()` and
+`series()` give an error or stay undefined. Two places took such a failure for a value:
+
+- `mrv_lead_term()` rewrote a `ln` with the series of its argument when only the coefficient
+  was tested; the failed series `1*w^undef` passed. `series(ln(ln(floor(x)-1)),x=1,3,1)`
+  gave only the order term.
+- `sparse_poly12gen_expand()` did `return false`, which is the number 0, when a coefficient
+  had no expansion: `series(exp(x)*ln(floor(1/x)),x=+infinity,3)` was 0. It is an error now.
+
+Two more reads of a first term that need not exist are guarded: `pdiv()` when the division
+is exact, and the two-sided analytic branch of `in_limit()` when the series cancels to 0.
+
+Not changed: `limit()` of a product of `exp(-x)` and such a logarithm is still 0.
+
+Tests: `logOfEmptySeries()` and `failedExpansion()` in `tests/s31/giac_stage3_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.
+
+## `im(ln(f))` in degrees and grads (`kgen.cc`)
+
+`reim()` and `im()` took `im(ln(f))` from `arg(f)`, which answers in the angle unit. For a
+symbolic `f` it returned `180*(1.0-sign(f))*3.14...*0.5/pi`: 180 in place of pi for `f<0`,
+and floats on which `simplify(sqrt(ln(x)^2/(ln(x)^2+1)))` did not end. `numos_ln_im()` gives
+radians: `(1-sign(f))*pi/2` for a form that is real for real names, with the rules of `arg()`
+for a product and a rational power. Radians and `arg()` are unchanged.
+
+Not changed, and still in the angle unit with floats: `arg()` of a symbolic value, and
+`im(ln(f))` for any other `f`, such as `sqrt(x)-1`, `ln(x)` or a complex one.
+
+Tests: `argumentOfLogInDegrees()` in `tests/s31/giac_stage3_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.
+
+## No `undef` from `simplify()` for a defined input (`ksubst.cc`)
+
+`tsimplify()` can give `undef` for a form that has a value, for example
+`abs(ln(pi*x)+1)`. `_simplify()` then returns its input, one element or side at a time for a
+list or an equation. An input that itself has `undef`, or that divides by (or takes `ln` of) a
+subexpression that simplifies to 0, keeps `undef`; so does an interrupted calculation.
+Which forms are simplified, and how, is unchanged. The input returned is the evaluated one,
+so a wrong value of the evaluator, such as `abs(ln(ln(x))+1)` for a symbolic `x`, shows.
+
+Tests: `simplifyKeepsDefinedInput()` in `tests/s31/giac_stage3_test.cpp`.
+GPL-3.0-or-later provenance is unchanged.
