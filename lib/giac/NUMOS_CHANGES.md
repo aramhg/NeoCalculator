@@ -645,3 +645,8 @@ Tests: groups `nearConjugates`, `rootsBesideTheRealAxis`, `constantsThatCancel` 
   `proot` where they differ.
 - `numos_divisor_zero()`: a number at which a divisor of the equation is 0 is no root,
   `(x^2-3/pi)*(x+e^10)/sqrt(x^2-3/pi)=0`. Only for exact candidates.
+- Exact equations whose coefficients were rounded inside `solve` are no longer called complete
+  and keep their roots: a factorization that ends in decimals is not used;
+  `numos_quadratic()` takes the roots of such a quadratic as q/a and c/q; a composite polynomial
+  is rebuilt from the equation; `numos_shift()` moves roots that are close together and far from 0
+  beside 0 before the coefficients become doubles, `(x-10000)*(x-10001)*(x-10002)+pi/100`.

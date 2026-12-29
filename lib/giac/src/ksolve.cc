@@ -825,6 +825,69 @@ namespace giac {
     return real;
   }
 
+  // NumOS: rounded roots of an exact quadratic are what is left of a cancellation, and one
+  // of x^2+sqrt(10^20+1)*x+sqrt(3) was 0.0. The two roots are taken as decimals q/a and
+  // c/q, where nothing cancels; unproven, so the answer is not called complete. Not as
+  // expressions: simplify() of exp() of them does not end.
+  static void numos_quadratic(const gen & e,const identificateur & x,bool complexmode,vecteur & res,GIAC_CONTEXT){
+    *logptr(contextptr) << gettext("Rounding hides the roots of a quadratic, switching to approx. solutions") << "\n";
+    gen a,b,c;
+    if (!is_quadratic_wrt(e,x,a,b,c,contextptr))
+      return;
+    a=evalf_double(a,1,contextptr);
+    b=evalf_double(b,1,contextptr);
+    c=evalf_double(c,1,contextptr);
+    if (a.type<_DOUBLE_ || a.type>_CPLX || is_exactly_zero(a) || (b.type!=_DOUBLE_ && b.type!=_CPLX && b.type!=_INT_) || (c.type!=_DOUBLE_ && c.type!=_CPLX && c.type!=_INT_))
+      return;
+    gen delta=b*b-4*a*c;
+    if (!complexmode && delta.type==_DOUBLE_){
+      const gen square=b*b;
+      if (square.type==_DOUBLE_ && delta._DOUBLE_val<-1e-12*square._DOUBLE_val){ // no real root
+	res.clear();
+	return;
+      }
+      if (delta._DOUBLE_val<0) // rounding hides if there are two roots, one or none
+	delta=0;
+    }
+    const gen root=sqrt(delta,contextptr);
+    const gen q=-(is_greater(abs(b+root,contextptr),abs(b-root,contextptr),contextptr)?b+root:b-root)/2;
+    if (is_exactly_zero(q))
+      return;
+    res=makevecteur(q/a,c/q);
+  }
+
+  // NumOS: the size about which the roots of the polynomial are, at most
+  static double numos_radius(const vecteur & v,GIAC_CONTEXT){
+    double res=0,lead=0;
+    for (unsigned i=0;i<v.size();++i){
+      const gen g=evalf_double(abs(evalf(v[i],1,contextptr),contextptr),1,contextptr);
+      if (g.type!=_DOUBLE_ || !(g._DOUBLE_val<1e300) || (!i && g._DOUBLE_val==0))
+	return -1;
+      if (!i)
+	lead=g._DOUBLE_val;
+      else
+	res=std::max(res,std::pow(g._DOUBLE_val/lead,1.0/i));
+    }
+    return res;
+  }
+
+  // NumOS: roots near 10000 and 1 apart are lost in coefficients rounded to doubles, all
+  // three of (x-10000)*(x-10001)*(x-10002)+pi/100. About the whole number beside their
+  // mean, taken before rounding, the coefficients are small. 0 if that does not help.
+  static gen numos_shift(const vecteur & w,const vecteur & lv,GIAC_CONTEXT){
+    const int d=int(w.size())-1;
+    if (d>20) // exact shifting of a long polynomial costs too much
+      return 0;
+    const gen mean=evalf_double(-evalf(r2sym(w[1],lv,contextptr),1,contextptr)/evalf(r2sym(w[0],lv,contextptr),1,contextptr)/d,1,contextptr);
+    if (mean.type!=_DOUBLE_ || !(std::abs(mean._DOUBLE_val)>=64 && std::abs(mean._DOUBLE_val)<1e15))
+      return 0;
+    const gen shift=_floor(mean,contextptr);
+    const vecteur before=gen2vecteur(r2sym(w,lv,contextptr));
+    const vecteur after=gen2vecteur(r2sym(taylor(w,shift),lv,contextptr));
+    const double r=numos_radius(before,contextptr),s=numos_radius(after,contextptr);
+    return r>0 && s>=0 && s<r/16?shift:gen(0);
+  }
+
   // inner solver
   void in_solve(const gen & e,const identificateur & x,vecteur &v,int isolate_mode,GIAC_CONTEXT){
     if (has_op(e,*at_equal) || has_op(e,*at_equal2)){
@@ -1007,6 +1070,14 @@ namespace giac {
       identificateur compositex(" tmp_x_solve_composite_");
       gen newe=symb_horner(*r2sym(w_translated,lv,contextptr)._VECTptr,compositex);
       delta_x=r2sym(delta_x,lv,contextptr);
+      // NumOS: r2sym() can round coefficients with roots to decimals, and the composite
+      // of x^4-sqrt(10^20+1)*x^2+sqrt(3) then lost two of its four roots.
+      if (has_num_coeff(newe) && !has_num_coeff(e)){
+	const gen again=eval(subst(e,x,pow(gen(compositex),invdeg,contextptr),false,contextptr),1,contextptr);
+	if (is_exactly_zero(delta_x) && !has_num_coeff(again) && !equalposcomp(lidnt(again),x))
+	  newe=again;
+	*logptr(contextptr) << gettext("Rounding hides the roots of a composite polynomial, switching to approx. solutions") << "\n";
+      }
       vecteur vtmp;
       in_solve(newe,compositex,vtmp,isolate_mode,contextptr);
       vecteur unitroot(1,plus_one),munitroot;
@@ -1072,6 +1143,8 @@ namespace giac {
       gen tmp=rdiv(-r2sym(w.back(),lv,contextptr),r2sym(w.front(),lv,contextptr),contextptr);
       if (!complexmode && has_i(tmp))
 	return;
+      if (has_num_coeff(tmp) && !has_num_coeff(e))
+	*logptr(contextptr) << gettext("Rounding hides the root of a linear part, switching to approx. solutions") << "\n";
       newv.push_back(tmp);
       solve_ckrange(x,newv,isolate_mode,contextptr);
       v=mergevecteur(v,newv);
@@ -1101,13 +1174,21 @@ namespace giac {
 	  v=mergevecteur(v,newv);
 	  return;
 	}
-	w=*evalf(r2sym(w,lv,contextptr),1,contextptr)._VECTptr;
+	const gen shift=numos_shift(w,lv,contextptr);
+	if (is_zero(shift))
+	  w=*evalf(r2sym(w,lv,contextptr),1,contextptr)._VECTptr;
+	else
+	  w=*evalf(r2sym(taylor(w,shift),lv,contextptr),1,contextptr)._VECTptr;
 	if (has_num_coeff(w)){ // FIXME: test is always true...
 #ifndef NO_STDEXCEPT
 	  try {
 #endif
 	    newv=numos_proot(w,complexmode,isolated==0,contextptr);
-	    if (proven==1){
+	    if (!is_zero(shift) && !is_undef(newv)){
+	      for (unsigned j=0;j<newv.size();++j)
+		newv[j]=newv[j]+evalf(shift,1,contextptr);
+	    }
+	    if (proven==1 && is_zero(shift)){
 	      // NumOS: proot lost the real root of (x^(1/3)+1)^(-1/7)+x^2=4 among its 43
 	      // and gave wrong ones. Where its real roots are not the proven ones, those are taken.
 	      vecteur other,found(reals.size(),0);
@@ -1201,6 +1282,8 @@ namespace giac {
     vecteur isolated;
     if (has_num_coeff(newv) && numos_real_roots(w,isolated)==1 && isolated.size()==newv.size())
       newv=isolated;
+    else if (has_num_coeff(newv) && !has_num_coeff(e))
+      numos_quadratic(e,x,complexmode,newv,contextptr);
     solve_ckrange(x,newv,isolate_mode,contextptr);
     v=mergevecteur(v,newv);
   }
@@ -3336,6 +3419,10 @@ namespace giac {
     }
 #endif
     gen ea,eb,ec;
+    // NumOS: a factorization over roots can end in rounded numbers, and factors with them
+    // lost roots: x^2+sqrt(10^20+1)*x+sqrt(3) became (x+10^10)*(c*x+0.0).
+    const bool exact_input=!has_num_coeff(expr);
+    const gen as_given=expr;
     if (is_quadratic_wrt(expr,x,ea,eb,ec,contextptr)){
       gen tmp=factor(expr,false,contextptr); // factor in complex or real mode
       if (!lop(tmp,at_rootof).empty())
@@ -3346,6 +3433,8 @@ namespace giac {
     else {
       expr=factor(expr,false,contextptr); // factor in complex or real mode
     }
+    if (exact_input && has_num_coeff(expr))
+      expr=as_given;
     // return vecteur(1,expr);
     if (expr.is_neg())
       expr=expr._SYMBptr->feuille;

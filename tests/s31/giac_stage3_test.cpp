@@ -1087,6 +1087,40 @@ void constantsThatCancel() {
                   {"frac(1,sqrt(x-pi*10^15))", "frac(i,2)", 0}});
 }
 
+// Rounding in an exact equation may cost the word "Complete", never a root in silence.
+void roundedRoots() {
+    const auto shows = [](const char* left, std::vector<Real> wanted, bool complete) {
+        inCopy(left, [&] {
+            const auto r = run(SolveOp{{{ex(left), ex("0")}}, {"x"}}, context(Angle::RAD));
+            const std::string got = std::string(left) + ": " + shown(r);
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            if (!set || set->kind != SolutionSetKind::Solutions) return check(false, "there are roots: " + got);
+            if (!complete) check(r.completeness == Completeness::Partial, "not proven to be all: " + got);
+            check(set->groups.size() == wanted.size(), std::to_string(wanted.size()) + " roots: " + got);
+            for (const Real x : wanted)
+                check(std::any_of(set->groups.begin(), set->groups.end(), [&](const auto& group) {
+                          return std::fabs(number(group.values[0]) - x) <= 1e-8L * std::fabs(x);
+                      }), "a root is missing or wrong: " + got);
+        });
+    };
+    const Real root3 = std::sqrt(3.0L), big = std::sqrt(1e20L + 1);
+    shows("x^2+sqrt(10^20+1)*x+sqrt(3)", {-big, -root3 / big}, false);
+    shows("x^2-sqrt(10^20+1)*x+sqrt(2)", {big, std::sqrt(2.0L) / big}, false);
+    shows("x^2+sqrt(10^10+1)*x+sqrt(3)", {-std::sqrt(1e10L + 1), -root3 / std::sqrt(1e10L + 1)}, false);
+    shows("(x^2+sqrt(10^20+1)*x+sqrt(3))*(x-5)", {-big, -root3 / big, 5}, false);
+    const Real outer = std::sqrt(big), inner = std::sqrt(root3 / big);
+    shows("x^4-sqrt(10^20+1)*x^2+sqrt(3)", {-outer, -inner, inner, outer}, false);
+    shows("x^6-sqrt(10^20+1)*x^3+sqrt(3)", {std::cbrt(root3 / big), std::cbrt(big)}, false);
+    shows("ln(x)^2+sqrt(10^20+1)*ln(x)+sqrt(3)", {std::exp(-root3 / big)}, false);
+    // y^3-y+pi/100 = 0 with x = y+a+1: close roots far from 0 are lost in doubles.
+    const Real y[] = {-1.015352600435811L, 0.031447024982566L, 0.983905575453245L};
+    for (const Real a : {1000.0L, 2000.0L, 10000.0L, 100000.0L}) {
+        const std::string n = std::to_string(long(a));
+        const std::string text = "(x-" + n + ")*(x-" + n + "-1)*(x-" + n + "-2)+pi/100";
+        shows(text.c_str(), {a + 1 + y[0], a + 1 + y[1], a + 1 + y[2]}, true);
+    }
+}
+
 // The residual needs more than 512 bits here: "no solution" for a true root.
 void rootsOfHugeResiduals() {
     complexShown({{"sqrt(x^2+10^(frac(401,2)))", "x+1", 1}, {"sqrt(x^2+10^(frac(311,2)))", "x+1", 1}});
@@ -1394,6 +1428,7 @@ int main(int argc, char** argv) {
     group("a root beside the real axis", rootsBesideTheRealAxis);
     group("pi and e that cancel in a radicand", constantsThatCancel);
     group("a true root dropped for a huge residual", rootsOfHugeResiduals);
+    group("roots lost in rounding of an exact equation", roundedRoots);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("odd roots of negative numbers", oddRoots);
