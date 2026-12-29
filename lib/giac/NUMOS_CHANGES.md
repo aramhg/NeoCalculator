@@ -674,3 +674,28 @@ these equations are refused now although their answer is known.
 In complex mode `x^2+sqrt(101)*x+sqrt(3)=0` ended in `vector::reserve` inside the resultant of
 `algfactor()`. In `solve` a quadratic is now kept whole there, and the formula gives its
 roots. Test: `quadraticOverTwoRoots()` in `tests/s31/giac_stage3_test.cpp`.
+
+## Known limitations at the end of stage 3
+
+`giac_stage3_test` stays red in these 16 checks. None of them is a "complete" or "no solution"
+that is false.
+
+- A wrong root in an answer that is shown as partial (10): numbers that only look like roots,
+  from the numeric search: `sin(x)/x=1`, `(e^x-1)/x=1`, `x/ln(x+1)=1`, `(1-cos(x))/x^2=1/2`,
+  `sin(x)^2=1+10^-20`; a pole taken as a root, `x/tan(x)=0`; `2^x=2^(x+1)` in degrees; two
+  systems with a divisor that is 0 at the answer; and
+  `int(abs(x)^(3/2)/(1+x^4),x,-infinity,infinity)`, which gives no value (about 1.70).
+- A zero that `simplify()` does not see (4): `sqrt(x+1)*(sin(2*pi/9)^2+cos(2*pi/9)^2)-sqrt(x+1)`
+  and the same with `pi/7`; `x*(tan(u)-sin(u)/cos(u))` for `u=2*pi/17` and `7*pi/45`.
+- No end (2): `simplify()` of `x*(tan(5*pi/18)+sqrt(2))/(sin(7*pi/36)-sqrt(3))` and of
+  `x*(tan(13*pi/36)+1)/(cos(pi/9)-sqrt(3))`.
+
+Also open, outside these checks:
+
+- The refusals of `GiacSolveDoubts.inc` are cautious: a constant that only nearly cancels,
+  such as `sqrt(10^20+1)-10^10`, is taken for one that can be 0.
+- Its sign count of a polynomial runs in `long double`, which the board does in software; a
+  degree near 30 with many turning points was not timed there.
+- `int(x^(-1/3)/(x+5),x,0,8)` gives `-infinity` (0.797), `int(3*surd(x,3)/(x+5),x,-2,1)` does
+  not end, and in complex mode `x+sqrt(x-5*pi)=39+sqrt(39-5*pi)` ends the program.
+- A calculation inside Giac cannot be cancelled.
