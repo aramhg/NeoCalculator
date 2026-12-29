@@ -986,6 +986,8 @@ void rootsOnTheCut() {
     complexShown({{"sqrt(x^3+e*x^2+10^6)", "i*sqrt(3)", 3}, {"sqrt(x^3+e*x+10^7)", "i*sqrt(3)", 3},
                   {"sqrt(x^3+sqrt(2)*x^2+10^7)", "i*2", 3}, {"sqrt(x^4+x+10^4)", "i*2", 4},
                   {"sqrt(x^3+e*x^2+10^6)", "0-i*sqrt(3)", 0}, {"sqrt(x^4+x+10^4)", "0-i*2", 0}});
+}
+
 // The same three families with other polynomials still end the program. Each must end with
 // an answer or with an error.
 void solveStillCrashes() {
