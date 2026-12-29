@@ -1051,6 +1051,47 @@ void transformsBesideParameters() {
         });
 }
 
+// minimal_polynomial() took the first conjugate within 1e-6: factor() and normal() changed
+// the sign of a root beside a large multiple of another one.
+void nearConjugates() {
+    const auto simplified = [](const char* text, const char* wanted) {
+        inCopy(text, [&] {
+            const auto r = GiacEngine::instance().simplify(text, vpam::AngleMode::RAD);
+            check(r.ok() && r.exactText == wanted, std::string(text) + " is " + wanted + ": " + r.exactText + r.diagnostic);
+        });
+    };
+    simplified("factor(x-sqrt(2)*10^7-sqrt(3))", "x-10000000*sqrt(2)-sqrt(3)");
+    simplified("normal(x-sqrt(2)*10^7-sqrt(3))", "x-10000000*sqrt(2)-sqrt(3)");
+    simplified("normal(x-sqrt(3)*10^12-sqrt(2))", "x-sqrt(2)-1000000000000*sqrt(3)");
+    // Two roots of this quadratic are the same double.
+    simplified("factor(x^2-(3*sqrt(5)+10^20*sqrt(2))^2)",
+               "x^2-600000000000000000000*sqrt(10)-20000000000000000000000000000000000000045");
+    const Real root = std::sqrt(std::sqrt(2.0L) * 1e12L + std::sqrt(3.0L));
+    judge(Case{"x^2", "sqrt(2)*10^12+sqrt(3)", only({-root, root})}, true);
+    judge(Case{"x+sqrt(x-sqrt(2)*10^12)", "sqrt(2)*10^12+3+sqrt(3)", only({std::sqrt(2.0L) * 1e12L + 3})}, true);
+    complexCounts({{"x^2", "sqrt(2)*10^12+sqrt(3)", 2}, {"x+sqrt(x-sqrt(2)*10^12)", "sqrt(2)*10^12+3+sqrt(3)", 1}});
+}
+
+// A root -10^6-1.4e-12*i of an equation with i is computed without imaginary part.
+void rootsBesideTheRealAxis() {
+    complexShown({{"x^3+10^6*x^2+i*sqrt(2)", "0", 3}, {"x^3-10^6*x^2+i*sqrt(3)", "0", 3}, {"x^3+10^6*x^2+i*pi", "0", 3}});
+}
+
+// Doubles cannot tell -3 from the radicand e*10^15-3-e*10^15: pi and e are taken in whole numbers.
+void constantsThatCancel() {
+    judge({{"frac(1,sqrt(x-e*10^15))", "frac(i,sqrt(3))", none()},
+           {"frac(1,sqrt(x-e*10^15))", "frac(0-i,sqrt(3))", none()},
+           {"frac(1,sqrt(x-pi*10^15))", "frac(i,2)", none()}});
+    complexShown({{"frac(1,sqrt(x-e*10^15))", "frac(i,sqrt(3))", 0}, {"frac(1,sqrt(x-e*10^15))", "frac(0-i,sqrt(3))", 1},
+                  {"sqrt(x-e*10^15)", "0-i*sqrt(3)", 0}, {"sqrt(x-e*10^15)", "i*sqrt(3)", 1},
+                  {"frac(1,sqrt(x-pi*10^15))", "frac(i,2)", 0}});
+}
+
+// The residual needs more than 512 bits here: "no solution" for a true root.
+void rootsOfHugeResiduals() {
+    complexShown({{"sqrt(x^2+10^(frac(401,2)))", "x+1", 1}, {"sqrt(x^2+10^(frac(311,2)))", "x+1", 1}});
+}
+
 // These stay whole and right, whatever is repaired above.
 void controls() {
     const Real third = kPi / 3;
@@ -1209,6 +1250,94 @@ void unsupported() {
 
 }  // namespace
 
+namespace {
+// QA: an even negative power of an odd root at a zero of its radicand is positive on both
+// sides. Its wrong sign was hidden as unsigned infinity at f8c1a053.
+// QA, round 3: values beside the point are taken too near to it, or too near to 0 for
+// infinity. f8c1a053 and round 2 give the right sign for these.
+void limitSignFarOut() {
+    const std::pair<const char*, const char*> all[] = {
+        {"limit(x^(1/3)*(ln(x)-30),x=+infinity)", "+infinity"},
+        {"limit(x-10^5*x^(2/3),x=+infinity)", "+infinity"},
+        {"limit(x^(1/3)*(x-10^13),x=+infinity)", "+infinity"},
+        {"limit(x^(1/3)-x/10^9,x=+infinity)", "-infinity"},
+        {"int((ln(x)-31)*x^(-2/3),x,1,+infinity)", "+infinity"},
+        {"limit(surd(x-1,3)^(-2)*(x-1+1/10^13),x=1,-1)", "+infinity"}};
+    for (const auto& one : all)
+        inCopy(one.first, [&] {
+            const auto r = GiacEngine::instance().evaluate(one.first, Angle::RAD);
+            // Unsigned infinity is allowed, the other sign is not.
+            check(r.exactText == one.second || r.exactText == "oo",
+                  std::string(one.first) + " is " + one.second + ": " + r.exactText);
+        });
+}
+
+// QA, round 3: in complex mode the zeros of the denominator are listed as roots.
+void rootsOfTheDenominator() {
+    const std::pair<const char*, size_t> all[] = {
+        {"(x^2-3/pi)*(x+e^10)/sqrt(x^2-3/pi)", 1}, {"(x^2-2*e^3)*(x-7)/sqrt(x^2-2*e^3)", 1},
+        {"(x^3+3*e^30)*(x+2*sqrt(2))/sqrt(x^3+3*e^30)", 1}};
+    for (const auto& one : all)
+        inCopy(one.first, [&] {
+            const auto domain = std::string(one.first).find("x^3") != std::string::npos
+                                    ? numos::SolveDomainPolicy::RealOnly
+                                    : numos::SolveDomainPolicy::RealAndComplex;
+            numos::SolveEquation equation{one.first, "0"};
+            const auto r = GiacEngine::instance().solveStructured(
+                equation, "x", domain, Angle::RAD);
+            size_t roots = 0;
+            std::string shown;
+            for (const auto& group : r.groups)
+                for (const auto& value : group.values) {
+                    ++roots;
+                    shown += value.exactText + "; ";
+                }
+            check(roots == one.second, std::string(one.first) + " has one root: " + shown);
+        });
+}
+
+// QA, round 4: in degrees these limits are 0 on f8c1a053 and end in "only in radian mode" now,
+// because surd(0,-3) is no longer 0.
+void degreeLimitsOverAnOddRoot() {
+    const char* texts[] = {"limit(sin(x)/surd(x,3),x=0)", "limit(sin(x)/x^(1/3),x=0)",
+                           "limit((1-cos(x))/surd(x,3),x=0)", "limit(x*sin(x)/surd(x^2,3),x=0)"};
+    for (const char* text : texts)
+        inCopy(text, [text] {
+            const auto r = GiacEngine::instance().evaluate(text, Angle::DEG);
+            check(r.exactText == "0", std::string(text) + " is 0 in degrees: " + r.exactText + " " + r.diagnostic);
+        });
+}
+
+void limitSignBesideAPole() {
+    const char* texts[] = {"limit((x*(x-1/10^4))^(-2/3)*x^(1/5),x=1/10^4)",
+                           "limit((x*(x-1/10^4))^(-2/3)/x^(4/5),x=1/10^4)",
+                           "limit((x*(x+1/10^4))^(-1/3)/x^(1/5),x=-1/10^4,1)",
+                           "limit(((x-1/10^8)*(x+1))^(-2/3)/surd(x,3),x=1/10^8)",
+                           "limit((x*(x-10^4))^(-2/3)*x^(1/5),x=10^4)"};
+    for (const char* text : texts)
+        inCopy(text, [text] {
+            const auto r = GiacEngine::instance().evaluate(text, Angle::RAD);
+            check(r.exactText != "-infinity", std::string(text) + " is positive: " + r.exactText);
+        });
+}
+}  // namespace
+
+namespace {
+// QA: wrong already on f8c1a053, 1.46012759277. x -> 1/x turns x^(3/2)/(1+x^4) into
+// sqrt(x)/(1+x^4), so the area is that under sqrt(abs(x))/(1+x^4), pi/(2*sin(3*pi/8)).
+void areaOfHighPowerOfAbs() {
+    const char* text = "int(abs(x)^(3/2)/(1+x^4),x,-infinity,infinity)";
+    inCopy(text, [text] {
+        const auto r = GiacEngine::instance().evaluateStructured(text, true, Angle::RAD);
+        const std::string& number = r.base.approximateText.empty() ? r.base.exactText : r.base.approximateText;
+        char* rest = nullptr;
+        const double got = std::strtod(number.c_str(), &rest);
+        check(r.base.ok() && !number.empty() && *rest == '\0' && std::fabs(got - 1.7002176923707) < 1e-8,
+              std::string(text) + ": " + r.base.exactText + " | " + r.base.approximateText);
+    });
+}
+}  // namespace
+
 int main(int argc, char** argv) {
     g_verbose = argc > 1 && !std::strcmp(argv[1], "-v");
     const auto start = std::chrono::steady_clock::now();
@@ -1261,6 +1390,10 @@ int main(int argc, char** argv) {
     group("simplify() has no undef for a defined input", simplifyKeepsDefinedInput);
     group("a logarithm of a series that cancels to nothing", logOfEmptySeries);
     group("a failed expansion taken for a value", failedExpansion);
+    group("conjugates near each other in factor() and normal()", nearConjugates);
+    group("a root beside the real axis", rootsBesideTheRealAxis);
+    group("pi and e that cancel in a radicand", constantsThatCancel);
+    group("a true root dropped for a huge residual", rootsOfHugeResiduals);
     group("controls", controls);
     group("S3-T09 classes of completeness", classes);
     group("odd roots of negative numbers", oddRoots);
@@ -1269,6 +1402,11 @@ int main(int argc, char** argv) {
     group("S3-T15 damaged output of Giac", damagedOutput);
     group("S3-T16 the same answers after an error", afterErrors);
     group("S3-T18 unsupported operations", unsupported);
+    group("sign of an infinite limit beside a zero of a radicand", limitSignBesideAPole);
+    group("wrong sign of an infinite limit, far out or very near", limitSignFarOut);
+    group("zeros of a denominator listed as roots", rootsOfTheDenominator);
+    group("limits in degrees over an odd root", degreeLimitsOverAnOddRoot);
+    group("a wrong area under a high power of abs()", areaOfHighPowerOfAbs);
 
     std::printf("%d checks, %d failed, %.1f s\n", g_counts->checks, g_counts->failed,
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());

@@ -582,3 +582,66 @@ so a wrong value of the evaluator, such as `abs(ln(ln(x))+1)` for a symbolic `x`
 
 Tests: `simplifyKeepsDefinedInput()` in `tests/s31/giac_stage3_test.cpp`.
 GPL-3.0-or-later provenance is unchanged.
+
+## Near conjugates of algebraic numbers (`ksym2poly.cc`)
+
+`minimal_polynomial()` returned the first root of the minimal polynomial within 1e-6 of the
+number. The conjugates of `10^7*sqrt(2)+sqrt(3)` differ by 2.4e-7, so `factor()` and `normal()`
+gave `+sqrt(3)` for `x-sqrt(2)*10^7-sqrt(3)`, and `x^2=sqrt(2)*10^12+sqrt(3)` had "no solution".
+Of several near roots one is now chosen with an accurate value of the number
+(`numos_ext_value()`, the generator refined in whole numbers); of two equal doubles of a
+quadratic the sign of `2*a*v+b` tells which; otherwise none is taken and `r2sym()` writes the
+number through the generator.
+
+## Roots that were lost or false in `solve` (`ksolve.cc`)
+
+- `numos_algebraic_value()` knows `pi` and `e^n` (in whole numbers, `numos_constant()`), `i` also
+  in real mode, fractions of roots and powers up to 2000. `1/sqrt(x-e*10^15)=i/sqrt(3)` showed a
+  root, the radicand `e*10^15-3-e*10^15` being lost in doubles.
+- The residual of an exact candidate is calculated with more bits the longer its numbers are:
+  `sqrt(x^2+10^(401/2))=x+1` had "no solution".
+- With `i` in the equation a root computed without imaginary part is, only if it would be
+  refuted, tried again with a width there: `-10^6-1.4e-12*i` of `x^3+10^6*x^2+i*sqrt(2)=0`.
+- `numos_refuted()` is off while the equation solved is the one with fractions for rounded
+  numbers.
+
+Tests: groups `nearConjugates`, `rootsBesideTheRealAxis`, `constantsThatCancel` and
+`rootsOfHugeResiduals` in `tests/s31/giac_stage3_test.cpp`.
+
+## Odd roots: poles, one-sided limits, lost roots (`kintg.cc`, `kseries.cc`, `ksolve.cc`)
+
+- `surd(0,-n)` is unsigned infinity, it was 0. Not inside `_integrate` (`numos_in_area`): the
+  antiderivatives have `x*surd(x,-n)`, which goes to 0, and with an infinite value there `limit()`
+  did not always end.
+- `numos_jump_in_degrees()`: `limit()` refuses degrees. The jumps of an antiderivative inside the
+  range are taken in radians with the angles converted. If that fails too the area up to infinity
+  is left unchecked, as it was.
+- `numos_odd_root_area()` does two things only: a pole leaves no area (undefined, or infinity
+  where it has one sign), and a single power of one root is integrated piece by piece with
+  `-surd(-u,n)`. All other integrals go the usual way. A pole is only what
+  the exact leading term `c*t^m*abs(ln(t))^k` says (`numos_end()`): m<-1, or m=-1 and k>=-1.
+  `int(x^(-4/3),x,0,1)` was -3; `x^(-20/21)` and `x^(-6/7)*ln(x)^2` have an area. Where the term is
+  not known a simple zero of a smooth denominator still counts (`numos_crossed_pole()`), all else
+  goes the usual way. No decision from the growth of the function.
+- `numos_principal_root_area()`: the same for a pole inside an area up to infinity with complex
+  values on, `int(x^(1/3)/(x-5)^2,x,0,inf)` was -0.2.
+- `numos_degree_limit()`: in degrees a limit with odd roots and angles is taken in radians, with the
+  angles converted. `sin(x)/surd(x,3)` was 0 at 0 only because `surd(0,-3)` was 0.
+- A jump of the antiderivative is subtracted where the range descends, `int(1/(x-2)^2,x,inf,0)`.
+- With an infinite end the singular points are not searched in a long antiderivative with
+  `abs()`, `sign()` or a root, where the search does not end.
+- `limit()` beside a zero of a radicand: `numos_leading_limit()` answers from the exact leading term
+  (`numos_leading()`: coefficient and order of sums, products and powers; no answer where terms
+  cancel). Else the principal powers are used as before; only if they
+  give no infinite limit the roots are written for each side (`numos_mirror_surds()`). No sign is
+  taken from values beside the point, and an infinite limit without a proof stays as it was.
+- Inside `_integrate` none of this is used: an antiderivative has its roots as
+  principal powers on both sides.
+- `find_singularities()` sees the zero of a radicand: `surd(x,-3)` has no denominator.
+- An integral up to infinity was not checked for points inside, infinity counting as a second
+  name, and under the assumption of an infinite end `solve` found none:
+  `int(x^(-2),x,-infinity,infinity)` was 0.
+- Complex `solve` of a polynomial of degree 8 to 59: the proven real roots replace those of
+  `proot` where they differ.
+- `numos_divisor_zero()`: a number at which a divisor of the equation is 0 is no root,
+  `(x^2-3/pi)*(x+e^10)/sqrt(x^2-3/pi)=0`. Only for exact candidates.

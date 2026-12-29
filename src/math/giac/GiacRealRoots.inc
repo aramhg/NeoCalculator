@@ -158,6 +158,104 @@ giac::gen realRoots(const giac::gen& g, bool names, giac::context* ctx, int dept
     return out;
 }
 
+// y^c for y < 0, written with -y.
+giac::gen principalPower(const giac::gen& negative, const giac::gen& exponent) {
+    const giac::gen phase = giac::symbolic(giac::at_exp, giac::cst_i * giac::cst_pi * exponent);
+    const giac::gen root = giac::symbolic(giac::at_pow, giac::makesequence(-negative, exponent));
+    return giac::symbolic(giac::at_prod, giac::makesequence(root, phase));
+}
+
+// An even root of a negative constant is not real, but Giac joins two of them into an odd
+// power, (y^(1/6))^2 to y^(1/3), which in what comes back reads as the real root. So it is
+// written with its negated radicand, which Giac can join without harm:
+// y^(p/q) = (-y)^(p/q)*e^(i*pi*p/q). Applied to what was typed, after realRoots().
+giac::gen principalEvenRoots(const giac::gen& g, giac::context* ctx, int depth = 0) {
+    if (depth > kRootDepth) return g;
+    if (g.type == giac::_VECT) {
+        giac::vecteur children(*g._VECTptr);
+        bool changed = false;
+        for (auto& child : children) {
+            const giac::gen out = principalEvenRoots(child, ctx, depth + 1);
+            changed = changed || out != child;
+            child = out;
+        }
+        return changed ? giac::gen(children, g.subtype) : g;
+    }
+    if (g.type != giac::_SYMB) return g;
+    const giac::gen inner = principalEvenRoots(g._SYMBptr->feuille, ctx, depth + 1);
+    const auto& function = g._SYMBptr->sommet;
+    // The value of a constant if it is a negative real number.
+    const auto negative = [&](const giac::gen& constant, giac::gen& value) {
+        if (neverNegative(constant)) return false;
+        const giac::vecteur names = giac::lidnt(constant);
+        if (!std::all_of(names.begin(), names.end(), [](const giac::gen& n) { return n == giac::cst_pi; })) return false;
+        value = giac::eval(constant, giac::eval_level(ctx), ctx);
+        const giac::gen number = giac::evalf_double(value, 1, ctx);
+        // A rational number has its sign. Other values near 0 can be rounding.
+        const bool rational = value.type == giac::_INT_ || value.type == giac::_ZINT || value.type == giac::_FRAC;
+        return number.type == giac::_DOUBLE_ && number._DOUBLE_val < (rational ? 0 : -1e-9);
+    };
+    giac::gen base, exponent, value;
+    // exp(ln(y)/3) Giac makes into y^(1/3) as well.
+    giac::gen argument;
+    if (function == giac::at_exp) argument = inner;
+    // e^x
+    else if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2 &&
+             inner._VECTptr->front().is_symb_of_sommet(giac::at_exp) &&
+             inner._VECTptr->front()._SYMBptr->feuille == 1)
+        argument = inner._VECTptr->back();
+    if (argument.type == giac::_SYMB) {
+        giac::gen factor = 1;
+        const giac::gen* log = nullptr;
+        const auto take = [&](const giac::gen& part, bool divides, const auto& self, int level) -> bool {
+            if (level > 8) return false;
+            if (!divides && !log && part.is_symb_of_sommet(giac::at_ln)) {
+                log = &part._SYMBptr->feuille;
+                return true;
+            }
+            if (part.is_symb_of_sommet(giac::at_inv)) return self(part._SYMBptr->feuille, !divides, self, level + 1);
+            if (part.is_symb_of_sommet(giac::at_division) && part._SYMBptr->feuille.type == giac::_VECT &&
+                part._SYMBptr->feuille._VECTptr->size() == 2)
+                return self(part._SYMBptr->feuille._VECTptr->front(), divides, self, level + 1) &&
+                       self(part._SYMBptr->feuille._VECTptr->back(), !divides, self, level + 1);
+            if (part.is_symb_of_sommet(giac::at_prod) && part._SYMBptr->feuille.type == giac::_VECT) {
+                for (const auto& child : *part._SYMBptr->feuille._VECTptr)
+                    if (!self(child, divides, self, level + 1)) return false;
+                return true;
+            }
+            giac::gen number;
+            if (!exactRational(part, false, ctx, number) || (divides && giac::is_zero(number))) return false;
+            factor = factor * (divides ? giac::inv(number, ctx) : number);
+            return true;
+        };
+        if (take(argument, false, take, 0) && log && factor.type == giac::_FRAC && negative(*log, value))
+            return principalPower(value, factor);
+    }
+    if (function == giac::at_sqrt) {
+        base = inner;
+        exponent = giac::fraction(1, 2);
+    } else if (inner.type == giac::_VECT && inner._VECTptr->size() == 2) {
+        if (function == giac::at_pow) {
+            base = inner._VECTptr->front();
+            if (!exactRational(inner._VECTptr->back(), false, ctx, exponent)) exponent = 0;
+        } else if ((function == giac::at_surd || function == giac::at_NTHROOT)) {
+            const bool first = function == giac::at_surd;
+            const giac::gen &order = first ? inner._VECTptr->back() : inner._VECTptr->front();
+            base = first ? inner._VECTptr->front() : inner._VECTptr->back();
+            if (order.type == giac::_INT_ && order.val != 0)
+                exponent = giac::fraction(order.val < 0 ? -1 : 1, std::abs(order.val));
+        }
+    }
+    if (exponent.type == giac::_FRAC && exponent._FRACptr->den.type == giac::_INT_ &&
+        exponent._FRACptr->den.val % 2 == 0 && negative(base, value)) {
+        return principalPower(value, exponent);
+    }
+    if (inner == g._SYMBptr->feuille) return g;
+    giac::gen out = giac::symbolic(function, inner);
+    out.subtype = g.subtype;
+    return out;
+}
+
 // The number under a root written as surd(b,n), or as the NTHROOT(n,b) that Giac makes of it.
 bool isSurd(const giac::gen& g, giac::gen& radicand, giac::gen& order) {
     if (g.type != giac::_SYMB) return false;
@@ -180,6 +278,66 @@ bool hasSurd(const giac::gen& g, int depth = 0) {
     if (g.type != giac::_SYMB) return false;
     giac::gen radicand, order;
     return isSurd(g, radicand, order) || hasSurd(g._SYMBptr->feuille, depth + 1);
+}
+
+// A power of one radicand b, or 1: the root itself, b, their powers and products of those.
+bool powerOfRadicand(const giac::gen& g, giac::gen& b, int depth = 0) {
+    if (depth > kRootDepth) return false;
+    if (g.type == giac::_INT_) return g.val == 1 || g.val == -1;
+    giac::gen radicand, order;
+    if (!isSurd(g, radicand, order)) {
+        if (g.type == giac::_SYMB) {
+            const auto& function = g._SYMBptr->sommet;
+            const giac::gen& inner = g._SYMBptr->feuille;
+            if (function == giac::at_neg || function == giac::at_inv) return powerOfRadicand(inner, b, depth + 1);
+            if (inner.type != giac::_VECT) return false;
+            if (function == giac::at_pow && inner._VECTptr->size() == 2)
+                return inner._VECTptr->back().type == giac::_INT_ &&
+                       powerOfRadicand(inner._VECTptr->front(), b, depth + 1);
+            return function == giac::at_prod &&
+                   std::all_of(inner._VECTptr->begin(), inner._VECTptr->end(), [&](const giac::gen& factor) {
+                       return powerOfRadicand(factor, b, depth + 1);
+                   });
+        }
+        if (g.type != giac::_IDNT) return false;
+        radicand = g;
+    }
+    if (b.type == giac::_INT_) b = radicand;
+    return b == radicand;
+}
+
+// u^m+1 and u^m-1 with u the root, times a power of u: their zeros are roots of unity, and
+// the areas of 1/(x^(5/3)+1) or 1/(x^(5/3)+x) take milliseconds.
+bool unitBinomial(const giac::gen& terms) {
+    giac::gen b = 0;
+    return terms.type == giac::_VECT && terms._VECTptr->size() == 2 &&
+           powerOfRadicand(terms._VECTptr->front(), b) && powerOfRadicand(terms._VECTptr->back(), b);
+}
+
+// A denominator with a high power of a root in a sum, 1/(x^(5/3)+2) or 1/(x^(-4/3)+2): the
+// antiderivative is a sum over the zeros of a polynomial, and Giac can work on it for
+// minutes. It cannot be stopped.
+bool slowRootDenominator(const giac::gen& g, int depth = 0, bool below = false, bool sum = false,
+                         bool inverted = false) {
+    if (depth > kRootDepth) return false;
+    if (g.type == giac::_VECT)
+        return std::any_of(g._VECTptr->begin(), g._VECTptr->end(), [&](const giac::gen& child) {
+            return slowRootDenominator(child, depth + 1, below, sum, inverted);
+        });
+    if (g.type != giac::_SYMB) return false;
+    const auto& function = g._SYMBptr->sommet;
+    const giac::gen& inner = g._SYMBptr->feuille;
+    if (function == giac::at_inv) return slowRootDenominator(inner, depth + 1, true, false, sum);
+    if (function == giac::at_plus)
+        return !(below && unitBinomial(inner)) && slowRootDenominator(inner, depth + 1, below, below, false);
+    if (function == giac::at_pow && inner.type == giac::_VECT && inner._VECTptr->size() == 2) {
+        const giac::gen &base = inner._VECTptr->front(), &n = inner._VECTptr->back();
+        giac::gen radicand, order;
+        if ((sum || inverted) && n.type == giac::_INT_ && isSurd(base, radicand, order) &&
+            std::abs(n.val) >= (inverted || n.val < 0 || order.val < 0 ? 4 : 5))
+            return true;
+    }
+    return slowRootDenominator(inner, depth + 1, below, sum, false);
 }
 
 // The area under an integrand with surd(), by halving the worst piece (Gauss-Kronrod 7/15).

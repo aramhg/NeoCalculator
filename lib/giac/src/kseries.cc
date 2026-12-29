@@ -1371,22 +1371,321 @@ namespace giac {
 
   static gen in_limit(const gen & e,const identificateur & x,const gen & lim_point,int direction,GIAC_CONTEXT);
 
+  // NumOS: set by _integrate. An antiderivative has its odd roots as principal powers, on both
+  // sides of a zero of the radicand; its limits are taken as they always were.
+  int numos_in_area=0;
+
+  // NumOS: the sign of a radicand that is 0 or without a value at the point, seen from one side.
+  // Only from the leading term: values at places beside the point can miss it.
+  static bool numos_negative_beside(const gen & base,const identificateur & x,const gen & point,int side,GIAC_CONTEXT){
+    if (!side || point==unsigned_inf)
+      return false;
+    // The limit of the sign, from the leading term: x*(x-10^-4) is negative only before 10^-4.
+    const gen leading=in_limit(symbolic(at_sign,base),x,point,side,contextptr);
+    return leading==minus_one;
+  }
+
+  // NumOS: g is coeff*t^order and smaller terms beside the point, t the distance from it, or
+  // 1/abs(x) at infinity. coeff is exact, not 0, and sign is its sign. Only for areas there is
+  // also a factor abs(ln(t))^logs.
+  struct numos_lead {
+    gen coeff,order,logs;
+    int sign;
+    numos_lead(const gen & coeff_=1,const gen & order_=0,int sign_=1,const gen & logs_=0):coeff(coeff_),order(order_),logs(logs_),sign(sign_){}
+  };
+
+  // The coefficient of a sum or a function with its sign, only where no part of it cancelled.
+  static bool numos_lead_number(const gen & c,double size,numos_lead & res,GIAC_CONTEXT){
+    const gen value=evalf_double(c,1,contextptr);
+    if (value.type!=_DOUBLE_ || !(size<1e200) || !(std::abs(value._DOUBLE_val)>1e-9*size))
+      return false;
+    res.coeff=c;
+    res.sign=value._DOUBLE_val>0?1:-1;
+    return true;
+  }
+
+  static bool numos_lead_power(numos_lead & a,const gen & n,GIAC_CONTEXT){
+    if (n.type==_INT_){
+      if (absint(n.val)>1000)
+	return false;
+      a.sign=n.val%2?a.sign:1;
+    }
+    else if (n.type!=_FRAC || a.sign<0)
+      return false;
+    a.coeff=pow(a.coeff,n,contextptr);
+    a.order=a.order*n;
+    a.logs=a.logs*n;
+    return !is_undef(a.coeff) && !is_inf(a.coeff);
+  }
+
+  static bool numos_leading(const gen & g,const identificateur & x,const gen & point,int side,numos_lead & res,int depth,GIAC_CONTEXT);
+
+  // The value of g without x. ratnormal() can leave 2-2, or sqrt(4)-2.
+  static gen numos_value(const gen & g,GIAC_CONTEXT){
+    gen value=g;
+    for (int i=0;i<4 && (!i || value.type==_SYMB);++i)
+      value=ratnormal(eval(value,1,contextptr),contextptr);
+    return value;
+  }
+
+  // Only for areas: g is exactly 0 at the point, so its leading term is the area of that of its derivative.
+  static bool numos_from_slope(const gen & g,const identificateur & x,const gen & point,int side,numos_lead & res,int depth,GIAC_CONTEXT){
+    if (!numos_in_area || is_inf(point) || !contains(g,x) ||
+	!is_exactly_zero(numos_value(subst(g,x,point,false,contextptr),contextptr)) ||
+	!numos_leading(derive(g,x,contextptr),x,point,side,res,depth+8,contextptr))
+      return false;
+    const gen order=res.order+1;
+    if (!is_strictly_positive(order,contextptr))
+      return false;
+    res=numos_lead(side*res.coeff/order,order,side*res.sign,res.logs);
+    return true;
+  }
+
+  // Is g a sum with x only in powers and products?
+  static bool numos_polynomial(const gen & g,const gen & x){
+    if ((g.type!=_IDNT && !g.is_symb_of_sommet(at_plus)) || !contains(g,x))
+      return false;
+    const vecteur parts=lvar(g);
+    for (unsigned i=0;i<parts.size();++i){
+      if (parts[i]!=x && contains(parts[i],x))
+	return false;
+    }
+    return true;
+  }
+
+  // NumOS: the leading term of g on one side of the point. Only for sums, products and powers of
+  // polynomials, and a few functions of them; false for all else, and where terms cancel. No
+  // series is calculated, so there is no wrong branch and no long search.
+  static bool numos_leading(const gen & g,const identificateur & x,const gen & point,int side,numos_lead & res,int depth,GIAC_CONTEXT){
+    if (depth>32)
+      return false;
+    if (g.type==_INT_ || g.type==_ZINT || g.type==_FRAC || g==cst_pi){
+      if (g.type==_FRAC && (!is_integer(g._FRACptr->num) || !is_integer(g._FRACptr->den)))
+	return false;
+      res=numos_lead(g,0,is_positive(g,contextptr)?1:-1);
+      return !is_exactly_zero(g);
+    }
+    // Limits stay with rational numbers.
+    if (numos_in_area?numos_polynomial(g,x):((g.type==_IDNT || g.is_symb_of_sommet(at_plus)) && lidnt(g)==vecteur(1,x) && lvar(g)==vecteur(1,x))){
+      // A polynomial: from its derivatives at the point, or its highest one.
+      const bool far_=is_inf(point);
+      gen part=g,factor=1;
+      for (int k=0;k<32;++k){
+	const gen there=far_ && contains(part,x)?gen(0):subst(part,x,far_?gen(0):point,false,contextptr);
+	const gen value=numos_in_area?numos_value(there,contextptr):ratnormal(there,contextptr);
+	if (value.type!=_INT_ && value.type!=_ZINT && value.type!=_FRAC && (!numos_in_area || contains(value,x)))
+	  return false;
+	if (!is_exactly_zero(value)){
+	  if (!numos_leading(value/factor,x,point,side,res,depth+1,contextptr))
+	    return false;
+	  res.order=far_?-k:k;
+	  if (side<0 && k%2){
+	    res.coeff=-res.coeff;
+	    res.sign=-res.sign;
+	  }
+	  return true;
+	}
+	part=ratnormal(derive(part,x,contextptr),contextptr);
+	factor=(k+1)*factor;
+      }
+      return false;
+    }
+    if (g.type!=_SYMB)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    if (u==at_plus || u==at_prod){
+      const vecteur v=gen2vecteur(f);
+      vecteur unknown;
+      double size=0;
+      bool first=true,bounded=true;
+      for (unsigned i=0;i<v.size();++i){
+	numos_lead one;
+	if (!numos_leading(v[i],x,point,side,one,depth+1,contextptr)){
+	  if (u==at_prod || !lop(v[i],at_surd).empty() || !lop(v[i],at_NTHROOT).empty())
+	    return false;
+	  unknown.push_back(v[i]);
+	  continue;
+	}
+	const gen number=evalf_double(abs(one.coeff,contextptr),1,contextptr);
+	if (number.type!=_DOUBLE_)
+	  return false;
+	bounded=bounded && is_exactly_zero(one.logs) && is_positive(one.order,contextptr);
+	gen above=res.order-one.order;
+	if (u==at_plus && is_exactly_zero(above))
+	  above=one.logs-res.logs;
+	if (first || (u==at_plus && is_strictly_positive(above,contextptr))){
+	  res=one;
+	  size=number._DOUBLE_val;
+	  first=false;
+	}
+	else if (u==at_prod)
+	  res=numos_lead(res.coeff*one.coeff,res.order+one.order,res.sign*one.sign,res.logs+one.logs);
+	else if (is_exactly_zero(above)){
+	  size+=number._DOUBLE_val;
+	  res.coeff=res.coeff+one.coeff;
+	}
+      }
+      // Only after the last term: a-b+c may be 0 after the second one.
+      if (first)
+	return false;
+      if (u==at_plus && !numos_lead_number(res.coeff,size,res,contextptr))
+	return bounded && unknown.empty() && numos_from_slope(g,x,point,side,res,depth,contextptr);
+      // Beside an infinite term the others only have to be finite: x*ln(abs(x))-3*x^(-1/3) at 0.
+      if (!unknown.empty() && !is_strictly_positive(-res.order,contextptr))
+	return false;
+      const vecteur trig=mergevecteur(mergevecteur(lop(unknown,at_sin),lop(unknown,at_cos)),lop(unknown,at_tan));
+      if (!unknown.empty() && !angle_radian(contextptr) && !(angle_degree(contextptr) && trig.empty()))
+	return false;
+      for (unsigned i=0;i<unknown.size();++i){
+	// A logarithm is smaller than every power.
+	numos_lead inside;
+	if (unknown[i].is_symb_of_sommet(at_ln) && numos_leading(unknown[i]._SYMBptr->feuille,x,point,side,inside,depth+1,contextptr) && inside.sign>0)
+	  continue;
+	// Without sin, cos and tan a value is finite in degrees where it is in radians.
+	const bool degrees=!angle_radian(contextptr);
+	if (degrees)
+	  angle_radian(true,contextptr);
+	const gen value=evalf_double(limit(unknown[i],x,point,side,contextptr),1,contextptr);
+	if (degrees)
+	  angle_radian(false,contextptr);
+	if (value.type!=_DOUBLE_)
+	  return false;
+      }
+      return true;
+    }
+    if ((u==at_pow || u==at_surd || u==at_NTHROOT) && f.type==_VECT && f._VECTptr->size()==2){
+      const gen base=(*f._VECTptr)[u==at_NTHROOT?1:0];
+      gen n=(*f._VECTptr)[u==at_NTHROOT?0:1];
+      if (!numos_leading(base,x,point,side,res,depth+1,contextptr))
+	return false;
+      if (u==at_pow)
+	return (n.type==_INT_ || n.type==_FRAC) && numos_lead_power(res,n,contextptr);
+      if (n.type!=_INT_ || !n.val)
+	return false;
+      const bool mirrored=n.val%2 && res.sign<0;
+      if (mirrored && complex_mode(contextptr))
+	return false;
+      if (mirrored)
+	res=numos_lead(-res.coeff,res.order,1,res.logs);
+      if (!numos_lead_power(res,inv(n,contextptr),contextptr))
+	return false;
+      if (mirrored)
+	res=numos_lead(-res.coeff,res.order,-1,res.logs);
+      return true;
+    }
+    if (f.type==_VECT || !numos_leading(f,x,point,side,res,depth+1,contextptr))
+      return false;
+    if (u==at_neg || u==at_abs){
+      if (u==at_neg || res.sign<0)
+	res=numos_lead(-res.coeff,res.order,-res.sign,res.logs);
+      return true;
+    }
+    if (u==at_inv)
+      return numos_lead_power(res,-1,contextptr);
+    const int order=is_exactly_zero(res.order)?0:(is_positive(res.order,contextptr)?1:-1);
+    if (u==at_ln && order && res.sign>0 && numos_in_area){
+      res=numos_lead(-res.order,0,-order,1);
+      return true;
+    }
+    if (!order && !is_exactly_zero(res.logs))
+      return false;
+    if (u==at_exp){
+      if (order<0)
+	return false;
+      res=numos_lead(order?gen(1):exp(res.coeff,contextptr));
+      return true;
+    }
+    if (u==at_ln && !order && res.sign>0)
+      return numos_lead_number(ln(res.coeff,contextptr),1,res,contextptr) || numos_from_slope(g,x,point,side,res,depth,contextptr);
+    const bool degrees=numos_in_area && angle_degree(contextptr);
+    if ((!angle_radian(contextptr) && !degrees) || (u!=at_sin && u!=at_cos && u!=at_tan && u!=at_atan))
+      return false;
+    if (order>0){
+      if (u==at_cos)
+	res=numos_lead();
+      else if (degrees)
+	res.coeff=u==at_atan?180*res.coeff/cst_pi:cst_pi*res.coeff/180;
+      return true;
+    }
+    if (u==at_atan && order<0){
+      res=numos_lead(degrees?gen(90*res.sign):res.sign*cst_pi/2,0,res.sign);
+      return true;
+    }
+    const gen size=evalf_double(abs(res.coeff,contextptr),1,contextptr);
+    return !order && size.type==_DOUBLE_ && size._DOUBLE_val<1e3 &&
+      (numos_lead_number(symbolic(u,res.coeff).eval(1,contextptr),1,res,contextptr) ||
+       numos_from_slope(g,x,point,side,res,depth,contextptr));
+  }
+
+  static gen numos_both_sides(const gen & right,const gen & left,GIAC_CONTEXT);
+
+  // NumOS: the limit from the leading term, on both sides if side is 0. False: not known.
+  static bool numos_leading_limit(const gen & f,const identificateur & x,const gen & point,int side,gen & res,GIAC_CONTEXT){
+    if (complex_mode(contextptr) || point==unsigned_inf)
+      return false;
+    if (is_inf(point))
+      side=point==plus_inf?1:-1;
+    gen both[2];
+    for (int i=0;i<2;++i){
+      const int here=i?-1:1;
+      if (side*here<0)
+	continue;
+      const bool power=f.is_symb_of_sommet(at_exp);
+      numos_lead lead;
+      if (!numos_leading(power?f._SYMBptr->feuille:f,x,point,here,lead,0,contextptr))
+	return false;
+      gen & value=both[i];
+      if (is_exactly_zero(lead.order)){
+	value=recursive_normal(lead.coeff,contextptr); // 8^(1/3) is 2
+	if (is_undef(value) || !lop(value,at_rootof).empty())
+	  value=lead.coeff;
+      }
+      else if (is_positive(lead.order,contextptr))
+	value=0;
+      else
+	value=lead.sign>0?plus_inf:minus_inf;
+      if (power)
+	value=value==plus_inf?value:(value==minus_inf?gen(0):exp(value,contextptr));
+    }
+    res=side?both[side>0?0:1]:numos_both_sides(both[0],both[1],contextptr);
+    return true;
+  }
+
+  // NumOS: the area of f beside one end. 0: not known, 1: finite, 2 or -2: infinite with this sign.
+  int numos_end(const gen & f,const identificateur & x,const gen & point,int side,GIAC_CONTEXT){
+    if (point==unsigned_inf)
+      return 0;
+    if (is_inf(point))
+      side=point==plus_inf?1:-1;
+    numos_lead lead;
+    // Evaluated: a division, also 5/2, can still be as it was typed.
+    if (!numos_leading(eval(f,1,contextptr),x,eval(point,1,contextptr),side,lead,0,contextptr))
+      return 0;
+    // At infinity the order counts for 1/abs(x).
+    const gen above=is_inf(point)?lead.order-1:lead.order+1;
+    // Of order 1 the logarithms decide: 1/(x*ln(x)^2) has an area over 0, 1/(x*ln(x)) has none.
+    if (is_strictly_positive(above,contextptr) || (is_exactly_zero(above) && is_strictly_positive(-1-lead.logs,contextptr)))
+      return 1;
+    return lead.sign>0?2:-2;
+  }
+
   // NumOS: limit() and series() work with principal powers, so surd2pow() would make the
   // real odd root of a negative number complex. Where the radicand is negative at the
-  // point, surd(b,n) is written as -surd(-b,n) first.
-  static gen numos_mirror_surds(const gen & e,const identificateur & x,const gen & point,GIAC_CONTEXT,int depth){
+  // point, or beside it on the given side (+1 or -1), surd(b,n) is written as -surd(-b,n) first.
+  static gen numos_mirror_surds(const gen & e,const identificateur & x,const gen & point,int side,GIAC_CONTEXT,int depth){
     if (depth>64 || complex_mode(contextptr))
       return e;
     if (e.type==_VECT){
       vecteur v(*e._VECTptr);
       for (unsigned i=0;i<v.size();++i)
-	v[i]=numos_mirror_surds(v[i],x,point,contextptr,depth+1);
+	v[i]=numos_mirror_surds(v[i],x,point,side,contextptr,depth+1);
       return gen(v,e.subtype);
     }
     if (e.type!=_SYMB)
       return e;
     const unary_function_ptr & u=e._SYMBptr->sommet;
-    const gen f=numos_mirror_surds(e._SYMBptr->feuille,x,point,contextptr,depth+1);
+    const gen f=numos_mirror_surds(e._SYMBptr->feuille,x,point,side,contextptr,depth+1);
     if ((u==at_surd || u==at_NTHROOT) && f.type==_VECT && f._VECTptr->size()==2){
       const gen base=(*f._VECTptr)[u==at_surd?0:1],order=(*f._VECTptr)[u==at_surd?1:0];
       if (order.type==_INT_ && order.val%2){
@@ -1394,11 +1693,102 @@ namespace giac {
 	if (is_inf(point) && contains(base,x))
 	  there=limit(base,x,point,0,contextptr);
 	const gen value=evalf_double(there,1,contextptr);
-	if (there==minus_inf || (value.type==_DOUBLE_ && value._DOUBLE_val<0))
+	const bool number=value.type==_DOUBLE_ && value._DOUBLE_val!=0 && !is_inf(there);
+	if (there==minus_inf || (number && value._DOUBLE_val<0) ||
+	    (!number && there!=plus_inf && numos_negative_beside(base,x,point,side,contextptr)))
 	  return -symbolic(at_surd,makesequence(-base,order));
       }
     }
     return symbolic(u,f);
+  }
+
+  static gen numos_surd_limit(const gen & e,const identificateur & x,const gen & point,int direction,GIAC_CONTEXT){
+    vecteur subst1,subst2;
+    surd2pow(e,subst1,subst2,contextptr);
+    // The last subst() makes unsigned infinity of -infinity.
+    return subst(limit(subst(e,subst1,subst2,false,contextptr),x,point,direction,contextptr),subst2,subst1,false,contextptr);
+  }
+
+  // NumOS: e with its angles in the other unit: factor is pi/180 to read degrees in radians.
+  static gen numos_other_angle(const gen & e,const gen & factor){
+    if (e.type==_VECT){
+      vecteur v(*e._VECTptr);
+      for (unsigned i=0;i<v.size();++i)
+	v[i]=numos_other_angle(v[i],factor);
+      return gen(v,e.subtype);
+    }
+    if (e.type!=_SYMB)
+      return e;
+    const unary_function_ptr & u=e._SYMBptr->sommet;
+    const gen f=numos_other_angle(e._SYMBptr->feuille,factor);
+    if (u==at_sin || u==at_cos || u==at_tan)
+      return symbolic(u,factor*f);
+    if (u==at_asin || u==at_acos || u==at_atan)
+      return symbolic(u,f)/factor;
+    return symbolic(u,f);
+  }
+
+  struct numos_radians {
+    const context * where;
+    numos_radians(GIAC_CONTEXT):where(contextptr){ angle_radian(true,where); }
+    ~numos_radians(){ angle_radian(false,where); }
+  };
+
+  // NumOS: limits are only calculated in radians. sin(x)/surd(x,3) got its right 0 at 0 in
+  // degrees from surd(0,-3)=0, as cos(x)/surd(x,3) a wrong one.
+  static bool numos_degree_limit(const gen & e,const identificateur & x,const gen & point,int direction,gen & res,GIAC_CONTEXT){
+    static const unary_function_ptr * const angles[]={at_sin,at_cos,at_tan,at_asin,at_acos,at_atan};
+    if (numos_in_area || !angle_degree(contextptr))
+      return false;
+    bool some=false;
+    for (unsigned i=0;i<6;++i)
+      some=some || has_op(e,*angles[i]);
+    if (!some)
+      return false;
+    {
+      const numos_radians here(contextptr);
+      res=in_limit(numos_other_angle(e,cst_pi/180),x,point,direction,contextptr);
+    }
+    // sin(20) can come back as exp(i*pi/9).
+    if (is_undef(res) || (has_i(res) && !has_i(e)))
+      return false;
+    for (unsigned i=0;i<6;++i){
+      if (has_op(res,*angles[i])){
+	res=ratnormal(eval(numos_other_angle(res,180/cst_pi),1,contextptr),contextptr);
+	break;
+      }
+    }
+    return true;
+  }
+
+  // NumOS: are the odd roots of g only factors, in no sum and no function?
+  static bool numos_only_products(const gen & g,int depth){
+    if (g.type!=_SYMB || (lop(g,at_surd).empty() && lop(g,at_NTHROOT).empty()))
+      return true;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    if (depth>64 || (u!=at_neg && u!=at_inv && u!=at_prod && u!=at_pow && u!=at_surd && u!=at_NTHROOT))
+      return false;
+    if (f.type!=_VECT)
+      return numos_only_products(f,depth+1);
+    for (unsigned i=0;i<f._VECTptr->size();++i){
+      if (!numos_only_products((*f._VECTptr)[i],depth+1))
+	return false;
+    }
+    return true;
+  }
+
+  // NumOS: the limit from both limits of one side.
+  static gen numos_both_sides(const gen & right,const gen & left,GIAC_CONTEXT){
+    if (is_inf(right) && is_inf(left))
+      return right==left?right:gen(unsigned_inf);
+    if (is_undef(right) || is_undef(left) || is_inf(right) || is_inf(left))
+      return undef;
+    if (right==left || is_zero(ratnormal(right-left,contextptr),contextptr))
+      return right;
+    // The same number can have two forms.
+    const gen gap=evalf_double(abs(right-left,contextptr),1,contextptr),size=evalf_double(abs(right,contextptr),1,contextptr);
+    return gap.type==_DOUBLE_ && size.type==_DOUBLE_ && gap._DOUBLE_val<=1e-10*(1+size._DOUBLE_val)?right:gen(undef);
   }
 
   static bool mrv_lead_term(const gen & e,const identificateur & x,gen & coeff, gen & mrv_var, gen & exponent,sparse_poly1 & q,int begin_ordre,GIAC_CONTEXT,bool series);
@@ -2653,6 +3043,12 @@ namespace giac {
 	  }
 	}
       }
+      // NumOS: before partfrac(), which can fail for a sum of odd roots.
+      gen leading;
+      if (!numos_in_area && (has_op(e,*at_surd) || has_op(e,*at_NTHROOT)) &&
+	  (numos_leading_limit(e,x,lim_point,direction,leading,contextptr) ||
+	   numos_degree_limit(e,x,lim_point,direction,leading,contextptr)))
+	return leading;
       if (lim_point==unsigned_inf){
   *logptr(contextptr) << gettext("Warning, infinity is unsigned, perhaps you meant +infinity")<< "\n";
   first_try = subst(partfrac(e,false,contextptr),x,lim_point,false,contextptr);
@@ -2682,12 +3078,33 @@ namespace giac {
     }
     if (has_op(e,*at_surd) || has_op(e,*at_NTHROOT)){
       // FIXME: adjust using limit/direction information
-      vecteur subst1,subst2;
-      e=numos_mirror_surds(e,x,lim_point,contextptr,0);
-      surd2pow(e,subst1,subst2,contextptr);
-      gen g=subst(e,subst1,subst2,false,contextptr);
-      g=limit(g,x,lim_point,direction,contextptr);
-      return subst(g,subst2,subst1,false,contextptr);
+      const gen usual=numos_mirror_surds(e,x,lim_point,0,contextptr,0);
+      if (complex_mode(contextptr) || numos_in_area)
+	return numos_surd_limit(usual,x,lim_point,direction,contextptr);
+      gen leading;
+      if (numos_leading_limit(e,x,lim_point,direction,leading,contextptr) ||
+	  numos_degree_limit(e,x,lim_point,direction,leading,contextptr))
+	return leading;
+      const gen g=numos_surd_limit(usual,x,lim_point,direction,contextptr);
+      if (is_inf(g) && e.is_symb_of_sommet(at_exp))
+	return plus_inf;
+      // NumOS: in a product principal powers have the size of the real roots. An infinite limit
+      // stays as it is: the series of roots written for one side can have a wrong sign.
+      if (is_inf(g) && numos_only_products(e,0))
+	return g;
+      const gen after=numos_mirror_surds(e,x,lim_point,direction?direction:1,contextptr,0);
+      const gen before=direction || is_inf(lim_point)?after:numos_mirror_surds(e,x,lim_point,-1,contextptr,0);
+      gen res;
+      if (after!=before) // the two sides of a zero of a radicand need different forms
+	res=numos_both_sides(in_limit(e,x,lim_point,1,contextptr),in_limit(e,x,lim_point,-1,contextptr),contextptr);
+      else if (after==usual)
+	return g;
+      else
+	res=numos_surd_limit(after,x,lim_point,direction,contextptr);
+      // Real roots can cancel in a sum where principal powers do not.
+      if (is_inf(g) && (is_inf(res) || is_undef(res)))
+	return g;
+      return is_inf(res) && after==before?gen(unsigned_inf):res;
     }
     e=limit_symbolic_preprocess(e,x,lim_point,direction,contextptr);
     if (is_undef(e)) return e;
@@ -3404,7 +3821,7 @@ namespace giac {
     series_flags(save_series_flags | 8,contextptr);
     if (has_op(e,*at_surd) || has_op(e,*at_NTHROOT)){
       vecteur subst1,subst2;
-      const gen real=numos_mirror_surds(e,x,lim_point,contextptr,0);
+      const gen real=numos_mirror_surds(e,x,lim_point,0,contextptr,0);
       surd2pow(real,subst1,subst2,contextptr);
       gen g=subst(real,subst1,subst2,false,contextptr);
       g=series(g,x,lim_point,ordre,direction,contextptr);

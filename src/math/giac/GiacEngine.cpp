@@ -749,7 +749,7 @@ MathEngineStatus parseInput(const std::string& text, giac::gen& out, const Diagn
         return MathEngineStatus::Unsupported;
     }
     if (!giac::is_undef(out) && out.type != giac::_STRNG && !giac::first_error_line(ctx)) {
-        if (real) out = realRoots(out, names, ctx);
+        if (real) out = principalEvenRoots(realRoots(out, names, ctx), ctx);
         return MathEngineStatus::Ok;
     }
     diagnostic = capture.text();
@@ -1653,6 +1653,8 @@ static void approximateForm(const giac::gen& exact, bool real, giac::context* ct
     }
 }
 
+static bool complexAreaRepaired(const giac::gen& parsed, giac::gen& value, giac::context* ctx);
+
 static MathEngineResult runTextual(giac::context* ctx, const char* expression,
                                    bool simplifyMode,
                                    EngineResultNode* outTree = nullptr,
@@ -1713,6 +1715,12 @@ static MathEngineResult runTextual(giac::context* ctx, const char* expression,
                 // still fail; input/domain policy above is never bypassed.
                 if (!calculationPolicy) throw;
             }
+        }
+
+        if (real && !giac::is_undef(out) && !complexAreaRepaired(parsed, out, ctx)) {
+            r.status = MathEngineStatus::Unsupported;
+            r.diagnostic = kRealNotProven;
+            return r;
         }
 
         if (giac::is_undef(out)) {
@@ -1931,6 +1939,37 @@ bool complexAt(const giac::gen& function, const giac::gen& variable, double x, g
 }
 
 #include "GiacRealDomain.inc"
+
+// In real mode the area of a function that is real on the whole range is a real number. Giac
+// can sum principal roots to a complex one, as for x/x^(1/3) from -8 to 8: then the value is
+// taken numerically. false: there is no such number. Every other value is left alone.
+static bool complexAreaRepaired(const giac::gen& parsed, giac::gen& value, giac::context* ctx) {
+    if (parsed.type != giac::_SYMB ||
+        (parsed._SYMBptr->sommet != giac::at_int && parsed._SYMBptr->sommet != giac::at_integrate))
+        return true;
+    const giac::gen& arguments = parsed._SYMBptr->feuille;
+    if (arguments.type != giac::_VECT || arguments._VECTptr->size() != 4) return true;
+    // As it is shown: an integral Giac left unevaluated has its number from evalf().
+    const giac::gen shown = giac::evalf_double(giac::evalf(realRoots(value, true, ctx), 1, ctx), 1, ctx);
+    if (shown.type != giac::_CPLX) return true;
+    const double real = giac::re(shown, ctx)._DOUBLE_val, imaginary = giac::im(shown, ctx)._DOUBLE_val;
+    if (!(std::fabs(imaginary) > 1e-8 * (1 + std::fabs(real)))) return true;
+    const giac::vecteur& v = *arguments._VECTptr;
+    // checkRealDomain() reads angles as radians.
+    if (!giac::angle_radian(ctx) && (!giac::lop(v[0], giac::at_sin).empty() ||
+                                     !giac::lop(v[0], giac::at_cos).empty() ||
+                                     !giac::lop(v[0], giac::at_tan).empty()))
+        return true;
+    const giac::gen from = giac::eval(v[2], giac::eval_level(ctx), ctx);
+    const giac::gen to = giac::eval(v[3], giac::eval_level(ctx), ctx);
+    bool poles = false;
+    if (checkRealDomain(v[0], v[1], from, to, poles, ctx) != RealDomainCheck::Real) return true;
+    double number;
+    // Nothing shows that a finite area over a pole is one that converges.
+    if (poles || !surdQuadrature(v[0], v[1], from, to, number, ctx)) return false;
+    value = giac::gen(number);
+    return true;
+}
 
 // The shorter of the value and its simplified form. For a number only: with a free name
 // a simplification could cancel a denominator that is 0 somewhere.
@@ -2263,7 +2302,7 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                 return bound == giac::minus_inf || (value.type == giac::_DOUBLE_ && value._DOUBLE_val < 0);
             };
             // With a root around such a root Giac can go on without end at a negative bound.
-            if (integralTooHard(integrand, ctx) ||
+            if (integralTooHard(integrand, ctx) || (surds && slowRootDenominator(integrand)) ||
                 (surds && nestedRoots(integrand) > 1 && (negative(places[1]) || negative(places[2]))) ||
                 (bounded && nestedRoots(integrand) > 1 &&
                  (!giac::lop(integrand, giac::at_abs).empty() || !giac::lop(integrand, giac::at_sign).empty()))) {
@@ -2328,7 +2367,7 @@ MathEngineStatus computeCalculusGen(giac::context* ctx,
                 }
             }
         }
-        if (details && authoredInDegrees && !giac::is_undef(out)) {
+        if (details && !details->explicitAngles && authoredInDegrees && !giac::is_undef(out)) {
             int angleBudget = kTreeNodeBudget * 4;
             out = trigInOtherMode(out, false, 0, angleBudget, ctx);
             if (angleBudget < 0) return MathEngineStatus::Unsupported;
@@ -2606,6 +2645,7 @@ StructuredCalculusResult GiacEngine::evaluateCalculusStructured(
     const bool real = domain == SolveDomainPolicy::RealOnly;
     CalculusDetails details;
     details.realOnly = real;
+    details.explicitAngles = true;
     giac::gen exact;
     result.status = computeCalculusGen(
         _state->ctx, request, exact, result.unevaluated, result.diagnostic, real ? nullptr : &details);
@@ -2689,7 +2729,7 @@ StructuredCalculusResult GiacEngine::calculus(const CalculusRequest& request,
 
 CalculusTutorVerification GiacEngine::verifyCalculusTutor(
     const CalculusRequest& request,
-    const std::string& nativeResultExpression, vpam::AngleMode angle) {
+    const std::string& nativeResultExpression, vpam::AngleMode angle, SolveDomainPolicy domain) {
     CalculusTutorVerification verification;
     CallGuard guard(_inCall);
     if (!guard.entered()) {
@@ -2710,9 +2750,12 @@ CalculusTutorVerification GiacEngine::verifyCalculusTutor(
 
     giac::gen authoritative;
     bool unevaluated = false;
+    CalculusDetails details;
+    details.realOnly = domain == SolveDomainPolicy::RealOnly;
+    details.explicitAngles = true;
     MathEngineStatus status = computeCalculusGen(
         _state->ctx, request, authoritative, unevaluated,
-        verification.diagnostic);
+        verification.diagnostic, details.realOnly ? nullptr : &details);
     if (status != MathEngineStatus::Ok || unevaluated) {
         if (verification.diagnostic.empty())
             verification.diagnostic =
@@ -2723,7 +2766,7 @@ CalculusTutorVerification GiacEngine::verifyCalculusTutor(
     try {
         DiagnosticCapture capture(_state->ctx);
         giac::gen native(nativeResultExpression, _state->ctx);
-        if (!giac::is_undef(native)) native = realRoots(native, true, _state->ctx);
+        if (!giac::is_undef(native) && details.realOnly) native = realRoots(native, true, _state->ctx);
         if (giac::is_undef(native)) {
             verification.diagnostic = capture.text();
             if (verification.diagnostic.empty())

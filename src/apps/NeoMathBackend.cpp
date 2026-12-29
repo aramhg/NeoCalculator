@@ -14,7 +14,14 @@
 #include "../math/cas/SystemSolver.h"
 #include "../math/giac/EngineContracts.h"
 
+extern bool setting_complex_enabled;
+
 namespace {
+
+// The number setting, as Calculation passes it: (-8)^(1/3) is -2 only among reals.
+numos::SolveDomainPolicy solveDomain() {
+    return setting_complex_enabled ? numos::SolveDomainPolicy::RealAndComplex : numos::SolveDomainPolicy::RealOnly;
+}
 
 constexpr int kNeoMathDepth = numos::enginecontract::kMaxTreeDepth;
 constexpr int kNeoMathNodes = numos::enginecontract::kMaxTreeNodes;
@@ -751,7 +758,7 @@ NeoMathResult NeoMathBackend::binary(
     const std::string expression =
         "((" + left + ")" + op + "(" + right + "))";
     auto result = resultFromGiac(
-        numos::GiacEngine::instance().evaluateStructured(expression.c_str()),
+        numos::GiacEngine::instance().evaluateStructured(expression.c_str(), false, vpam::g_angleMode, solveDomain()),
         symbols);
     note(NeoMathOperation::Evaluate, result.status);
     return result;
@@ -822,7 +829,7 @@ NeoMathResult NeoMathBackend::function(
     }
     expression += ")";
     auto result = resultFromGiac(
-        numos::GiacEngine::instance().evaluateStructured(expression.c_str()),
+        numos::GiacEngine::instance().evaluateStructured(expression.c_str(), false, vpam::g_angleMode, solveDomain()),
         symbols);
     note(NeoMathOperation::Evaluate, result.status);
     return result;
@@ -842,9 +849,9 @@ NeoMathResult NeoMathBackend::equation(const NeoValue& lhs,
     tree.kind = numos::EngineNodeKind::Equation;
     tree.children.resize(2);
     auto parsedLeft = numos::GiacEngine::instance().evaluateStructured(
-        left.c_str());
+        left.c_str(), false, vpam::g_angleMode, solveDomain());
     auto parsedRight = numos::GiacEngine::instance().evaluateStructured(
-        right.c_str());
+        right.c_str(), false, vpam::g_angleMode, solveDomain());
     if (!parsedLeft.base.ok() || !parsedLeft.hasTree ||
         !parsedRight.base.ok() || !parsedRight.hasTree)
         return error(numos::MathEngineStatus::ParseError,
@@ -876,7 +883,7 @@ NeoMathResult NeoMathBackend::evaluate(const NeoValue& value,
         return error(numos::MathEngineStatus::Unsupported, diagnostic);
     }
     auto result = resultFromGiac(
-        numos::GiacEngine::instance().evaluateStructured(expression.c_str()),
+        numos::GiacEngine::instance().evaluateStructured(expression.c_str(), false, vpam::g_angleMode, solveDomain()),
         symbols);
     note(NeoMathOperation::Evaluate, result.status);
     return result;
@@ -909,7 +916,7 @@ NeoMathResult NeoMathBackend::simplify(const NeoValue& value,
     }
     auto result = resultFromGiac(
         numos::GiacEngine::instance().transformStructured(
-            numos::AlgebraTransform::Simplify, expression.c_str()), symbols);
+            numos::AlgebraTransform::Simplify, expression.c_str(), vpam::g_angleMode, solveDomain()), symbols);
     note(NeoMathOperation::Simplify, result.status);
     return result;
 }
@@ -930,7 +937,7 @@ NeoMathResult NeoMathBackend::expand(const NeoValue& value,
     }
     auto result = resultFromGiac(
         numos::GiacEngine::instance().transformStructured(
-            numos::AlgebraTransform::Expand, expression.c_str()), symbols);
+            numos::AlgebraTransform::Expand, expression.c_str(), vpam::g_angleMode, solveDomain()), symbols);
     note(NeoMathOperation::Expand, result.status);
     return result;
 }
@@ -948,7 +955,7 @@ NeoMathResult NeoMathBackend::factor(const NeoValue& value,
     }
     auto result = resultFromGiac(
         numos::GiacEngine::instance().transformStructured(
-            numos::AlgebraTransform::Factor, expression.c_str()), symbols);
+            numos::AlgebraTransform::Factor, expression.c_str(), vpam::g_angleMode, solveDomain()), symbols);
     note(NeoMathOperation::Factor, result.status);
     return result;
 }
@@ -995,7 +1002,7 @@ NeoMathResult NeoMathBackend::differentiate(
     request.operation = numos::CalculusOperation::Differentiate;
     request.expression = expression;
     request.variable = mappedVariable;
-    auto giac = numos::GiacEngine::instance().evaluateCalculusStructured(request);
+    auto giac = numos::GiacEngine::instance().evaluateCalculusStructured(request, vpam::g_angleMode, solveDomain());
     NeoMathResult result;
     result.status = giac.status;
     result.diagnostic = giac.diagnostic;
@@ -1059,7 +1066,7 @@ NeoMathResult NeoMathBackend::integrate(
     request.operation = numos::CalculusOperation::IntegrateIndefinite;
     request.expression = expression;
     request.variable = mappedVariable;
-    auto giac = numos::GiacEngine::instance().evaluateCalculusStructured(request);
+    auto giac = numos::GiacEngine::instance().evaluateCalculusStructured(request, vpam::g_angleMode, solveDomain());
     NeoMathResult result;
     result.status = giac.status;
     result.diagnostic = giac.diagnostic;
@@ -1364,7 +1371,7 @@ NeoMathResult NeoMathBackend::taylor(
     request.center = centerText;
     request.order = order;
     auto result = resultFromGiac(
-        numos::GiacEngine::instance().taylorStructured(request), symbols);
+        numos::GiacEngine::instance().taylorStructured(request, vpam::g_angleMode, solveDomain()), symbols);
     note(NeoMathOperation::Taylor, result.status);
     return result;
 }

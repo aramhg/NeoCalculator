@@ -2147,6 +2147,37 @@ namespace giac {
     }
   }
 
+  // NumOS: a real pp as a fraction close to it, or undef. evalf of the _EXT can lose all
+  // digits where its terms in the generator cancel, so the generator is refined in whole
+  // numbers.
+  static gen numos_ext_value(const gen & pp,GIAC_CONTEXT){
+    const gen & a=*pp._EXTptr,& f=*(pp._EXTptr+1);
+    if (a.type!=_VECT || f.type!=_VECT || !is_integer_vecteur(*a._VECTptr) || !is_integer_vecteur(*f._VECTptr))
+      return undef;
+    const gen theta=evalf_double(algebraic_EXTension(makevecteur(1,0),f),1,contextptr);
+    if (theta.type!=_DOUBLE_)
+      return undef;
+    int bits=0;
+    for (int i=0;i<2;++i){
+      const vecteur & v=i?*f._VECTptr:*a._VECTptr;
+      for (unsigned k=0;k<v.size();++k)
+	bits=std::max(bits,sizeinbase2(v[k]));
+    }
+    if (bits>2000)
+      return undef;
+    const gen scale=pow(plus_two,200+4*bits);
+    const vecteur df=derivative(*f._VECTptr);
+    gen t=_floor(exact(theta,contextptr)*scale,contextptr);
+    // Newton doubles the digits, from those of a double.
+    for (int i=0;i<12;++i){
+      const gen slope=horner(df,t/scale,contextptr);
+      if (is_zero(slope,contextptr))
+	return undef;
+      t=t-_floor(horner(*f._VECTptr,t/scale,contextptr)*scale/slope,contextptr);
+    }
+    return horner(*a._VECTptr,t/scale,contextptr);
+  }
+
   gen minimal_polynomial(const gen & pp,bool minonly,GIAC_CONTEXT){
     gen f=*(pp._EXTptr+1);
     if (f.type!=_VECT)
@@ -2193,11 +2224,47 @@ namespace giac {
 	identificateur x(" x");
 	vecteur w;
 	in_solve(symb_horner(mk,x),x,w,1,contextptr);
+	// NumOS: the conjugates of 10^12*sqrt(2)+sqrt(3) differ by 2e-12 and the first one
+	// near r was taken. Of several near ones an accurate value chooses, or none.
+	gen found=undef;
+	vecteur close,values;
 	for (unsigned k=0;k<w.size();++k){
 	  if (lop(w[k],at_rootof).empty()){
 	    gen wkd=evalf_double(w[k],1,contextptr);
-	    if (wkd!=w[k] && is_greater(1e-6,abs(1-r/wkd,contextptr),contextptr))
-	      return w[k];
+	    if (wkd!=w[k] && !is_zero(wkd,contextptr) && is_greater(1e-6,abs(1-r/wkd,contextptr),contextptr)){
+	      close.push_back(w[k]);
+	      values.push_back(wkd);
+	    }
+	  }
+	}
+	if (close.size()==1)
+	  return close.front();
+	if (close.size()>1){
+	  const gen value=numos_ext_value(pp,contextptr);
+	  // The two roots of a quadratic can be the same double. The exact value tells
+	  // on which side of the middle pp is.
+	  if (d==3 && !is_undef(value) && is_integer_vecteur(mk)){
+	    const gen a=mk[0],b=mk[1],delta=b*b-4*a*mk[2],side=2*a*value+b;
+	    if (is_strictly_positive(delta,contextptr) && !is_zero(side,contextptr))
+	      return (-b+(is_positive(side,contextptr)?1:-1)*sqrt(delta,contextptr))/(2*a);
+	  }
+	  const gen sharp=evalf_double(value,1,contextptr);
+	  if (sharp.type==_DOUBLE_){
+	    gen best=undef,next=plus_inf;
+	    for (unsigned k=0;k<close.size();++k){
+	      const gen off=abs(1-sharp/values[k],contextptr);
+	      if (is_undef(best) || is_strictly_greater(best,off,contextptr)){
+		if (!is_undef(best))
+		  next=best;
+		best=off;
+		found=close[k];
+	      }
+	      else if (is_strictly_greater(next,off,contextptr))
+		next=off;
+	    }
+	    // Right to a few units of the last place, and no other one as near.
+	    if (is_greater(1e-14,best,contextptr) && is_strictly_greater(next,4*best+gen(1e-15),contextptr))
+	      return found;
 	  }
 	}
       }

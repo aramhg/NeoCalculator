@@ -359,6 +359,7 @@ namespace giac {
       || g.is_symb_of_sommet(at_inferieur_strict) || g.is_symb_of_sommet(at_inferieur_egal);
   }
 
+  extern int numos_in_area; // kseries.cc
   vecteur find_singularities(const gen & e,const identificateur & x,int cplxmode,GIAC_CONTEXT){
     //dbg_printf("find singu %s\n",e.print().c_str());
     vecteur lv(lvarxpow(e,x));
@@ -389,6 +390,9 @@ namespace giac {
       res=mergevecteur(res,find_singularities(f,x,cplxmode,contextptr));
       if (u==at_ln || u==at_sign)
 	res=mergevecteur(res,solve(f,x,cplxmode,contextptr));
+      // NumOS: an inverse root is written surd(b,-n) too, with no denominator to find.
+      if (!numos_in_area && (u==at_surd || u==at_NTHROOT) && f.type==_VECT && f._VECTptr->size()==2)
+	res=mergevecteur(res,solve((*f._VECTptr)[u==at_surd?0:1],x,cplxmode,contextptr));
       if (u==at_pow && f.type==_VECT && f._VECTptr->size()==2)
 	res=mergevecteur(res,solve(f._VECTptr->front(),x,cplxmode,contextptr));	
       if (u==at_tan)
@@ -1086,6 +1090,12 @@ namespace giac {
 	  *logptr(contextptr) << gettext("Warning! Algebraic extension not implemented yet for poly ") << r2sym(w,lv,contextptr) << "\n";
 	// NumOS: before the coefficients are rounded. w_orig was only asked after that.
 	const int isolated=complexmode?-1:numos_real_roots(w,newv);
+	vecteur reals;
+	// minimal_polynomial() solves here too, with polynomials whose roots take for ever to isolate.
+	bool modest=complexmode && w.size()>8 && w.size()<=60;
+	for (unsigned i=0;modest && i<w.size();++i)
+	  modest=is_integer(w[i]) && is_greater(pow(gen(10),30,contextptr),abs(w[i],contextptr),contextptr);
+	const int proven=modest?numos_real_roots(w,reals):-1;
 	if (isolated==1){
 	  solve_ckrange(x,newv,isolate_mode,contextptr);
 	  v=mergevecteur(v,newv);
@@ -1097,6 +1107,29 @@ namespace giac {
 	  try {
 #endif
 	    newv=numos_proot(w,complexmode,isolated==0,contextptr);
+	    if (proven==1){
+	      // NumOS: proot lost the real root of (x^(1/3)+1)^(-1/7)+x^2=4 among its 43
+	      // and gave wrong ones. Where its real roots are not the proven ones, those are taken.
+	      vecteur other,found(reals.size(),0);
+	      bool wrong=false;
+	      for (unsigned j=0;j<newv.size();++j){
+		if (newv[j].type!=_DOUBLE_){
+		  other.push_back(newv[j]);
+		  continue;
+		}
+		unsigned i=0;
+		for (;i<reals.size();++i){
+		  if (is_greater(1e-9*abs(reals[i],contextptr),abs(newv[j]-reals[i],contextptr),contextptr))
+		    break;
+		}
+		if (i<reals.size())
+		  found[i]=1;
+		else
+		  wrong=true;
+	      }
+	      if (wrong || equalposcomp(found,zero))
+		newv=mergevecteur(reals,other);
+	    }
 	    solve_ckrange(x,newv,isolate_mode,contextptr);
 	    v=mergevecteur(v,newv);
 #ifndef NO_STDEXCEPT
@@ -1957,28 +1990,81 @@ namespace giac {
     return abs(re(g,contextptr),contextptr)+abs(im(g,contextptr),contextptr);
   }
 
-  // The value of an expression of whole numbers and roots, each root to 2^-bits: a real
-  // one, in complex mode also with i and square roots of negative numbers.
-  // False: something else is inside. undef: divided by 0.
-  static bool numos_algebraic_value(const gen & g,int bits,gen & value,int depth,GIAC_CONTEXT){
+  // pi (n=0) or e^n to 2^-bits, in whole numbers: a double cannot tell -3 from the
+  // radicand pi*10^15-3-pi*10^15.
+  static gen numos_constant(int n,int bits){
+    // e^n needs more digits than e, about 1.5 bits for each n.
+    const int extra=2*absint(n)+32;
+    const gen scale=pow(plus_two,bits+extra);
+    gen sum=0;
+    if (!n){
+      // 16*atan(1/5)-4*atan(1/239)
+      for (int i=0;i<2;++i){
+	const gen x=i?239:5;
+	gen power=iquo((i?-4:16)*scale,x);
+	for (int k=1;!is_exactly_zero(power);k+=2){
+	  sum+=iquo(power,gen(k));
+	  power=-iquo(power,x*x);
+	}
+      }
+      return sum/scale;
+    }
+    gen term=scale;
+    for (int k=1;!is_exactly_zero(term);++k){
+      sum+=term;
+      term=iquo(term,gen(k));
+    }
+    gen res=scale;
+    for (int left=absint(n);left;left/=2){
+      if (left%2)
+	res=iquo(res*sum,scale);
+      sum=iquo(sum*sum,scale);
+    }
+    return n<0?scale/res:res/scale;
+  }
+
+  // The value of an expression of whole numbers, roots, pi and e^n, each but the whole
+  // numbers to 2^-bits; pi and e only for bounds (constants). With them the test by
+  // falling residuals takes a pole for a root, as x=-(11*sqrt(pi))^(1/3) of
+  // (x^3+11*sqrt(pi))*(x-3)/(x^3+11*sqrt(pi)). i is taken in both modes, a candidate can
+  // be -3 as (i*sqrt(3))^2; square roots of negative numbers only in complex mode. False:
+  // something else is inside. undef: divided by 0.
+  static bool numos_algebraic_value(const gen & g,int bits,gen & value,int depth,GIAC_CONTEXT,bool constants=false){
     if (g.type==_INT_ || g.type==_ZINT || g.type==_FRAC){
       value=g;
-      return numos_rational(g);
+      if (numos_rational(g))
+	return true;
+      // A root in x=(sqrt(2)-1)/2 can be such a fraction.
+      gen den;
+      if (depth>32 || g.type!=_FRAC || !numos_algebraic_value(g._FRACptr->num,bits,value,depth+1,contextptr,constants) || !numos_algebraic_value(g._FRACptr->den,bits,den,depth+1,contextptr,constants))
+	return false;
+      value=is_undef(value) || is_undef(den) || is_exactly_zero(den)?undef:value/den;
+      return true;
     }
     if (g.type==_CPLX){
       value=g;
-      return complex_mode(contextptr) && numos_rational(*g._CPLXptr) && numos_rational(*(g._CPLXptr+1));
+      return numos_rational(*g._CPLXptr) && numos_rational(*(g._CPLXptr+1));
+    }
+    if (constants && g==cst_pi){
+      value=numos_constant(0,bits);
+      return true;
     }
     if (g.type!=_SYMB || depth>32)
       return false;
     const unary_function_ptr & u=g._SYMBptr->sommet;
     const gen & f=g._SYMBptr->feuille;
+    if (constants && u==at_exp){
+      if (f.type!=_INT_ || !f.val || absint(f.val)>1000)
+	return false;
+      value=numos_constant(f.val,bits);
+      return true;
+    }
     if (u==at_plus || u==at_prod){
       const vecteur v=gen2vecteur(f);
       value=u==at_plus?0:1;
       for (unsigned i=0;i<v.size();++i){
 	gen one;
-	if (!numos_algebraic_value(v[i],bits,one,depth+1,contextptr))
+	if (!numos_algebraic_value(v[i],bits,one,depth+1,contextptr,constants))
 	  return false;
 	value=u==at_plus?value+one:value*one;
       }
@@ -1996,9 +2082,10 @@ namespace giac {
     if (expo.type==_FRAC){
       n=expo._FRACptr->num; d=expo._FRACptr->den;
     }
-    if (n.type!=_INT_ || d.type!=_INT_ || absint(n.val)>32 || d.val<1 || d.val>16)
+    // 10^200 stays a power inside a candidate; the size is limited below.
+    if (n.type!=_INT_ || d.type!=_INT_ || absint(n.val)>2000 || d.val<1 || d.val>16)
       return false;
-    if (!numos_algebraic_value(a,bits,value,depth+1,contextptr))
+    if (!numos_algebraic_value(a,bits,value,depth+1,contextptr,constants))
       return false;
     if (is_undef(value))
       return true;
@@ -2024,6 +2111,9 @@ namespace giac {
 	return false;
       if (negative)
 	value=-value;
+      // A root of high degree of so many bits takes too long.
+      if (bits*d.val>20000)
+	return false;
       const gen top=value.type==_FRAC?value._FRACptr->num:value,bottom=value.type==_FRAC?value._FRACptr->den:gen(1);
       gen scale=pow(plus_two,bits),num=iquo(top*pow(scale,d.val),bottom);
       if (d.val==2)
@@ -2162,6 +2252,29 @@ namespace giac {
     NUMOS_ROOT // proven, if root is that of a factor of the equation
   };
 
+  // Bits of the longest whole number or power inside: a residual of numbers this large needs as
+  // many more digits, or no root falls out of it.
+  static int numos_length(const gen & g,int depth){
+    if (g.type==_INT_ || g.type==_ZINT)
+      return sizeinbase2(g);
+    if (g.type==_FRAC)
+      return std::max(numos_length(g._FRACptr->num,depth),numos_length(g._FRACptr->den,depth));
+    int res=0;
+    if (depth<64 && g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i)
+	res=std::max(res,numos_length((*g._VECTptr)[i],depth+1));
+    }
+    if (depth<64 && g.type==_SYMB){
+      const gen & f=g._SYMBptr->feuille;
+      res=numos_length(f,depth+1);
+      if (g._SYMBptr->sommet==at_pow && f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->back().type==_INT_){
+	const int n=std::min(absint(f._VECTptr->back().val),2000);
+	res=std::min(n*numos_length(f._VECTptr->front(),depth+1),20000);
+      }
+    }
+    return res;
+  }
+
   // The answer must not be called complete.
   static void numos_unproven(GIAC_CONTEXT){
     *logptr(contextptr) << gettext("Rounding hides if a number is a root, switching to approx. solutions") << "\n";
@@ -2194,12 +2307,13 @@ namespace giac {
     return numos_heavy(f,under,depth+1);
   }
 
-  static bool numos_divides(const gen & g,int depth){
+  // Only by what has x inside, if x is given.
+  static bool numos_divides(const gen & g,int depth,const gen & x=gen(0)){
     if (depth>64)
       return true;
     if (g.type==_VECT){
       for (unsigned i=0;i<g._VECTptr->size();++i){
-	if (numos_divides((*g._VECTptr)[i],depth+1))
+	if (numos_divides((*g._VECTptr)[i],depth+1,x))
 	  return true;
       }
       return false;
@@ -2209,14 +2323,14 @@ namespace giac {
     const unary_function_ptr & u=g._SYMBptr->sommet;
     const gen & f=g._SYMBptr->feuille;
     // Not by a whole number.
-    if (u==at_inv && f.type!=_INT_ && f.type!=_ZINT)
+    if (u==at_inv && f.type!=_INT_ && f.type!=_ZINT && (is_zero(x) || contains(f,x)))
       return true;
     if (u==at_pow && f.type==_VECT && f._VECTptr->size()==2){
       const gen & base=f._VECTptr->front(),& expo=f._VECTptr->back();
-      if (base.type!=_INT_ && base.type!=_ZINT && expo.type!=_SYMB && is_strictly_positive(-expo,context0))
+      if (base.type!=_INT_ && base.type!=_ZINT && expo.type!=_SYMB && is_strictly_positive(-expo,context0) && (is_zero(x) || contains(base,x)))
 	return true;
     }
-    return numos_divides(f,depth+1);
+    return numos_divides(f,depth+1,x);
   }
 
   // The walk over an expression at x=root. In real mode a part with x may not leave the reals.
@@ -2229,10 +2343,11 @@ namespace giac {
     bool vague; // a pole or a factor 0 is only possible, not proven
     bool outside; // of the domain, for sure
     bool upper; // take a radicand on the cut of the root as a negative number
+    bool wide; // give a root without imaginary part a width there too
     gen node; // the first part with such an end
     gen top; // of a rational function: its numerator in lowest terms, or 0
     const context * contextptr;
-    numos_bounds(const gen & x_,const gen & root_,const context * contextptr_):x(x_),root(root_),accuracy(8*epsilon(contextptr_)),edge(false),pole(false),vague(false),outside(false),upper(false),contextptr(contextptr_){}
+    numos_bounds(const gen & x_,const gen & root_,const context * contextptr_):x(x_),root(root_),accuracy(8*epsilon(contextptr_)),edge(false),pole(false),vague(false),outside(false),upper(false),wide(false),contextptr(contextptr_){}
     bool number() const { return root.type==_DOUBLE_ || root.type==_CPLX; }
     numos_known power(const gen & base,numos_box a,const gen & expo,const numos_box & p,bool strict,numos_box & res,int depth);
     numos_known find(const gen & g,bool strict,numos_box & res,int depth);
@@ -2354,7 +2469,7 @@ namespace giac {
       double a,b;
       if (!numos_double(root,a,b,contextptr))
 	return NUMOS_UNKNOWN;
-      const double by=hypot(a,b)*accuracy,bi=root.type==_CPLX?by:0;
+      const double by=hypot(a,b)*accuracy,bi=root.type==_CPLX || wide?by:0;
       res=numos_box(a-by,a+by,b-bi,b+bi);
       return res.lost()?NUMOS_UNKNOWN:NUMOS_KNOWN;
     }
@@ -2366,14 +2481,17 @@ namespace giac {
     // Complex mode, quoted: eval() makes 0 of sqrt(sqrt(2)*10^17-1-sqrt(2)*10^17).
     const gen here=number() || g.type!=_SYMB?g:subst(g,x,root,complex_mode(contextptr),contextptr);
     // A sum can become one fraction, whose terms cancel in doubles.
-    if ((here.type==_SYMB || (here.type==_FRAC && g.type==_SYMB)) && numos_algebraic_value(here,256,exact,0,contextptr) && numos_algebraic_value(here,512,better,0,contextptr)){
+    if ((here.type==_SYMB || (here.type==_FRAC && g.type==_SYMB)) && numos_algebraic_value(here,256,exact,0,contextptr,true) && numos_algebraic_value(here,512,better,0,contextptr,true)){
       if (is_undef(better))
 	return NUMOS_UNKNOWN;
-      // Only what falls with the precision is left of 0.
+      // Only what falls with the precision is left of 0. What grows is 1 by such a part,
+      // that is looked at below.
       double part[2]={0,0};
+      bool grows=false;
       for (int i=0;i<2;++i){
 	gen one=i?im(better,contextptr):re(better,contextptr);
 	const gen before=i?im(exact,contextptr):re(exact,contextptr);
+	grows=grows || is_strictly_greater(abs(one,contextptr),pow(plus_two,64)*abs(before,contextptr),contextptr);
 	if (is_strictly_greater(pow(plus_two,64)*abs(one-before,contextptr),abs(one,contextptr),contextptr))
 	  one=0;
 	one=evalf_double(one,1,contextptr);
@@ -2381,8 +2499,12 @@ namespace giac {
 	  return NUMOS_UNKNOWN;
 	part[i]=one._DOUBLE_val;
       }
-      res=numos_box(part[0],part[0],part[1],part[1]).rounded();
-      return res.lost()?NUMOS_UNKNOWN:NUMOS_KNOWN;
+      // Nor is a 0 from a fraction taken: (x^2-a)/sqrt(x^2-a) falls like the root of its
+      // divisor, which is 0 there. The parts decide.
+      if (!grows && !(part[0]==0 && part[1]==0 && numos_divides(g,0,x))){
+	res=numos_box(part[0],part[0],part[1],part[1]).rounded();
+	return res.lost()?NUMOS_UNKNOWN:NUMOS_KNOWN;
+      }
     }
     if (g.type!=_SYMB){
       double a,b;
@@ -2584,7 +2706,8 @@ namespace giac {
     const gen there=subst(e,at.x,at.root,false,contextptr);
     const gen quoted=isreal?there:subst(e,at.x,at.root,true,contextptr);
     gen first,second;
-    if (!at.number() && numos_algebraic_value(quoted,256,first,0,contextptr) && numos_algebraic_value(quoted,512,second,0,contextptr)){
+    const int bits=256+2*std::min(numos_length(quoted,0),2000);
+    if (!at.number() && numos_algebraic_value(quoted,bits,first,0,contextptr) && numos_algebraic_value(quoted,2*bits,second,0,contextptr)){
       // The residual of a root falls with the precision, any other one stays.
       if (is_undef(first) || is_undef(second))
 	return NUMOS_NO;
@@ -2669,8 +2792,19 @@ namespace giac {
     return res;
   }
 
+  // Set while the equation solved is one with fractions for the rounded numbers given.
+  static int numos_rounded_input=0;
+  struct numos_rounding {
+    numos_rounding(){ ++numos_rounded_input; }
+    ~numos_rounding(){ --numos_rounded_input; }
+  };
+
   // For a root with pi or e inside: is it proven that e is not 0 there, or not defined?
   static bool numos_refuted(const gen & e,const gen & x,const gen & sol,GIAC_CONTEXT){
+    // Not in an equation made from rounded numbers, as sqrt(1+2*i) in complex mode: a
+    // root of the one given can be none of the fractions taken for it.
+    if (numos_rounded_input)
+      return false;
     // Only for x under roots: what else drops these roots also marks the answer.
     const vecteur vars=rlvarx(e,x);
     for (unsigned i=0;i<vars.size();++i){
@@ -2697,6 +2831,42 @@ namespace giac {
     return wrong && err<=1e-11*size?number:sol;
   }
 
+  // Is a divisor of g, with x inside, 0 at the exact number sol? What falls with the
+  // precision is such a 0: 1 if it is one, 2 if that is not sure, 0 otherwise.
+  static int numos_divisor_zero(const gen & g,const gen & x,const gen & sol,int depth,GIAC_CONTEXT){
+    if (depth>64)
+      return 0;
+    if (g.type==_VECT){
+      for (unsigned i=0;i<g._VECTptr->size();++i){
+	if (int res=numos_divisor_zero((*g._VECTptr)[i],x,sol,depth+1,contextptr))
+	  return res;
+      }
+      return 0;
+    }
+    if (g.type!=_SYMB)
+      return 0;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const gen & f=g._SYMBptr->feuille;
+    gen divisor;
+    if (u==at_inv)
+      divisor=f;
+    if (u==at_pow && f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->back().type!=_SYMB && is_strictly_positive(-f._VECTptr->back(),context0))
+      divisor=f._VECTptr->front();
+    if (contains(divisor,x)){
+      const gen quoted=subst(divisor,x,sol,true,contextptr);
+      const int bits=256+2*std::min(numos_length(quoted,0),2000);
+      gen first,second;
+      if (numos_algebraic_value(quoted,bits,first,0,contextptr,true) && numos_algebraic_value(quoted,2*bits,second,0,contextptr,true) && !is_undef(first) && !is_undef(second)){
+	const gen big=numos_size(first,contextptr),little=numos_size(second,contextptr);
+	if (is_exactly_zero(second) || is_strictly_greater(big,pow(plus_two,64)*little,contextptr))
+	  return 1;
+	if (is_strictly_greater(big,pow(plus_two,12)*little,contextptr))
+	  return 2;
+      }
+    }
+    return numos_divisor_zero(f,x,sol,depth+1,contextptr);
+  }
+
   // Is x=sol a root of e? undefined, small: what evalf finds for e there. Only what is
   // proven to be no root is dropped in silence, for the rest doubt is set.
   static bool numos_is_root(const gen & e,const gen & x,const gen & sol,bool undefined,bool small,bool & doubt,GIAC_CONTEXT,bool * refuted=0){
@@ -2705,6 +2875,21 @@ namespace giac {
     if (verdict==NUMOS_OPEN){
       verdict=small?NUMOS_ROOT:numos_only_rounding(e,at);
       doubt=doubt || (verdict==NUMOS_ROOT && at.edge && !at.zero_at_end(e));
+    }
+    // With i in the equation a root computed without imaginary part can have a tiny one:
+    // -10^6-1.4e-12*i of x^3+10^6*x^2+i*sqrt(2)=0. Only a root is taken from the wider
+    // bounds; beside a cut they would lose one that the narrow ones have.
+    if (verdict==NUMOS_NO && sol.type==_DOUBLE_ && complex_mode(contextptr) && has_i(e)){
+      numos_bounds wide(x,sol,contextptr);
+      wide.wide=true;
+      if (numos_only_rounding(e,wide)==NUMOS_ROOT && !wide.edge)
+	verdict=NUMOS_ROOT;
+    }
+    // A number at which a divisor is 0 is no root, whatever is left of the rest.
+    if (verdict==NUMOS_ROOT && !at.number()){
+      if (const int zero=numos_divisor_zero(e,x,sol,0,contextptr)){
+	verdict=zero==1?NUMOS_NO:NUMOS_DOUBTFUL;
+      }
     }
     doubt=doubt || verdict==NUMOS_DOUBTFUL;
     if (refuted)
@@ -2838,7 +3023,11 @@ namespace giac {
       if (!approx_mode(contextptr) && has_num_coeff(e)){
   gen e_exact=exact(e,contextptr);
   if (!is_undef(e_exact) && !has_num_coeff(e_exact)){
-    vecteur exact_res=solve(e_exact,x,isolate_mode,contextptr);
+    vecteur exact_res;
+    {
+      numos_rounding here;
+      exact_res=solve(e_exact,x,isolate_mode,contextptr);
+    }
     if (!is_undef(exact_res) && !exact_res.empty()){
       vecteur num_res;
       for (unsigned i=0;i<exact_res.size();++i){

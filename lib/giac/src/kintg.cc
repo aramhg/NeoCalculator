@@ -376,9 +376,15 @@ namespace giac {
     return substconj_(N,X,x,dephasage,residue_only,contextptr);
   }
 
+  // kseries.cc
+  extern int numos_in_area;
+  int numos_end(const gen & f,const identificateur & x,const gen & point,int side,GIAC_CONTEXT);
+
   gen surd(const gen & c,int n,GIAC_CONTEXT){
+    // NumOS: surd(0,-3) is 1/0. Not in an integral: its antiderivatives have x*surd(x,-3), which
+    // goes to 0, and the limits they get else do not always end.
     if (is_exactly_zero(c))
-      return c;
+      return n<0 && !numos_in_area?unsigned_inf:c;
     if (n%2 && is_positive(-c,contextptr)){
       // if (c.type==_FLOAT_) return -exp(ln(-c,contextptr)/n,contextptr);
       return -pow(-c,inv(n,contextptr),contextptr);
@@ -3162,7 +3168,417 @@ namespace giac {
   }
 #endif
   // "unary" version
+  static bool numos_high_root(const gen & f){
+    const vecteur roots=mergevecteur(lop(f,at_surd),lop(f,at_NTHROOT));
+    for (unsigned i=0;i<roots.size();++i){
+      const gen & g=roots[i]._SYMBptr->feuille;
+      if (g.type!=_VECT || g._VECTptr->size()!=2)
+	continue;
+      const gen order=(*g._VECTptr)[roots[i].is_symb_of_sommet(at_surd)?1:0];
+      if (order.type!=_INT_ || absint(order.val)>3)
+	return true;
+    }
+    return false;
+  }
+
+  // Is f a single power of an odd root of a linear term, times a constant?
+  static bool numos_root_power(const gen & f,const gen & x,int depth,GIAC_CONTEXT){
+    if (depth>8 || f.type!=_SYMB)
+      return false;
+    const unary_function_ptr & u=f._SYMBptr->sommet;
+    const gen & g=f._SYMBptr->feuille;
+    if (u==at_neg || u==at_inv)
+      return numos_root_power(g,x,depth+1,contextptr);
+    if (g.type!=_VECT || g._VECTptr->empty())
+      return false;
+    const vecteur & w=*g._VECTptr;
+    if (u==at_pow)
+      return w.size()==2 && w[1].type==_INT_ && numos_root_power(w[0],x,depth+1,contextptr);
+    if (u==at_prod){
+      int roots=0;
+      for (unsigned i=0;i<w.size();++i){
+	if (!contains(w[i],x))
+	  continue;
+	if (!numos_root_power(w[i],x,depth+1,contextptr))
+	  return false;
+	++roots;
+      }
+      return roots==1;
+    }
+    if ((u!=at_surd && u!=at_NTHROOT) || w.size()!=2)
+      return false;
+    const gen base=w[u==at_surd?0:1],order=w[u==at_surd?1:0];
+    return order.type==_INT_ && order.val%2 && contains(base,x) &&
+      is_zero(derive(derive(base,x,contextptr),x,contextptr),contextptr);
+  }
+
+  static bool numos_has_root(const gen & g,const gen & x){
+    if (!lop(g,at_surd).empty() || !lop(g,at_NTHROOT).empty())
+      return true;
+    const vecteur powers=lop(g,at_pow);
+    for (unsigned i=0;i<powers.size();++i){
+      const gen & f=powers[i]._SYMBptr->feuille;
+      if (f.type==_VECT && f._VECTptr->size()==2 && f._VECTptr->back().type==_FRAC && contains(f._VECTptr->front(),x))
+	return true;
+    }
+    return false;
+  }
+
+  static bool numos_number(const gen & g,double & d,GIAC_CONTEXT){
+    const gen value=evalf_double(g,1,contextptr);
+    if (value.type!=_DOUBLE_)
+      return false;
+    d=value._DOUBLE_val;
+    return true;
+  }
+
+  // Is g analytic at the number z, and has it a derivative there? Only sums, products, powers, roots
+  // and a few functions whose arguments are surely inside their domains.
+  static bool numos_smooth_at(const gen & g,const gen & x,double z,int depth,GIAC_CONTEXT){
+    if (depth>32)
+      return false;
+    if (g==x || !contains(g,x))
+      return true;
+    if (g.type!=_SYMB)
+      return false;
+    const unary_function_ptr & u=g._SYMBptr->sommet;
+    const vecteur v=gen2vecteur(g._SYMBptr->feuille);
+    for (unsigned i=0;i<v.size();++i){
+      if (!numos_smooth_at(v[i],x,z,depth+1,contextptr))
+	return false;
+    }
+    if (u==at_plus || u==at_prod || u==at_neg || u==at_sin || u==at_cos || u==at_exp || u==at_atan)
+      return true;
+    const bool power=u==at_pow && v.size()==2;
+    if (power && v[1].type==_INT_ && v[1].val>=0)
+      return true;
+    const bool root=(u==at_surd || u==at_NTHROOT) && v.size()==2;
+    double base;
+    if ((!root && !(power && !contains(v[1],x)) && u!=at_inv && u!=at_ln) ||
+	!numos_number(subst(v[u==at_NTHROOT?1:0],x,gen(z),false,contextptr),base,contextptr))
+      return false;
+    return base>1e-6 || (base<-1e-6 && (root || u==at_inv || (power && v[1].type==_INT_)));
+  }
+
+  // below changes its sign next to z. If it is smooth there, and the rest of the fraction is
+  // surely not 0, the pole is of odd order: no area.
+  static bool numos_crossed_pole(const gen & above,const gen & below,const gen & x,double z,GIAC_CONTEXT){
+    double value,slope;
+    return numos_smooth_at(below,x,z,0,contextptr) && numos_smooth_at(above,x,z,0,contextptr) &&
+      numos_number(subst(above,x,gen(z),false,contextptr),value,contextptr) &&
+      numos_number(subst(derive(above,x,contextptr),x,gen(z),false,contextptr),slope,contextptr) &&
+      std::abs(value)>1e-6*(1+std::abs(slope));
+  }
+
+  // Has g, real between l and r, a pole there? The zeros of its denominator are found by solve
+  // for roots and x alone, and by a change of sign otherwise. The exponent of the leading term
+  // tells if there is an area, x^(1/3)/x has one over 0; open: it is not known for one of them.
+  // sign: of g beside all poles, also of the pieces before, or 0 where it is not the same.
+  static bool numos_pole(const gen & g,const gen & x,const gen & l,const gen & r,int & sign,bool & some,bool & open,GIAC_CONTEXT){
+    // Evaluated first: _denom does not see the division as it was typed.
+    const gen fraction=_tan2sincos(eval(g,1,contextptr),contextptr),below=_denom(fraction,contextptr);
+    if (!contains(below,x))
+      return false;
+    double a=0,b=0;
+    const bool low=is_inf(l),high=is_inf(r);
+    if ((!low && !numos_number(l,a,contextptr)) || (!high && !numos_number(r,b,contextptr)))
+      return false;
+    vecteur places;
+    vecteur factors=below.is_symb_of_sommet(at_prod)?gen2vecteur(below._SYMBptr->feuille):vecteur(1,below);
+    for (unsigned k=0;k<factors.size();++k){
+      // A power or a root is 0 where its base is; solve finds nothing for surd(x-1,3)^4.
+      while (factors[k].type==_SYMB && factors[k]._SYMBptr->feuille.type==_VECT && factors[k]._SYMBptr->feuille._VECTptr->size()==2 &&
+	     (factors[k].is_symb_of_sommet(at_pow) || factors[k].is_symb_of_sommet(at_surd) || factors[k].is_symb_of_sommet(at_NTHROOT))){
+	const bool order_first=factors[k].is_symb_of_sommet(at_NTHROOT);
+	const gen base=(*factors[k]._SYMBptr->feuille._VECTptr)[order_first?1:0];
+	if (contains((*factors[k]._SYMBptr->feuille._VECTptr)[order_first?0:1],x))
+	  break;
+	factors[k]=base;
+      }
+      bool solvable=contains(factors[k],x);
+      const vecteur parts=lvar(factors[k]);
+      for (unsigned i=0;solvable && i<parts.size();++i){
+	if (parts[i]==x || !contains(parts[i],x))
+	  continue;
+	// surd() is evaluated to NTHROOT()
+	const bool order_first=parts[i].is_symb_of_sommet(at_NTHROOT);
+	solvable=(order_first || parts[i].is_symb_of_sommet(at_surd) || parts[i].is_symb_of_sommet(at_pow)) &&
+	  parts[i]._SYMBptr->feuille.type==_VECT && parts[i]._SYMBptr->feuille._VECTptr->size()==2 &&
+	  !contains((*parts[i]._SYMBptr->feuille._VECTptr)[order_first?0:1],x) &&
+	  lvar((*parts[i]._SYMBptr->feuille._VECTptr)[order_first?1:0])==vecteur(1,x);
+      }
+      if (!solvable)
+	continue;
+      const vecteur zeros=protect_solve(factors[k],*x._IDNTptr,0,contextptr);
+      for (unsigned i=0;i<zeros.size();++i){
+	if (!is_undef(zeros[i]))
+	  places.push_back(zeros[i]);
+      }
+    }
+    std::vector<double> at,crossed;
+    if (!low && !high){
+      for (int k=1;k<64;++k)
+	at.push_back(a+(b-a)*k/64);
+    }
+    else {
+      const double start=!low?a:(!high?b:0),side=!low?1:-1;
+      for (double d=1.0/64;d<2e4;d*=1.25){
+	at.push_back(start+side*d);
+	if (low && high)
+	  at.push_back(start-side*d);
+      }
+      std::sort(at.begin(),at.end());
+    }
+    double before=0,where=0;
+    for (unsigned i=0;i<at.size();++i){
+      double value;
+      if (!numos_number(subst(below,x,gen(at[i]),false,contextptr),value,contextptr)){
+	before=0;
+	continue;
+      }
+      if (value==0)
+	places.push_back(exact(gen(at[i]),contextptr));
+      else if (before*value<0){
+	double from=where,to=at[i],middle;
+	for (int k=0;k<60;++k){
+	  const double half=(from+to)/2;
+	  if (!numos_number(subst(below,x,gen(half),false,contextptr),middle,contextptr) || middle==0){
+	    from=to=half;
+	    break;
+	  }
+	  (middle*before>0?from:to)=half;
+	}
+	crossed.push_back((from+to)/2);
+      }
+      before=value;
+      where=at[i];
+    }
+    for (unsigned i=0;i<places.size();++i){
+      double z;
+      if (!numos_number(places[i],z,contextptr) || (!low && z<=a) || (!high && z>=b))
+	continue;
+      for (int side=-1;side<=1;side+=2){
+	const int known=numos_end(g,*x._IDNTptr,places[i],side,contextptr);
+	open=open || !known;
+	if (known!=2 && known!=-2)
+	  continue;
+	sign=some && sign!=known/2?0:known/2;
+	some=true;
+      }
+    }
+    for (unsigned i=0;i<crossed.size();++i){
+      if (numos_crossed_pole(_numer(fraction,contextptr),below,x,crossed[i],contextptr)){
+	sign=0;
+	some=true;
+      }
+    }
+    return some;
+  }
+
+  // Is the area of g beside its end finite, or of the given sign?
+  static bool numos_tame_end(const gen & g,const gen & x,const gen & end,int side,int sign,GIAC_CONTEXT){
+    double at=0,first,second;
+    if (!is_inf(end) && !numos_number(end,at,contextptr))
+      return false;
+    const double from=is_inf(end)?1e6:1e-4,to=is_inf(end)?1e12:1e-10;
+    if (is_inf(end))
+      side=end==plus_inf?1:-1;
+    if (!numos_number(subst(g,x,gen(at+side*from),false,contextptr),first,contextptr) ||
+	!numos_number(subst(g,x,gen(at+side*to),false,contextptr),second,contextptr))
+      return false;
+    return (first*sign>=0 && second*sign>=0) || std::abs(second*to)<0.5*std::abs(first*from);
+  }
+
+  // NumOS: complex values are on, x^(1/3) is the principal root. Only a pole inside an area up to
+  // infinity is looked for here, the search comes later for all else. Both ends have to be known.
+  static bool numos_principal_root_area(const vecteur & v,const gen & a,const gen & b,gen & res,GIAC_CONTEXT){
+    const gen x=v[1],f=eval(v[0],1,contextptr);
+    if (!is_inf(a) && !is_inf(b))
+      return false;
+    const vecteur powers=lop(f,at_pow);
+    bool odd=false;
+    for (unsigned i=0;i<powers.size();++i){
+      const gen & w=powers[i]._SYMBptr->feuille;
+      if (w.type==_VECT && w._VECTptr->size()==2 && w._VECTptr->back().type==_FRAC && contains(w._VECTptr->front(),x)){
+	const gen den=w._VECTptr->back()._FRACptr->den;
+	odd=odd || (den.type==_INT_ && den.val%2);
+      }
+    }
+    int sign=0;
+    bool some=false,open=false;
+    if (!odd || !numos_pole(f,x,a,b,sign,some,open,contextptr) || open)
+      return false;
+    const int first=numos_end(f,*x._IDNTptr,a,1,contextptr),last=numos_end(f,*x._IDNTptr,b,-1,contextptr);
+    if (!first || !last)
+      return false;
+    if (first*sign==-2 || last*sign==-2)
+      sign=0;
+    res=!sign?gen(undef):(sign>0?plus_inf:minus_inf);
+    return true;
+  }
+
+  // NumOS: under assume(x<0) the steps of the antiderivative read x^(1/3) as the principal,
+  // complex, root, and a pole where surd() is negative is not seen. Only two things are done
+  // here: a pole over an odd root leaves no area, and a single power of a root is integrated
+  // piece by piece with -surd(-u,n) where u is negative. false: all else, as before.
+  static bool numos_odd_root_area(const vecteur & v,const gen & a,const gen & b,gen & res,GIAC_CONTEXT){
+    const gen x=v[1];
+    if (x.type!=_IDNT || a==b || !lop(v[0],at_abs).empty() || !lop(v[0],at_sign).empty())
+      return false;
+    const vecteur roots=mergevecteur(lop(v[0],at_surd),lop(v[0],at_NTHROOT));
+    vecteur used,radicands,orders;
+    for (unsigned i=0;i<roots.size();++i){
+      const gen & f=roots[i]._SYMBptr->feuille;
+      if (f.type!=_VECT || f._VECTptr->size()!=2)
+	continue;
+      const bool surd_form=roots[i].is_symb_of_sommet(at_surd);
+      const gen base=(*f._VECTptr)[surd_form?0:1],order=(*f._VECTptr)[surd_form?1:0];
+      if (order.type!=_INT_ || order.val%2==0 || !contains(base,x))
+	continue;
+      used.push_back(roots[i]);
+      radicands.push_back(base);
+      orders.push_back(order);
+    }
+    if (used.empty())
+      return numos_principal_root_area(v,a,b,res,contextptr);
+    vecteur cuts;
+    for (unsigned i=0;i<radicands.size();++i){
+      const vecteur zeros=protect_solve(radicands[i],*x._IDNTptr,0,contextptr);
+      for (unsigned j=0;j<zeros.size();++j){
+	if (is_undef(zeros[j]) || evalf_double(zeros[j],1,contextptr).type!=_DOUBLE_)
+	  return false;
+	if (is_strictly_greater(zeros[j],a,contextptr) && is_strictly_greater(b,zeros[j],contextptr) &&
+	    !equalposcomp(cuts,zeros[j]))
+	  cuts.push_back(zeros[j]);
+      }
+    }
+    for (unsigned i=1;i<cuts.size();++i){
+      for (unsigned j=i;j>0 && is_strictly_greater(cuts[j-1],cuts[j],contextptr);--j)
+	std::swap(cuts[j-1],cuts[j]);
+    }
+    int sign=0;
+    bool some=false,open=false,poles=false,exact_=true;
+    vecteur pieces,unseen;
+    bool mirrored=false;
+    for (unsigned i=0;i<=cuts.size();++i){
+      const gen l=i?cuts[i-1]:a,r=i<cuts.size()?cuts[i]:b;
+      const gen inside=is_inf(l)?(is_inf(r)?gen(0):r-1):(is_inf(r)?l+1:(l+r)/2);
+      gen g=v[0];
+      bool negative=false;
+      for (unsigned j=0;j<radicands.size();++j){
+	double value;
+	if (numos_number(subst(radicands[j],x,inside,false,contextptr),value,contextptr) && value<0){
+	  g=subst(g,used[j],-symbolic(at_surd,makesequence(-radicands[j],orders[j])),false,contextptr);
+	  negative=true;
+	}
+      }
+      // Up to infinity the antiderivative is not always searched, so any pole is looked for.
+      if (negative || is_inf(a) || is_inf(b))
+	poles=numos_pole(g,x,l,r,sign,some,open,contextptr) || poles;
+      else
+	unseen.push_back(makevecteur(g,l,r));
+      pieces.push_back(makevecteur(g,l,r));
+      mirrored=negative;
+    }
+    exact_=!poles;
+    // Poles at the edges of the pieces, from the leading term. An infinite end counts only
+    // beside another pole.
+    for (int far_=0;far_<2;++far_){
+      for (unsigned i=0;i<2*pieces.size();++i){
+	const int side=i%2?-1:1;
+	const gen & edge=(*pieces[i/2]._VECTptr)[side>0?1:2];
+	if (is_inf(edge)!=(far_==1) || (far_ && !poles))
+	  continue;
+	const int known=numos_end(v[0],*x._IDNTptr,edge,side,contextptr);
+	exact_=exact_ && known;
+	const int here=known>1?1:(known<0?-1:0);
+	if (!here)
+	  continue;
+	sign=some && sign!=here?0:here;
+	some=poles=true;
+      }
+    }
+    if (cuts.empty() && !poles){
+      if (!mirrored || !numos_root_power(v[0],x,0,contextptr))
+	return false;
+      res=_integrate(makesequence((*pieces[0]._VECTptr)[0],x,a,b),contextptr);
+      return !contains(res,x);
+    }
+    if (poles){
+      // The sign has to be that of the poles in the other pieces, too.
+      for (unsigned i=0;sign && i<unseen.size();++i){
+	const vecteur & p=*unseen[i]._VECTptr;
+	numos_pole(p[0],x,p[1],p[2],sign,some,open,contextptr);
+      }
+      if (open && sign)
+	return false;
+      for (unsigned i=0;sign && !exact_ && i<pieces.size();++i){
+	const vecteur & p=*pieces[i]._VECTptr;
+	if (!numos_tame_end(p[0],x,p[1],1,sign,contextptr) || !numos_tame_end(p[0],x,p[2],-1,sign,contextptr))
+	  sign=0;
+      }
+      // Unevaluated it would get a number.
+      res=!sign?gen(undef):(!exact_?gen(unsigned_inf):(sign>0?plus_inf:minus_inf));
+      return true;
+    }
+    if (!numos_root_power(v[0],x,0,contextptr))
+      return false;
+    const gen low=_integrate(makesequence(v[0],x,a,cuts[0]),contextptr),high=_integrate(makesequence(v[0],x,cuts[0],b),contextptr);
+    if (contains(low,x) || contains(high,x)){
+      // An end that diverges leaves no area.
+      res=undef;
+      return is_inf(low) || is_inf(high);
+    }
+    if (is_inf(low) && is_inf(high)){
+      // A single power has one sign on each side of its zero.
+      double left,right;
+      if (!numos_number(subst(v[0],x,cuts[0]-1,false,contextptr),left,contextptr) ||
+	  !numos_number(subst(v[0],x,cuts[0]+1,false,contextptr),right,contextptr))
+	return false;
+      res=left*right<0?gen(undef):(right>0?plus_inf:minus_inf);
+      return true;
+    }
+    res=low+high;
+    return true;
+  }
+
+  // NumOS: the jump of an antiderivative at a point, in degrees. limit() refuses them, so it is
+  // taken in radians, with the angles of the inverse functions converted. False: not known.
+  static bool numos_jump_in_degrees(const gen & g,const gen & x,const gen & point,gen & res,GIAC_CONTEXT){
+    if (!angle_degree(contextptr) || !lop(g,at_sin).empty() || !lop(g,at_cos).empty() || !lop(g,at_tan).empty())
+      return false;
+    const vecteur angles=mergevecteur(lop(g,at_atan),mergevecteur(lop(g,at_asin),lop(g,at_acos)));
+    vecteur degrees;
+    for (unsigned i=0;i<angles.size();++i){
+      const gen & u=angles[i]._SYMBptr->feuille;
+      if (!lop(u,at_atan).empty() || !lop(u,at_asin).empty() || !lop(u,at_acos).empty())
+	return false;
+      degrees.push_back(180*angles[i]/cst_pi);
+    }
+    const gen inside=quotesubst(g,angles,degrees,contextptr);
+    angle_radian(true,contextptr);
+    gen first=limit(inside,*x._IDNTptr,point,-1,contextptr),second=limit(inside,*x._IDNTptr,point,1,contextptr);
+    if (!angles.empty() && !is_undef(first) && !is_undef(second) && !is_inf(first) && !is_inf(second)){
+      // An angle left in the result would be read in degrees.
+      first=evalf_double(first,1,contextptr);
+      second=evalf_double(second,1,contextptr);
+    }
+    angle_radian(false,contextptr);
+    if (is_undef(first) || is_undef(second))
+      return false;
+    res=first-second;
+    if (res.type==_DOUBLE_ && std::abs(res._DOUBLE_val)<=1e-12*(1+std::abs(first._DOUBLE_val)))
+      res=0;
+    return true; // undef: a pole
+  }
+
+  struct numos_area {
+    numos_area(){ ++numos_in_area; }
+    ~numos_area(){ --numos_in_area; }
+  };
+
   gen _integrate(const gen & args,GIAC_CONTEXT){
+    const numos_area here;
     if (complex_variables(contextptr))
       *logptr(contextptr) << gettext("! complex variables is set, this can lead to fairly complex answers.\nIt is recommended to switch off complex variables in the settings or by complex_variables:=0;\n and declare individual variables to be complex by e.g. assume(a,complex).") << "\n";
 #ifdef LOGINT
@@ -3268,6 +3684,15 @@ namespace giac {
       else {
 	gen xval=assumeeval(x,contextptr);
 	gen a(v[2]),b(v[3]);
+	{
+	  // NumOS: odd roots of negative numbers, also up to infinity.
+	  const bool down=is_greater(a,b,contextptr);
+	  gen area;
+	  if ((down || is_greater(b,a,contextptr)) && numos_odd_root_area(v,down?b:a,down?a:b,area,contextptr)){
+	    restorepurge(xval,x,contextptr);
+	    return down?-area:area;
+	  }
+	}
 	if (evalf_double(a,1,contextptr).type==_DOUBLE_ && evalf_double(b,1,contextptr).type==_DOUBLE_){
 	  bool neg=false;
 	  if (is_greater(v[2],v[3],contextptr)){
@@ -3618,14 +4043,19 @@ namespace giac {
       res=subst(primitive,*x._IDNTptr,borne_sup,false,contextptr)-subst(primitive,*x._IDNTptr,borne_inf,false,contextptr);
     }
     vecteur sp;
-    sp=lidnt(evalf(makevecteur(primitive,borne_inf,borne_sup),1,contextptr));
+    // NumOS: infinity is an identifier too, so no integral up to it was checked for points
+    // inside, and int(x^(-2),x,-infinity,infinity) was 0.
+    sp=lidnt(evalf(makevecteur(primitive,is_inf(borne_inf)?zero:borne_inf,
+			       is_inf(borne_sup)?zero:borne_sup),1,contextptr));
     if (sp.size()>1){
       *logptr(contextptr) << gettext("No checks were made for answer. Confirm with\n  preval(")+primitive.print(contextptr)+","+borne_inf.print(contextptr)+","+borne_sup.print(contextptr)+")" << "\n" ;
       sp.clear();
     }
     else {
-      if ((is_inf(borne_inf) || evalf_double(borne_inf,1,contextptr).type==_DOUBLE_)
-	  && (is_inf(borne_sup) || evalf_double(borne_sup,1,contextptr).type==_DOUBLE_)){
+      // NumOS: under an assumption with an infinite end solve finds no point at all, and
+      // int(x^(-2),x,-infinity,infinity) was 0.
+      if (!is_inf(borne_inf) && evalf_double(borne_inf,1,contextptr).type==_DOUBLE_
+	  && !is_inf(borne_sup) && evalf_double(borne_sup,1,contextptr).type==_DOUBLE_){
 	gen xval=assumeeval(x,contextptr);
 	if (is_greater(borne_sup,borne_inf,contextptr))
 	  giac_assume(symb_and(symb_superieur_egal(x,borne_inf),symb_inferieur_egal(x,borne_sup)),contextptr);
@@ -3636,8 +4066,27 @@ namespace giac {
 	if (!lidnt(evalf_double(sp,1,contextptr)).empty())
 	  return gensizeerr("Unable to handle singularities of "+ primitive.print(contextptr)+" at "+gen(sp).print(contextptr));
       }
-      else
+      // NumOS: up to infinity nothing was searched before, and in a long antiderivative with
+      // abs() or a root, as that of sqrt(abs(x))/(1+x^4), the search does not end.
+      else if ((is_inf(borne_inf) || is_inf(borne_sup)) &&
+	       ((taille(primitive,101)>100 && (!lop(primitive,at_abs).empty() || !lop(primitive,at_sign).empty())) ||
+		(taille(primitive,31)>30 && numos_has_root(primitive,x))))
+	sp.clear();
+      else {
 	sp=protect_find_singularities(primitive,*x._IDNTptr,0,contextptr);
+	// NumOS: without the assumption a periodic function has a family of points. Where an
+	// end diverges a point inside still counts, 1/(x+8) from -infinity to 1 has no value.
+	// Only with roots of order 4 and more the search takes very long, and it is left.
+	if ((is_inf(borne_inf) || is_inf(borne_sup)) &&
+	    ((is_inf(res) && numos_high_root(v[0])) || !lidnt(evalf_double(sp,1,contextptr)).empty()))
+	  sp.clear();
+      }
+      // NumOS: no search solves abs() without the assumption, and there is no numeric
+      // area up to infinity: int(sqrt(abs(x))/(1+x^2),x,-inf,inf) was undefined.
+      if (is_undef(sp) && (is_inf(borne_inf) || is_inf(borne_sup))){
+	*logptr(contextptr) << gettext("No checks were made for singular points of the antiderivative") << "\n" ;
+	sp.clear();
+      }
       if (is_undef(sp)){
 	*logptr(contextptr) << gettext("Unable to find singular points of antiderivative") << "\n" ;
 	if (!tegral(v0orig,x,aorig,borig,1e-12,(1<<10),res,true,contextptr))
@@ -3648,6 +4097,8 @@ namespace giac {
     // FIXME if v depends on an integer parameter, find values in inf,sup
     comprim(sp);
     int sps=int(sp.size());
+    const gen unchecked=res;
+    bool pole=false;
     for (int i=0;i<sps;i++){
       if (sp[i].type==_DOUBLE_ || sp[i].type==_REAL || has_op(sp[i],*at_rootof)){
 	*logptr(contextptr) << gettext("Unable to handle approx. or algebraic extension singular point\n")+sp[i].print(contextptr)+gettext(" of antiderivative");
@@ -3658,11 +4109,36 @@ namespace giac {
       if ( (ordonne && is_strictly_greater(sp[i],borne_inf,contextptr) && is_strictly_greater(borne_sup,sp[i],contextptr) ) || 
 	   (desordonne && is_strictly_greater(sp[i],borne_sup,contextptr) && is_strictly_greater(borne_inf,sp[i],contextptr) )
 	   )
-	res += limit(primitive,*x._IDNTptr,sp[i],-1,contextptr)-limit(primitive,*x._IDNTptr,sp[i],1,contextptr);
+	{
+	  gen jump;
+	  // In degrees some antiderivatives are wrong: without an infinite end the area stays refused.
+	  if (angle_radian(contextptr) || (!is_inf(borne_inf) && !is_inf(borne_sup)))
+	    jump=limit(primitive,*x._IDNTptr,sp[i],-1,contextptr)-limit(primitive,*x._IDNTptr,sp[i],1,contextptr);
+	  else if (numos_jump_in_degrees(primitive,x,sp[i],jump,contextptr)){
+	    // A sum with a double reads the angles in radians.
+	    if (jump.type==_DOUBLE_)
+	      res=evalf_double(res,1,contextptr);
+	  }
+	  else {
+	    // NumOS: up to infinity no point was looked at before, and the area is mostly right.
+	    *logptr(contextptr) << gettext("No checks were made for singular points of the antiderivative") << "\n" ;
+	    res=unchecked;
+	    break;
+	  }
+	  if (is_undef(jump) && (is_inf(borne_inf) || is_inf(borne_sup))){
+	    // Both limits are infinite, without a sign: x^(-4/3)+abs(x) at 0. The function has one.
+	    const int after=numos_end(v[0],*x._IDNTptr,sp[i],1,contextptr),before=numos_end(v[0],*x._IDNTptr,sp[i],-1,contextptr);
+	    if (after==before && (after==2 || after==-2))
+	      jump=after>0?plus_inf:minus_inf;
+	  }
+	  // NumOS: int(1/(x-2)^2,x,infinity,0) had the sign of the area from 0 to infinity.
+	  res += desordonne?-jump:jump;
+	  pole=pole || is_inf(jump);
+	}
     }
     if (!is_zero(rem)){
-      if (is_inf(res))
-	return symb_integrate(v[0],x,v[2],v[3]);
+      if (is_inf(res)) // unevaluated, an area over a pole would get a number
+	return pole?gen(undef):symb_integrate(v[0],x,v[2],v[3]);
       if (ordonne || !desordonne)
 	res = res + symb_integrate(rem,x,v[2],v[3]);
       else

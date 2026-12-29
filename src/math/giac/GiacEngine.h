@@ -142,6 +142,8 @@ struct CalculusDetails {
     // Only where the function is real: no derivative at a point with complex values at
     // it or right beside it, such as x^(3/2) at 0, and no integral over such values.
     bool realOnly = true;
+    // CalculusApp's notation: in degrees the result keeps the pi/180 it was computed with.
+    bool explicitAngles = false;
 };
 
 struct CalculusRequest {
@@ -393,7 +395,7 @@ public:
     CalculusTutorVerification verifyCalculusTutor(
         const CalculusRequest& request,
         const std::string& nativeResultExpression,
-        vpam::AngleMode angle = vpam::g_angleMode);
+        vpam::AngleMode angle = vpam::g_angleMode, SolveDomainPolicy domain = SolveDomainPolicy::RealOnly);
 
     /**
      * GIAC-D01: solve one equation in one Giac call and adapt the returned

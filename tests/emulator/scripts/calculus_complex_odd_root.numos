@@ -1,0 +1,22 @@
+# QA of c33c20e1/e4aa0191: with complex numbers on, the Calculus app keeps principal values,
+# as the Calculation app does. d/dx (-8)^(1/3)*x is 1 + i*sqrt(3), not -2.
+wait 200
+set_equations_complex_policy complex
+open_app Calculus
+wait 60
+key (
+key neg
+key 8
+key right
+key ^
+key 1
+key FRAC
+key 3
+key right
+key right
+key MUL
+key x
+key enter
+wait 120
+assert_calculus_status ok
+assert_calculus_result_exact (1/2+i*sqrt(3)/2)*8^(1/3)

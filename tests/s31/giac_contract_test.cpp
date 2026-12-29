@@ -1120,6 +1120,361 @@ void oddRoots() {
           "the curve of x^(1/3) at -8: " + std::to_string(y));
 }
 
+// QA of c33c20e1: values that the real odd root must not change.
+void oddRootsQa() {
+    const auto run = [](const char* text) { return engine().simplify(text, vpam::AngleMode::RAD); };
+    const auto shown = [](const MathEngineResult& r) { return r.exactText + " | " + r.approximateText; };
+    // A principal sixth root squared is the principal cube root: not real for a negative radicand.
+    for (const char* text : {"((1-sqrt(2))^(1/6))^2", "sqrt(2-pi)^(2/3)"}) {
+        const auto r = run(text);
+        check(r.ok() && r.approximateText.find('i') != std::string::npos,
+              std::string(text) + " is not real: " + shown(r));
+    }
+    // The areas of positive functions that diverge at 0 are +infinity, or refused.
+    for (const char* text : {"int(x^(-4/3),x,0,1)", "int(x^(-4/3),x,-infinity,infinity)",
+                             "int((2*x+1)^(-4/3),x,-1/2,0)"}) {
+        const auto r = run(text);
+        check(!r.ok() || r.exactText.find("infinity") != std::string::npos || r.exactText == "oo",
+              std::string(text) + " diverges: " + shown(r));
+    }
+    const auto limit = [&](const char* text, double wanted) {
+        const auto r = run(text);
+        const std::string& number = r.approximateText.empty() ? r.exactText : r.approximateText;
+        check(r.ok() && std::fabs(std::strtod(number.c_str(), nullptr) - wanted) < 1e-9,
+              std::string(text) + " is " + std::to_string(wanted) + ": " + shown(r));
+    };
+    limit("limit((8*x)^(1/3)/x^(1/3),x=0)", 2);
+    limit("limit(sin(x)^(1/3)/x^(1/3),x=0)", 1);
+    const auto up = run("limit(x^(-1/3),x=0,1)");
+    check(up.ok() && up.exactText == "+infinity", "limit(x^(-1/3),x=0,1) is +infinity: " + shown(up));
+}
+
+// The repair of those findings: both sides of a zero of a radicand, areas that diverge
+// inside an unbounded range, principal values that Giac joins, integrals that hang.
+void oddRootsRepair() {
+    const auto run = [](const char* text) { return engine().simplify(text, vpam::AngleMode::RAD); };
+    const auto shown = [](const MathEngineResult& r) { return r.exactText + " | " + r.approximateText; };
+    const auto number = [&](const char* text, double re, double im) {
+        const auto r = run(text);
+        const std::string& printed = r.approximateText.empty() ? r.exactText : r.approximateText;
+        char* rest = nullptr;
+        const double got = std::strtod(printed.c_str(), &rest);
+        const double other = *rest == '+' || *rest == '-' ? std::strtod(rest, nullptr) : 0;
+        check(r.ok() && std::fabs(got - re) < 1e-9 && std::fabs(other - im) < 1e-9, std::string(text) + ": " + shown(r));
+    };
+    number("limit(x^(1/3)/abs(x)^(1/3),x=0,-1)", -1, 0);
+    number("limit((x^(1/3))^2/(x^2)^(1/3),x=0)", 1, 0);
+    number("limit((-x)^(1/3)/x^(1/3),x=0)", -1, 0);
+    number("limit(atan(x^(-1/3)),x=0,-1)", -std::acos(0.0), 0);
+    number("limit(exp(x^(-1/3)),x=0,-1)", 0, 0);
+    const auto sides = run("limit(x^(1/3)/abs(x)^(1/3),x=0)");
+    check(!sides.ok(), "a limit with two values: " + shown(sides));
+    for (const char* text : {"int(x^(-2),x,-infinity,infinity)", "int(x^(-2),x,-1,infinity)",
+                             "int(x^(-4/3),x,-infinity,1)", "int(x^(-4/3),x,-1,infinity)",
+                             "int(1/(x^2-2*x+1),x,-infinity,infinity)", "int((x-1)^(-4/3),x,-infinity,infinity)"}) {
+        const auto r = run(text);
+        check(!r.ok() || r.exactText.find("infinity") != std::string::npos || r.exactText == "oo",
+              std::string(text) + " diverges: " + shown(r));
+    }
+    number("int(1/(x^2),x,1,infinity)", 1, 0);
+    number("int(x^(-2/3)/(1+x^2),x,-infinity,infinity)", 4 * std::acos(0.0), 0);
+    // (pi-2)^(1/3) and (sqrt(2)-1)^(1/3), turned by 60 and 120 degrees.
+    const double a = std::cbrt(2 * std::acos(0.0) - 2), b = std::cbrt(std::sqrt(2.0) - 1), s3 = std::sqrt(3.0);
+    number("e^(ln(2-pi)/3)", a / 2, a * s3 / 2);
+    number("sqrt(2-pi)^(2/3)", a / 2, a * s3 / 2);
+    number("(1-sqrt(2))^(1/6)*(1-sqrt(2))^(1/6)", b / 2, b * s3 / 2);
+    number("((i^2)^(1/6))^2", 0.5, s3 / 2);
+    CalculusRequest request;
+    request.operation = CalculusOperation::IntegrateIndefinite;
+    CalculusDetails bounds;
+    const char* slow[][3] = {{"1/(x^(-5/7)+2)", "-infinity", "1"}, {"1/((-x-27)^(-5/3)+2)", "-8", "infinity"},
+                             {"1/((x+1)^(5/3)+2)", "-infinity", "10"}, {"1/((x+1)^(-4/3)+2)", "-27", "1"}};
+    for (const auto& one : slow) {
+        request.expression = one[0];
+        bounds.lower = one[1];
+        bounds.upper = one[2];
+        const auto r = engine().calculus(request, bounds, vpam::AngleMode::RAD);
+        check(!r.ok(), std::string(one[0]) + " is refused: " + r.exactText);
+    }
+    request.operation = CalculusOperation::Differentiate;
+    request.expression = "(-8)^(1/3)*x";
+    const auto real = engine().evaluateCalculusStructured(request, vpam::AngleMode::RAD);
+    const auto complex = engine().evaluateCalculusStructured(request, vpam::AngleMode::RAD,
+                                                             SolveDomainPolicy::RealAndComplex);
+    check(real.ok() && (real.exactText == "-2" || real.exactText == "-8^(1/3)"), "d/dx in real mode: " + real.exactText);
+    check(complex.ok() && complex.exactText.find('i') != std::string::npos, "d/dx in complex mode: " + complex.exactText);
+    check(engine().verifyCalculusTutor(request, "-2", vpam::AngleMode::RAD).agreed, "the tutor, real");
+    check(!engine().verifyCalculusTutor(request, "-2", vpam::AngleMode::RAD, SolveDomainPolicy::RealAndComplex).agreed,
+          "the tutor, complex");
+}
+
+// A pole where an odd root is negative, and limits from one side of a zero of the radicand.
+void oddRootPoles() {
+    const auto run = [](const char* text) { return engine().simplify(text, vpam::AngleMode::RAD); };
+    const auto shown = [](const MathEngineResult& r) { return r.exactText + " | " + r.approximateText; };
+    for (const char* text : {"int(1/(x^(1/3)+2),x,-10,1)", "int(1/(x^(1/3)+2),x,1,-10)", "int(1/(x^(1/3)+2),x,-27,0)",
+                             "int(1/(x^(1/5)+1),x,-3,0)", "int(1/(2*x^(1/3)+1),x,-1,1)",
+                             "int(1/(x^(1/3)+2),x,-infinity,1)", "int(1/(x+8),x,-infinity,1)",
+                             "int(tan(x^(1/3)),x,-8,0)", "int(1/(x^(5/3)+1),x,-infinity,0)",
+                             "int(1/(x^(5/3)+1),x,-infinity,1)", "int(x^(-5/3),x,-infinity,2)"}) {
+        const auto r = run(text);
+        check(!r.ok() || r.exactText.find("integrate") != std::string::npos,
+              std::string(text) + " diverges: " + shown(r));
+    }
+    const auto number = [&](const char* text, double wanted) {
+        const auto r = run(text);
+        const std::string& printed = r.approximateText.empty() ? r.exactText : r.approximateText;
+        check(r.ok() && std::fabs(std::strtod(printed.c_str(), nullptr) - wanted) < 1e-9 &&
+                  printed.find('i') == std::string::npos,
+              std::string(text) + ": " + shown(r));
+    };
+    number("int(x^(-5/3),x,-infinity,-1)", -1.5);
+    number("int(x^(-1/3),x,-1,1)", 0);
+    number("int(x^(-2/3),x,-8,8)", 12);
+    number("int(1/(x^(1/3)+2),x,-7,1)", 21.009479447);
+    const auto limit = [&](const char* text, const char* wanted) {
+        const auto r = run(text);
+        check(r.ok() && r.exactText == wanted, std::string(text) + " is " + wanted + ": " + shown(r));
+    };
+    limit("limit(x^(-1/3),x=0,-1)", "-infinity");
+    limit("limit(x^(-1/3),x=0,1)", "+infinity");
+    limit("limit((x-1)^(-1/3),x=1,-1)", "-infinity");
+    limit("limit(x^(-5/3),x=0,-1)", "-infinity");
+    limit("limit((x+8)^(-1/5),x=-8,-1)", "-infinity");
+    limit("limit(-x^(-1/3),x=0,1)", "-infinity");
+    limit("limit((-x)^(-1/3),x=0,1)", "-infinity");
+    limit("limit(x^(-2/3),x=0,-1)", "+infinity");
+    limit("limit(x^(-1/3),x=0)", "oo");
+    // A pole at the zero of the radicand: the sign is that of the function.
+    limit("int((2*x)^(-4/3),x,-infinity,2)", "+infinity");
+    limit("int(x^(-4/3),x,0,1)", "+infinity");
+    limit("int(x^(-4/3)+ln(abs(x)),x,-1,infinity)", "+infinity");
+    limit("int(1/(x-2)^2,x,infinity,0)", "-infinity");
+    limit("int(x^(-5/3),x,-3,0)", "-infinity");
+    limit("int(x^(-5/3),x,0,2)", "+infinity");
+
+    // Up to infinity the singular points were searched in a long antiderivative without end.
+    number("int(sqrt(abs(x))/(1+x^4),x,-infinity,infinity)", 1.700217692);
+    number("int(abs(x^(1/3))/(1+x^2),x,-2,3)", 2.032245782);
+
+    // All roots asked, where proot lost the real one among many close ones.
+    const auto holds = [](const std::string& left, const std::string& right, const char* root) {
+        const auto r = engine().solveStructured({left, right}, "x", SolveDomainPolicy::RealAndComplex,
+                                                vpam::AngleMode::RAD);
+        check(r.rawExactText.find(root) != std::string::npos,
+              left + " = " + right + " has " + root + ": " + r.rawExactText);
+    };
+    holds("(x^(1/3)+1)^(-1/5)+x^2", "4", "1.77389461425");
+    holds("(x^(1/5)+1)^(-1/5)+x^2", "4", "1.7719012792");
+    holds("x*(4-x^2)^15-(1-(4-x^2)^5)^3", "0", "-2.29281935684");
+}
+
+// QA of that repair: right answers that became wrong or are refused.
+void oddRootsRepairQa() {
+    const auto near = [](const std::string& text, double wanted, bool ok, const std::string& shown) {
+        check(ok && std::fabs(std::strtod(text.c_str(), nullptr) - wanted) < 1e-9, shown);
+    };
+    const auto run = [&](const char* text, double wanted) {
+        const auto r = engine().simplify(text, vpam::AngleMode::RAD);
+        const std::string& number = r.approximateText.empty() ? r.exactText : r.approximateText;
+        near(number, wanted, r.ok() && number.find('i') == std::string::npos,
+             std::string(text) + " is " + std::to_string(wanted) + ": " + r.exactText + " | " + r.approximateText);
+    };
+    const double pi = 2 * std::acos(0.0);
+    // Convergent areas up to infinity of functions with abs(): shown as undefined.
+    run("int(sqrt(abs(x))/(1+x^2),x,-infinity,infinity)", pi * std::sqrt(2.0));
+    run("int(abs(x)^(1/3)/(1+x^2),x,-infinity,infinity)", 2 * pi / std::sqrt(3.0));
+    run("int(sqrt(abs(x))*exp(-x^2),x,-infinity,infinity)", std::tgamma(0.75));
+    run("int(sqrt(abs(x))/(1+x^2),x,-1,infinity)", 2.70893696348);
+    // x^(1/3)*(x-a)^(1/3)/x^(1/3) goes to -a^(1/3); a is nearer to 0 than the first sample.
+    run("limit((x*(x-1/10^4))^(1/3)/x^(1/3),x=0,1)", -std::cbrt(1e-4));
+    // Convergent areas with a power of a root in the denominator: refused.
+    CalculusRequest request;
+    request.operation = CalculusOperation::IntegrateIndefinite;
+    const struct { const char* f; const char* from; const char* to; double wanted; } areas[] = {
+        {"1/(x^(5/3)+x)", "1", "infinity", 1.5 * std::log(2.0)},
+        {"1/(x^(5/3)+1)", "0", "infinity", 0.6 * pi / std::sin(0.6 * pi)},
+        {"x/(x^(8/3)+1)", "-infinity", "infinity", 0},
+    };
+    for (const auto& one : areas) {
+        request.expression = one.f;
+        CalculusDetails bounds;
+        bounds.lower = one.from;
+        bounds.upper = one.to;
+        const auto r = engine().calculus(request, bounds, vpam::AngleMode::RAD);
+        const std::string& number = r.approximateText.empty() ? r.exactText : r.approximateText;
+        near(number, one.wanted, r.ok(), std::string(one.f) + " from " + one.from + ": " + r.exactText + " | " + r.diagnostic);
+    }
+}
+
+// The path of the integral template in Calculation (evaluateStructured), against values
+// found by hand or by an independent quadrature.
+void oddRootIntegralPathQa() {
+    const auto integral = [](const char* text, double wanted) {
+        const auto r = engine().evaluateStructured(text, true, vpam::AngleMode::RAD);
+        const std::string& number = r.base.approximateText.empty() ? r.base.exactText : r.base.approximateText;
+        char* rest = nullptr;
+        const double got = std::strtod(number.c_str(), &rest);
+        check(r.base.ok() && !number.empty() && *rest == '\0' && std::fabs(got - wanted) < 1e-8,
+              std::string(text) + ": " + r.base.exactText + " | " + r.base.approximateText + " | " + r.base.diagnostic);
+    };
+    // The answer is (b-a)*f(x), with x in it.
+    integral("int((x-9)^(1/3)*cos(x),x,0,1)", -1.72020387657);
+    integral("int((x-1)^(2/3)*(x-2)^(1/7),x,0,1)", -0.642074000909);
+    integral("int((1-x)^(2/3)*(x-2)^(1/3),x,-8,1)", -43.1669108705);
+    // A positive integrand with the answer 0.
+    integral("int((1-x)^(2/3)/(1+x^2),x,-infinity,infinity)", 6.85564906694);
+    integral("int((1-x)^(1/3)/(1+x^2),x,-infinity,infinity)", 1.82535678668);
+    // An odd integrand: 0. "vector::reserve" now.
+    integral("int(x^(1/5)*exp(-x^2),x,-8,8)", 0);
+}
+
+// Odd roots in limits from the exact leading term, and areas whose antiderivative has no
+// value at an end or a jump, in radians and in degrees.
+void oddRootLeadingTerms() {
+    const auto limit = [](const char* text, const char* wanted) {
+        const auto r = engine().evaluate(text, vpam::AngleMode::RAD);
+        check(r.ok() && r.exactText == wanted, std::string(text) + " is " + wanted + ": " + r.exactText);
+    };
+    limit("limit((x^2+x/10^6)^(1/3)*x^(-1/5),x=0)", "0");
+    limit("limit((x^2+27*x)^(1/3)/x^(1/3),x=0)", "3");
+    limit("limit(x^(-1/3)-x^(-2/3),x=0)", "-infinity");
+    limit("limit(x^(-1/3)-(8*x)^(-1/3),x=0,1)", "+infinity");
+    limit("limit(1/(x^(1/3)-x^(1/5)),x=0,1)", "-infinity");
+    limit("limit((sin(x)-x)^(-1/3),x=0,-1)", "+infinity");
+    limit("limit(x^(1/3)/(x+8)^(1/3),x=-8,1)", "-infinity");
+    limit("limit((x+8)^(1/3)/(x+8),x=-8)", "+infinity");
+    limit("limit(((x-1)*(x-2))^(-1/3)+(x-1)^(-1/3),x=1,-1)", "0");   // the poles cancel
+    limit("limit(x-10^5*x^(2/3),x=+infinity)", "+infinity");
+    limit("limit(1/(x^(-1/3)+(x^2)^(-2/3)*(x^2)^(-1/5)),x=0)", "0");
+    for (const auto angle : {vpam::AngleMode::RAD, vpam::AngleMode::DEG}) {
+        const auto area = [&](const char* text, double wanted) {
+            const auto r = engine().evaluateStructured(text, true, angle);
+            const std::string& number = r.base.approximateText.empty() ? r.base.exactText : r.base.approximateText;
+            char* rest = nullptr;
+            const double got = std::strtod(number.c_str(), &rest);
+            check(r.base.ok() && !number.empty() && *rest == '\0' && std::fabs(got - wanted) < 1e-8,
+                  std::string(text) + ": " + r.base.exactText + " | " + r.base.approximateText + " | " + r.base.diagnostic);
+        };
+        area("int(x^(2/5)*exp(-x^2),x,0,1)", 0.494031826955);
+        area("int(x^(2/3)*exp(-x^2),x,0,1)", 0.397455186922);
+        area("int(x^(4/3)*exp(-x^2),x,-8,8)", 0.92771933363);
+        area("int((-x)^(9/5)*exp(-x^2),x,1,0)", 0.206689756119);
+        area("int((-x)^(-1/3)*(x^2-3),x,-8,8)", 0);
+        area("int(sign(x)/(x^2+2*x+5),x,-infinity,infinity)", -std::atan(0.5));
+        area("int(abs(x)/(1+x^2)^2,x,-infinity,infinity)", 1);
+        area("int(sign(x)*exp(-x^2/2+x),x,-1,infinity)", 2.9153924529);
+        for (const char* text : {"int((3*x+4)^(2/3),x,-infinity,infinity)", "int(x^(1/3)/(x-50000)^2,x,0,infinity)",
+                                 "int(1/abs(x),x,-1,infinity)"}) {
+            const auto r = engine().evaluateStructured(text, true, angle);
+            check(r.base.ok() && (r.base.exactText == "+infinity" || r.base.exactText == "oo"),
+                  std::string(text) + " diverges: " + r.base.exactText + " | " + r.base.diagnostic);
+        }
+        const auto both = engine().evaluateStructured("int(x^(1/3),x,-infinity,infinity)", true, angle);
+        check(!both.base.ok(), "two infinite areas of different sign: " + both.base.exactText);
+    }
+}
+
+// A pole is of order 1 or more, by the exponent and the logarithms, not by how fast the values grow.
+void orderOfOddRootPoles() {
+    for (const auto angle : {vpam::AngleMode::RAD, vpam::AngleMode::DEG}) {
+        const auto run = [&](const char* text) { return engine().evaluateStructured(text, true, angle); };
+        const auto shown = [](const char* text, const StructuredEngineResult& r) {
+            return std::string(text) + ": " + r.base.exactText + " | " + r.base.approximateText + " | " + r.base.diagnostic;
+        };
+        const std::pair<const char*, double> finite[] = {
+            {"int(x^(-20/21),x,0,1)", 21},       {"int(x^(-28/29),x,-1,1)", 58},
+            {"int((x-2)^(-2/3)*ln(x-2)^8,x,2,3)", 793618560},
+            {"int(x^(-10/11)*ln(x),x,0,1)", -121}, {"int(x^(-8/7),x,0,0)", 0}};
+        for (const auto& one : finite) {
+            // Limits with a logarithm are refused in degrees, as before.
+            if (angle == vpam::AngleMode::DEG && std::string(one.first).find("ln") != std::string::npos) continue;
+            const auto r = run(one.first);
+            const std::string& number = r.base.approximateText.empty() ? r.base.exactText : r.base.approximateText;
+            char* rest = nullptr;
+            const double got = std::strtod(number.c_str(), &rest);
+            check(r.base.ok() && !number.empty() && *rest == '\0' && std::fabs(got - one.second) < 1e-8 * (1 + std::fabs(one.second)),
+                  shown(one.first, r));
+        }
+        for (const char* text : {"int(x^(-22/21),x,0,1)", "int(x^(-22/21)*ln(x)^2,x,0,1)", "int((x+5/2)^(-10/9)/(x+9),x,-3,3)",
+                                 "int((x-pi)^(-22/21),x,0,4)", "int(x^(1/3)/(x-50000)^2,x,0,infinity)"}) {
+            const auto r = run(text);
+            check(r.base.ok() && (r.base.exactText == "+infinity" || r.base.exactText == "oo"), shown(text, r));
+        }
+        const auto mixed = run("int(x^(-22/21)*ln(x),x,-1,2)");
+        check(!mixed.base.ok(), shown("a logarithm of negative numbers", mixed));
+        check(engine().evaluate("limit(cos(x)/surd(x,3),x=0,-1)", angle).exactText == "-infinity", "cos(x)/surd(x,3) before 0");
+        check(engine().evaluate("limit(sin(x)/surd(x,3),x=0)", angle).exactText == "0", "sin(x)/surd(x,3) at 0");
+    }
+    const auto pole = engine().evaluateStructured("int(x^(1/3)/(x-50000)^2,x,0,infinity)", true, vpam::AngleMode::RAD,
+                                                  SolveDomainPolicy::RealAndComplex);
+    check(pole.base.exactText == "+infinity", "a pole with complex values on: " + pole.base.exactText + " | " + pole.base.approximateText);
+}
+
+// The area of a real function is never shown as a complex number.
+void complexAreas() {
+    const auto run = [](const char* text) { return engine().evaluateStructured(text, true, vpam::AngleMode::RAD); };
+    const auto shown = [](const StructuredEngineResult& r) {
+        return r.base.exactText + " | " + r.base.approximateText + " | " + r.base.diagnostic;
+    };
+    const auto complex = [](const StructuredEngineResult& r) {
+        const std::string& text = r.base.approximateText.empty() ? r.base.exactText : r.base.approximateText;
+        return text.find('i') != std::string::npos && text.find("inf") == std::string::npos;
+    };
+    for (const char* text : {"int((0-x)^(-1/3)*x/(1+x^4),x,-8,8)", "int(x^(2/3)*sin(x),x,-8,8)",
+                             "int((-1-x)^(2/3)*cos(x),x,1,4)", "int(x^(5/3)*cos(x),x,-3,0)"}) {
+        const auto r = run(text);
+        check(!r.base.ok() || !complex(r), std::string(text) + " is real: " + shown(r));
+    }
+    const auto odd = run("int(x^(5/3)*cos(x),x,-8,8)");   // 0, taken numerically
+    const std::string& number = odd.base.approximateText.empty() ? odd.base.exactText : odd.base.approximateText;
+    check(odd.base.ok() && !complex(odd) && std::fabs(std::strtod(number.c_str(), nullptr)) < 1e-8,
+          "the odd integrand gives 0: " + shown(odd));
+    // Functions that are complex in real mode too keep their value.
+    for (const char* text : {"int(sqrt(x),x,-4,0)", "int(sqrt(x-2),x,0,1)"}) {
+        const auto r = run(text);
+        check(r.base.ok() && complex(r), std::string(text) + " stays complex: " + shown(r));
+    }
+}
+
+// QA: the integral template in degrees. All right on f8c1a053, "undefined" with the patch.
+void oddRootIntegralDegreesQa() {
+    const auto integral = [](const char* text, double wanted) {
+        const auto r = engine().evaluateStructured(text, true, vpam::AngleMode::DEG);
+        const std::string& number = r.base.approximateText.empty() ? r.base.exactText : r.base.approximateText;
+        char* rest = nullptr;
+        const double got = std::strtod(number.c_str(), &rest);
+        check(r.base.ok() && !number.empty() && *rest == '\0' && std::fabs(got - wanted) < 1e-8,
+              std::string("DEG ") + text + ": " + r.base.exactText + " | " + r.base.approximateText);
+    };
+    integral("int(x^(-1/3),x,0,8)", 6);
+    integral("int(1/x^(1/3),x,0,1)", 1.5);
+    integral("int(x^(-1/3),x,-8,0)", -6);
+    integral("int(x^(-1/3),x,-8,8)", 0);
+    integral("int((x-2)^(-1/3),x,2,8)", 1.5 * std::cbrt(36.0));
+    integral("int((1-x)^(-1/3),x,0,1)", 1.5);
+}
+
+// QA: integrable singularities beside an odd root. Each value is by substitution; all are
+// right on f8c1a053 and shown as infinite with norayr-all-4.
+void integrableSingularityQa() {
+    const auto integral = [](const char* text, double wanted) {
+        const auto r = engine().evaluateStructured(text, true, vpam::AngleMode::RAD);
+        const std::string& number = r.base.approximateText.empty() ? r.base.exactText : r.base.approximateText;
+        char* rest = nullptr;
+        const double got = std::strtod(number.c_str(), &rest);
+        check(r.base.ok() && !number.empty() && *rest == '\0' && std::fabs(got - wanted) < 1e-8 * (1 + std::fabs(wanted)),
+              std::string(text) + ": " + r.base.exactText + " | " + r.base.approximateText);
+    };
+    // int_0^1 u^(a-1)*ln(u)^n du = (-1)^n n!/a^(n+1)
+    integral("int(x^(-6/7)*ln(x)^2,x,0,1)", 686);
+    integral("int((x-2)^(-6/7)*ln(x-2)^2,x,2,3)", 686);
+    integral("int((x-2)^(-4/5)*ln(x-2)^4,x,2,3)", 75000);
+    integral("int((x-2)^(-20/21),x,2,3)", 21);
+    integral("int((x-2)^(-20/21),x,0,3)", 21 * (1 + std::pow(2.0, 1.0 / 21)));
+    integral("int((3*x-1)^(-20/21),x,0,1)", 7 * (1 + std::pow(2.0, 1.0 / 21)));
+}
+
 int main() {
     angles();
     storedValues();
@@ -1144,6 +1499,16 @@ int main() {
     shiftedRadicalQa();
     complexNestedRadical();
     emptySeries();
+    oddRootsQa();
+    oddRootsRepair();
+    oddRootPoles();
+    oddRootsRepairQa();
+    oddRootIntegralPathQa();
+    oddRootIntegralDegreesQa();
+    integrableSingularityQa();
+    complexAreas();
+    oddRootLeadingTerms();
+    orderOfOddRootPoles();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     std::fflush(stdout);
     std::_Exit(g_failed != 0);

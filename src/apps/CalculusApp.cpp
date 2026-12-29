@@ -29,6 +29,7 @@
  */
 
 #include "CalculusApp.h"
+#include "../Config.h"
 #include "../math/MathAST.h"
 #include "../math/cas/SymToAST.h"
 #include "../utils/HwUxProbe.h"
@@ -174,6 +175,11 @@ bool CalculusApp::debugResultNear(double expected, double epsilon) const {
            std::fabs(actual - expected) <= epsilon;
 }
 
+// The number setting, as Calculation passes it: (-8)^(1/3) is -2 only among reals.
+static numos::SolveDomainPolicy solveDomain() {
+    return setting_complex_enabled ? numos::SolveDomainPolicy::RealAndComplex : numos::SolveDomainPolicy::RealOnly;
+}
+
 #ifdef NATIVE_SIM
 const char* CalculusApp::debugStateName() const {
     switch (_state) {
@@ -190,7 +196,7 @@ const char* CalculusApp::debugFocusName() const {
 bool CalculusApp::debugResultEquivalent(const std::string& expected) const {
     if (!_giacResult.ok() || _giacResult.unevaluated || _giacResult.exactText.empty()) return false;
     const std::string delta = "(" + _giacResult.exactText + ")-(" + expected + ")";
-    auto result = numos::GiacEngine::instance().simplify(delta.c_str());
+    auto result = numos::GiacEngine::instance().simplify(delta.c_str(), vpam::g_angleMode, solveDomain());
     return result.ok() && result.exactText == "0";
 }
 static bool fitsChildren(lv_obj_t* parent, bool viewport = false) {
@@ -1003,8 +1009,8 @@ void CalculusApp::computeGiacResult() {
 
     // WHY: Giac runs before any native tutor work and remains the only source
     // consumed by buildResultDisplay().
-    _giacResult =
-        numos::GiacEngine::instance().evaluateCalculusStructured(request);
+    _giacResult = numos::GiacEngine::instance().evaluateCalculusStructured(
+        request, vpam::g_angleMode, solveDomain());
     if (_giacResult.ok() && !_giacResult.unevaluated) {
         try { runNativeTutor(request); }
         catch (...) {
@@ -1058,7 +1064,7 @@ void CalculusApp::runNativeTutor(const numos::CalculusRequest& request) {
 
     numos::CalculusTutorVerification verification =
         numos::GiacEngine::instance().verifyCalculusTutor(
-            request, nativeSerialized);
+            request, nativeSerialized, vpam::g_angleMode, solveDomain());
 #ifdef NATIVE_SIM
     if (_debugForceTutorDisagreement) {
         verification.agreed = false;
