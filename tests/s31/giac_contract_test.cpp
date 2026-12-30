@@ -572,6 +572,29 @@ void shiftedRadicalQa() {
     }
 }
 
+// With complex numbers (-8)^(1/3) is the principal value, and beside a unit it is too.
+void quantityDomain() {
+    auto expression = vpam::makeRow();
+    auto base = vpam::makeRow();
+    static_cast<vpam::NodeRow*>(base.get())->appendChild(vpam::makeOperator(vpam::OpKind::Sub));
+    static_cast<vpam::NodeRow*>(base.get())->appendChild(vpam::makeNumber("8"));
+    auto* row = static_cast<vpam::NodeRow*>(expression.get());
+    row->appendChild(vpam::makePower(vpam::makeParen(std::move(base)),
+                                     vpam::makeFraction(vpam::makeNumber("1"), vpam::makeNumber("3"))));
+    units::Atom metre;
+    metre.unit = units::UnitId(1);
+    row->appendChild(vpam::makeUnit(metre));
+    auto& calculation = CalculationEngine::instance();
+    calculation.setDomain(SolveDomainPolicy::RealOnly);
+    const auto real = calculation.evaluate(expression.get(), vpam::AngleMode::RAD);
+    check(real.status == MathEngineStatus::Ok && real.exactText == "-2", "real cube root beside m: " + real.exactText);
+    calculation.setDomain(SolveDomainPolicy::RealAndComplex);
+    const auto complex = calculation.evaluate(expression.get(), vpam::AngleMode::RAD);
+    check(complex.quantityError == quantity::Error::ComplexPending,
+          "principal cube root beside m: " + complex.exactText);
+    calculation.setDomain(SolveDomainPolicy::RealOnly);
+}
+
 // In complex mode these did not end. 3 s together on a desktop.
 void complexNestedRadical() {
     const std::string K = "sqrt(10^18+1)+1/7";
@@ -1498,6 +1521,7 @@ int main() {
     rootsAfterElimination();
     shiftedRadicalQa();
     complexNestedRadical();
+    quantityDomain();
     emptySeries();
     oddRootsQa();
     oddRootsRepair();

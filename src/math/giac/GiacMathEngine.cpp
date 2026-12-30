@@ -272,7 +272,8 @@ Found allowed(Found value, const EvaluationContext& context) {
 
 Found withUnit(const vpam::MathNode* root, const EvaluationContext& context) {
     using E = quantity::Error;
-    auto analysis = quantity::evaluate(root, &context.variables, CalculationEngine::quantityOf, context.angle);
+    auto analysis = quantity::evaluate(root, &context.variables, CalculationEngine::quantityOf, context.angle,
+                                       context.domain);
     if (analysis.error != E::None) {
         auto code = MathErrorCode::QuantityMismatch;
         switch (analysis.error) {

@@ -1489,7 +1489,7 @@ CalculationEvaluation CalculationEngine::evaluate(const vpam::MathNode* root, vp
         try {
 #endif
             assignVariables(variables, angle, ev.diagnostic, _domain);
-            auto analyzed=quantity::evaluate(root,&variables,quantityOf,angle);
+            auto analyzed=quantity::evaluate(root,&variables,quantityOf,angle,_domain);
             auto error=analyzed.error;
             if(error==quantity::Error::None) {
                 const auto descriptor=quantity::coherent(analyzed.value);

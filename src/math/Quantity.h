@@ -4,6 +4,7 @@
 #include "MathAST.h"
 #include "units/UnitRegistry.h"
 #include "ScientificUncertainty.h"
+#include "api/MathTypes.h"
 #include <array>
 #include <memory>
 #include <string>
@@ -58,7 +59,9 @@ struct Analysis {Value value;Error error=Error::None;unsigned calls=0;};
 Error admissible(units::Atom);
 Dimension dimension(units::Atom);
 // angle is the unit of an angle that is written without one: sin(30).
-Analysis evaluate(const vpam::MathNode*,const void* owner,Resolve,vpam::AngleMode angle=vpam::g_angleMode);
+// domain decides about an odd root of a negative number, as without units.
+Analysis evaluate(const vpam::MathNode*,const void* owner,Resolve,vpam::AngleMode angle=vpam::g_angleMode,
+    SolveDomainPolicy domain=SolveDomainPolicy::RealOnly);
 bool contains(const vpam::MathNode*,const void* owner,Resolve);
 bool descriptor(uint16_t item,uint8_t prefix,Descriptor&);
 bool descriptorDimension(const Descriptor&,Dimension&);

@@ -73,10 +73,11 @@ bool imaginaryTree(const EngineResultNode& n) {
     for(const auto& c:n.children)if(imaginaryTree(c))return true;
     return false;
 }
-Error scalar(const std::string& source,StructuredEngineResult& result,AngleMode angle=AngleMode::RAD) {
+Error scalar(const std::string& source,StructuredEngineResult& result,AngleMode angle=AngleMode::RAD,
+    SolveDomainPolicy domain=SolveDomainPolicy::RealOnly) {
     if(source.size()>kText)return Error::ExpressionLimit;
     result=GiacEngine::instance().evaluateStructured(source.c_str(),true,
-        angle);
+        angle,domain);
     if(result.base.status==MathEngineStatus::OutOfMemory)return Error::Allocation;
     if(!result.base.ok() || !result.hasTree)return Error::ScalarDomain;
     unsigned budget=400;
@@ -209,7 +210,7 @@ UnitId propagated(const Value& a,const Value& b,bool divide) {
     return UnitId{};
 }
 struct Walker {
-    const void* owner;Resolve resolve;AngleMode angle;
+    const void* owner;Resolve resolve;AngleMode angle;SolveDomainPolicy domain;
     Error error=Error::None;unsigned nodes=0,calls=0;
     bool fail(Error e){if(error==Error::None)error=e;return false;}
     bool number(const Value& value,double& out,AngleMode angle=AngleMode::RAD) {
@@ -227,7 +228,7 @@ struct Walker {
     }
     bool checked(Value& value,AngleMode angle=AngleMode::RAD) {
         if(++calls>kCalls)return fail(Error::ExpressionLimit);
-        StructuredEngineResult r;const auto e=scalar(value.coefficient,r,angle);
+        StructuredEngineResult r;const auto e=scalar(value.coefficient,r,angle,domain);
         if(e!=Error::None)return fail(e);
         value.radianFunctions=radianFunctions(r.tree);
         value.coefficient=std::move(r.base.exactText);return true;
@@ -272,7 +273,7 @@ struct Walker {
         // never approximate an exponent or parse a user's formula as text.
         StructuredEngineResult r;
         if(++calls>kCalls)return fail(Error::ExpressionLimit);
-        const auto e=scalar(b.coefficient,r);if(e!=Error::None)return fail(e);
+        const auto e=scalar(b.coefficient,r,AngleMode::RAD,domain);if(e!=Error::None)return fail(e);
         ExactVal rational;
         if(!CalculationEngine::resultTreeToExactVal(r.tree,rational) || !rational.isRational() ||
            rational.num < -64 || rational.num>64 || rational.den>16 || rational.den<=0)return fail(Error::ExponentLimit);
@@ -405,7 +406,7 @@ struct Walker {
                     // Quantity values never depend on a future DEG/RAD change.
                     if(++calls>kCalls)return fail(Error::ExpressionLimit);
                     StructuredEngineResult imported;
-                    const auto e=scalar(out.coefficient,imported,angle);if(e!=Error::None)return fail(e);
+                    const auto e=scalar(out.coefficient,imported,angle,domain);if(e!=Error::None)return fail(e);
                     if(radianFunctions(imported.tree)) {
                         normalizeDegreeTree(imported.tree);
                         unsigned budget=400;
@@ -542,8 +543,8 @@ Dimension dimension(units::Atom a) {
     }
     return result;
 }
-Analysis evaluate(const MathNode* root,const void* owner,Resolve resolve,AngleMode angle) {
-    Analysis a;Walker w{owner,resolve,angle};
+Analysis evaluate(const MathNode* root,const void* owner,Resolve resolve,AngleMode angle,SolveDomainPolicy domain) {
+    Analysis a;Walker w{owner,resolve,angle,domain};
     if(w.node(root,a.value) && w.checked(a.value))a.error=Error::None;else a.error=w.error;
     a.calls=w.calls;return a;
 }
