@@ -700,8 +700,7 @@ Also open, outside these checks:
   forms, and the guard refuses some such limits at infinity that could be found.
 - `int(x^(-1/3)/(x+5),x,0,8)` gives `-infinity` (true 0.797).
 - `int(3*surd(x,3)/(x+5),x,-2,1)` does not end.
-- `x*ln(4)=2*x*ln(2)+1` lists a division by zero as a searched root.
-- AddressSanitizer reports a read of freed memory behind `gentypeerr`.
+- `x*ln(4)=2*x*ln(2)+1` is refused, although it has no solution.
 - A calculation inside Giac cannot be cancelled.
 
 ## Roots of a shifted polynomial (`ksolve.cc`)
@@ -711,3 +710,11 @@ with roots near 10^10 and 10^12 ended as "no solution" or with one root, both as
 An answer for which a shift was used is never complete now, and never "no solution": the
 engine refuses that one. Test: `rootsOfAShiftedPolynomial()` in
 `tests/s31/giac_stage3_test.cpp`.
+
+## Error messages after an exception (`ksymbolic.cc`)
+
+`symbolic::eval()` and `evalf()` left `last_evaled_argptr` pointing at an argument that the
+unwinding of an exception destroyed, and the next `gentypeerr()` printed it (a read of
+freed memory, `solve_fracpow()` -> `derive()`). A scope object restores it and the function
+name on every exit. Test: `errorStateAfterAnException()` in
+`tests/s31/giac_contract_test.cpp`.

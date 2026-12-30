@@ -732,6 +732,27 @@ namespace giac {
   } // end sommet==at_sto
 
 
+  // NumOS: an exception left these at an argument that unwinding destroyed, and
+  // the next error message printed it.
+  namespace {
+    struct last_evaled_scope {
+      const char * & name;
+      const gen * & arg;
+      const char * const save_name;
+      const gen * const save_arg;
+      last_evaled_scope(const char * s,const gen & g,GIAC_CONTEXT):
+	name(last_evaled_function_name(contextptr)),arg(last_evaled_argptr(contextptr)),
+	save_name(name),save_arg(arg){
+	name=s;
+	arg=&g;
+      }
+      ~last_evaled_scope(){
+	name=save_name;
+	arg=save_arg;
+      }
+    };
+  }
+
   gen symbolic::eval(int level,const context * contextptr) const {
     if (level==0 || !sommet.ptr())
       return *this;
@@ -741,12 +762,7 @@ namespace giac {
       return gensizeerr(contextptr); // too many recursion levels
     if (sommet==at_sto && feuille.type==_VECT)
       return eval_sto(feuille,level,contextptr);
-    const char * & last =last_evaled_function_name(contextptr);
-    const char * save_last=last;
-    last=sommet.ptr()->s;
-    const gen * & lastarg=last_evaled_argptr(contextptr);
-    const gen * save_lastarg=lastarg;
-    lastarg=&feuille;
+    const last_evaled_scope scope(sommet.ptr()->s,feuille,contextptr);
     gen ans;
     if (sommet.quoted()){ 
 #ifndef RTOS_THREADX
@@ -754,14 +770,10 @@ namespace giac {
 	unary_function_ptr & u=feuille._SYMBptr->sommet;
 	if (u==at_unquote){
 	  ans=sommet(feuille.eval(level,contextptr),contextptr);
-	  last=save_last;
-	  lastarg=save_lastarg;
 	  return ans;
 	}
 	if (u==at_hash){
 	  ans=sommet(gen(*feuille._SYMBptr->feuille._STRNGptr,contextptr),contextptr);
-	  last=save_last;
-	  lastarg=save_lastarg;
 	  return ans;
 	}
       }
@@ -775,32 +787,23 @@ namespace giac {
 	ans=sommet(feuille,contextptr);
       }
       catch (std::runtime_error & err){
-	lastarg=&feuille;
 	elevel=save_level;
 	throw(err);
       }
 #endif
       elevel=save_level;
-      last=save_last;
-      lastarg=save_lastarg;
       return ans;
     } // if (sommet.quoted())
     else {
       // pnt check required because pnt name might be the identifier->recursion
       if (feuille.type==_VECT && sommet==at_pnt && feuille._VECTptr->size()==3){
 	ans=(*sommet.ptr())(gen(vecteur(feuille._VECTptr->begin(),feuille._VECTptr->begin()+2),feuille.subtype).in_eval(level,ans,contextptr)?ans:feuille,contextptr);
-	last=save_last;
-	lastarg=save_lastarg;
 	return ans;
       }
       if (feuille.type==_IDNT && sommet==at_neg && !strcmp(feuille._IDNTptr->id_name,string_infinity)){
-	last=save_last;
-	lastarg=save_lastarg;
 	return minus_inf;
       }
       if (sommet==at_quote){
-	last=save_last;
-	lastarg=save_lastarg;
 	return quote(feuille,contextptr);
       }
       ans=(*sommet.ptr())(feuille.in_eval(level,ans,contextptr)?ans:feuille,contextptr);
@@ -810,8 +813,6 @@ namespace giac {
 	else
 	ans=(*sommet.ptr())(feuille,contextptr);
       */
-      last=save_last;
-      lastarg=save_lastarg;
       return ans;
     }
   }
@@ -878,12 +879,7 @@ namespace giac {
   gen symbolic::evalf(int level,const context * contextptr) const {
     if (level==0)
       return *this;
-    const char * & last =last_evaled_function_name(contextptr);
-    const char * save_last=last;
-    last=sommet.ptr()->s;
-    const gen * & lastarg=last_evaled_argptr(contextptr);
-    const gen * save_lastarg=lastarg;
-    lastarg=&feuille;
+    const last_evaled_scope scope(sommet.ptr()->s,feuille,contextptr);
     if (sommet==at_sto){ // autoname function
       gen e=feuille._VECTptr->front().evalf(level,contextptr);
       if ((e.type==_SYMB) && (e._SYMBptr->sommet==at_pnt) && (e._SYMBptr->feuille.type==_VECT) && (e._SYMBptr->feuille._VECTptr->size()==2))
@@ -897,8 +893,6 @@ namespace giac {
 	}
 	e=v;
       }
-      last=save_last;
-      lastarg=save_lastarg;
       return sto(e,feuille._VECTptr->back(),contextptr);
     }
     gen ans;
@@ -915,8 +909,6 @@ namespace giac {
 	  ans=ans+it->evalf(level,contextptr);
 	}
       }
-      last=save_last;
-      lastarg=save_lastarg;
       return ans;
     }
     if (sommet==at_prod){
@@ -929,25 +921,17 @@ namespace giac {
 	  ans=operator_times(ans,it->evalf(level,contextptr),contextptr);
 	}
       }
-      last=save_last;
-      lastarg=save_lastarg;
       return ans;
     }
     if (sommet.quoted() && sommet!=at_and && !equalposcomp(plot_sommets,sommet) ){ 
       ans=sommet(feuille,contextptr);
-      last=save_last;
-      lastarg=save_lastarg;
       return ans;
     }
     else {
       if ((sommet==at_neg) && (feuille.type==_IDNT) && !strcmp(feuille._IDNTptr->id_name,string_infinity)){
-	last=save_last;
-	lastarg=save_lastarg;
 	return minus_inf;
       }
       if (sommet==at_quote){
-	last=save_last;
-	lastarg=save_lastarg;
 	return quote(feuille,contextptr);
       }
       if (sommet==at_and || (equalposcomp(plot_sommets,sommet))){
@@ -955,13 +939,9 @@ namespace giac {
 	// is_inevalf=true;
 	ans=(symbolic(sommet,feuille.evalf(1,contextptr)));
 	// is_inevalf=save_is_inevalf;
-	last=save_last;
-	lastarg=save_lastarg;
 	return ans;
       }
       ans=(*sommet.ptr())(feuille.evalf(level,contextptr),contextptr);
-      last=save_last;
-      lastarg=save_lastarg;
       return ans;
     }
   }

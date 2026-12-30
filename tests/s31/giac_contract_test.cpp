@@ -19,6 +19,7 @@
 #include "gen.h"
 #include "identificateur.h"
 #include "solve.h"
+#include "unary.h"
 #include "usual.h"
 
 #include <chrono>
@@ -569,6 +570,32 @@ void shiftedRadicalQa() {
         check(!(r.status == MathEngineStatus::Ok && r.setKind == SolutionSetKind::NoSolution &&
                 r.coverage == SolveCoverage::Finite),
               "root x=" + K + " reported as no solution, complete");
+    }
+}
+
+// An error that unwinds an evaluation left Giac pointing at an argument that was destroyed,
+// and the next error message read it. Few functions of Giac throw, so one is made here.
+giac::gen throwing(const giac::gen&, const giac::context*) { throw std::runtime_error("thrown"); }
+const char kThrowing[] = "numos_throwing";
+const giac::unary_function_eval kThrows(0, &throwing, kThrowing);
+const giac::unary_function_ptr kThrowsPointer(&kThrows);
+
+void errorStateAfterAnException() {
+    giac::context ctx;
+    const giac::gen inner = giac::symbolic(&kThrowsPointer, giac::gen(1));
+    for (const bool numeric : {false, true}) {
+        bool thrown = false;
+        try {
+            const giac::gen outer = giac::symbolic(giac::at_sin, inner);
+            if (numeric) outer._SYMBptr->evalf(1, &ctx);
+            else outer._SYMBptr->eval(1, &ctx);
+        } catch (const std::runtime_error&) {
+            thrown = true;
+        }
+        const std::string how = numeric ? "evalf" : "eval";
+        check(thrown, how + " of a throwing function");
+        check(!giac::last_evaled_argptr(&ctx) && !giac::last_evaled_function_name(&ctx),
+              "error state after " + how);
     }
 }
 
@@ -1521,6 +1548,7 @@ int main() {
     rootsAfterElimination();
     shiftedRadicalQa();
     complexNestedRadical();
+    errorStateAfterAnException();
     quantityDomain();
     emptySeries();
     oddRootsQa();
