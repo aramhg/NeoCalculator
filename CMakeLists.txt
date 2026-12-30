@@ -227,3 +227,11 @@ foreach(test IN ITEMS giac_contract giac_service giac_stage3)
     set_tests_properties(${test} PROPERTIES TIMEOUT 600)
     add_dependencies(s31-tests ${test}_test)
 endforeach()
+
+# Counts the allocations of repeated calculations, so it has its own operator new.
+add_executable(giac_leak_test tests/host/giac_leak_lifetime.cpp)
+target_compile_options(giac_leak_test PRIVATE -O1 -g -w)
+target_link_options(giac_leak_test PRIVATE -Wl,--gc-sections)
+target_link_libraries(giac_leak_test PRIVATE numos_giac)
+add_test(NAME giac_leak COMMAND giac_leak_test)
+add_dependencies(s31-tests giac_leak_test)
