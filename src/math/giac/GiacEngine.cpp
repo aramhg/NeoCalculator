@@ -3675,6 +3675,7 @@ StructuredSolveResult runStructuredSolve(
         bool unsure = false, noNone = result.diagnostic.find("shifted polynomial") != std::string::npos;
         const char* why = "the roots of this equation cannot be proven";
         size_t proven = 0;   // real roots of a polynomial, counted by the signs
+        bool cancelled = false;   // a coefficient that only Giac shows to be 0
         std::vector<std::pair<giac::gen, bool>> difference;
         if (single) {
             solve_doubts::terms(left, false, difference);
@@ -3696,11 +3697,15 @@ StructuredSolveResult runStructuredSolve(
             if (solve_doubts::polynomial(left, name, authoredInDegrees, p) &&
                 solve_doubts::polynomial(right, name, authoredInDegrees, q)) {
                 // x*ln(4) = 2*x*ln(2): two irrational coefficients that cancel in numbers only.
+                // The same coefficient on both sides, as in x^2+pi = 3*x+pi, is 0 exactly.
                 for (size_t i = 0; i < std::min(p.size(), q.size()); ++i)
                     if (p[i] != 0 && std::fabs(p[i] * 1000 - std::round(p[i] * 1000)) > 1e-9L &&
-                        std::fabs(p[i] - q[i]) <= 1e-15L * std::fabs(p[i]) &&
-                        !giac::is_exactly_zero(giac::ratnormal(left - right, ctx)))
-                        return withdrawn("a coefficient of the equation can be 0");
+                        std::fabs(p[i] - q[i]) <= 1e-15L * std::fabs(p[i])) {
+                        if (!solve_doubts::coefficientVanishes(left - right, name, i, ctx))
+                            return withdrawn("a coefficient of the equation can be 0");
+                        q[i] = p[i];
+                        cancelled = true;
+                    }
                 p.resize(std::max(p.size(), q.size()), 0);
                 for (size_t i = 0; i < q.size(); ++i) p[i] -= q[i];
                 while (p.size() > 1 && p.back() == 0) p.pop_back();
@@ -3859,13 +3864,19 @@ StructuredSolveResult runStructuredSolve(
                 const auto approx = giac::evalf_double(root, 1, ctx);
                 if (rational ? solve_doubts::value(root, variables.front(), 0, false, x) : approx.type == giac::_DOUBLE_) {
                     if (!rational) x = approx._DOUBLE_val;
-                    if (rational && solve_doubts::farFromZero(difference, variables.front(), x, authoredInDegrees))
+                    // One term, as (x^2-7)*(x+sqrt(3)^2)/(x^2-7), has no size but its own rounding.
+                    if (rational && solve_doubts::farFromZero(difference, variables.front(), x, authoredInDegrees) &&
+                        !solve_doubts::vanishes(giac::subst(left - right, variables.front(), root, false, ctx),
+                                                variables.front(), ctx))
                         return withdrawn("a root does not fit the equation");
                     if (solve_doubts::divisorCancels(left, variables.front(), x, authoredInDegrees) ||
                         solve_doubts::divisorCancels(right, variables.front(), x, authoredInDegrees))
                         return withdrawn("a divisor can be 0 at a root");
                 }
             }
+            // Giac can still divide by the coefficient that is 0: x*4*atan(1) = pi*x+1.
+            if (cancelled && !solve_doubts::finiteRoot(group.values[0], variables.front(), ctx))
+                return withdrawn("a divisor can be 0 at a root");
             for (auto& value : group.values)
                 if (!inOwnMode(value)) return tooComplex();
             // The search can also find a complex root: x^x = 0.1.

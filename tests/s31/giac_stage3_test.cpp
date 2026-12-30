@@ -1391,6 +1391,65 @@ void limitOfNestedRootsEnds() {
             check(r.base.ok() && r.base.exactText == wanted, std::string(text) + ": " + r.base.exactText);
         });
 }
+// The same irrational coefficient on both sides is 0 exactly: the equation is not refused.
+void sameCoefficientOnBothSides() {
+    for (const Case& one : std::vector<Case>{
+             {"x^2+pi", "3*x+pi", only({0, 3})},
+             {"x^2+sqrt(2)", "3*x+sqrt(2)", only({0, 3})},
+             {"pi*x+1", "pi*x+2", none()},
+             {"x^2+2*x+pi", "x^2+5*x+pi", only({0})},
+             {"pi*x^2+x", "pi*x^2+3", only({3})},
+             {"x*(x+pi)", "pi*x+4", only({-2, 2})},
+             {"x*sqrt(2)/3+x^2", "sqrt(2)/3*x", only({0})},   // written in two ways
+             {"(x^2-7)*(x+sqrt(3)^2)/(x^2-7)", "0", only({-3})},
+             {"(x^2-7)*(x-sqrt(2)^2)/(x^2-7)", "0", only({2})},
+             {"(x^2+1)*(x-sqrt(5)^2)", "0", only({5})}})
+        judge(one, true);
+    // The coefficient of x is 0, and Giac divides by it.
+    judge({{"x*4*atan(1)", "pi*x+1", none()},
+           {"x*4*atan(1)", "pi*x+2", none()},
+           {"4*atan(1)*x^2+x", "pi*x^2+3", only({3})}});
+    // QA: with complex values normal() of the same coefficient on both sides ends in SIGFPE.
+    const std::string crash = "x^2+sqrt(sin(pi/5)+sqrt(cos(pi/7))) = 3*x+sqrt(sin(pi/5)+sqrt(cos(pi/7)))";
+    inCopy(crash + " with complex values", [&] {
+        auto with = context();
+        with.domain = SolveDomainPolicy::RealAndComplex;
+        const auto r = run(SolveOp{{{ex("x^2+sqrt(sin(pi/5)+sqrt(cos(pi/7)))"),
+                                     ex("3*x+sqrt(sin(pi/5)+sqrt(cos(pi/7)))")}}, {"x"}}, with);
+        const auto* set = std::get_if<RootSet>(&r.payload);
+        check(set && (set->kind == SolutionSetKind::Unsupported ||
+                      (set->kind == SolutionSetKind::Solutions && set->groups.size() == 2)), crash + ": " + shown(r));
+    });
+    // The same nested roots written in two ways, or as a coefficient of x: an answer or a refusal.
+    // With real values Giac itself still ends in SIGFPE here, in its factorization.
+    for (const auto& [left, right] : std::vector<std::pair<const char*, const char*>>{
+             {"x^2+sqrt(sin(pi/5)+sqrt(cos(pi/7)))", "3*x+sqrt(sqrt(cos(pi/7))+sin(pi/5))"},
+             {"sqrt(sin(pi/5)+sqrt(cos(pi/7)))*x+x^2", "sqrt(sin(pi/5)+sqrt(cos(pi/7)))*x+4"},
+             {"sqrt(sin(pi/5)+sqrt(cos(pi/7)))*x+x^2", "sqrt(sqrt(cos(pi/7))+sin(pi/5))*x+4"}})
+        inCopy(right, [left = left, right = right] {
+            auto with = context();
+            with.domain = SolveDomainPolicy::RealAndComplex;
+            const auto r = run(SolveOp{{{ex(left), ex(right)}}, {"x"}}, with);
+            const auto* set = std::get_if<RootSet>(&r.payload);
+            check(!set || set->kind == SolutionSetKind::Unsupported ||
+                      (set->kind == SolutionSetKind::Solutions && set->groups.size() == 2),
+                  std::string(left) + " = " + right + " with complex values: " + shown(r));
+        });
+}
+// A stored value of the unknown is not put into the coefficients that are compared.
+void storedValueOfTheUnknown() {
+    for (const char* right : {"2*x*ln(2)+1", "x*ln(4)+1"})
+        inCopy(right, [right] {
+            auto& giac = GiacEngine::instance();
+            giac.assign("x", "5", Angle::RAD);
+            const auto r = giac.solveStructured(SolveEquation{"x*ln(4)+1", right}, "x",
+                                                SolveDomainPolicy::RealOnly, Angle::RAD);
+            const bool complete = r.coverage == SolveCoverage::Finite &&
+                                  (r.setKind == SolutionSetKind::Solutions || r.setKind == SolutionSetKind::NoSolution);
+            check(!complete, std::string("x*ln(4)+1 = ") + right + " with a stored x: " + r.rawExactText);
+        });
+}
+
 // The claims taken back are taken back with complex values too.
 void claimsWithComplexValues() {
     for (const auto& [left, right] : std::vector<std::pair<const char*, const char*>>{
@@ -1509,6 +1568,8 @@ int main(int argc, char** argv) {
     group("pi and e that cancel in a radicand", constantsThatCancel);
     group("a true root dropped for a huge residual", rootsOfHugeResiduals);
     group("roots lost in rounding of an exact equation", roundedRoots);
+    group("equations with the same coefficient on both sides", sameCoefficientOnBothSides);
+    group("an identity solved while the unknown has a value", storedValueOfTheUnknown);
     group("claims taken back with complex values", claimsWithComplexValues);
     group("a quadratic over two roots in complex mode", quadraticOverTwoRoots);
     group("a complete answer without the roots of a shifted polynomial", rootsOfAShiftedPolynomial);

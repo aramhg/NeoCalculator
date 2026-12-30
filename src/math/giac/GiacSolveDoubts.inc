@@ -212,6 +212,39 @@ bool polynomial(const giac::gen& g, const giac::gen& var, bool degrees, Poly& ou
     return true;
 }
 
+// Keeps a stored value of var out of an evaluation.
+struct Quoted {
+    giac::context* ctx;
+    size_t size;
+    Quoted(giac::context* c, const giac::gen& var)
+        : ctx(c), size(c->quoted_global_vars ? c->quoted_global_vars->size() : 0) {
+        if (ctx->quoted_global_vars) ctx->quoted_global_vars->push_back(var);
+    }
+    ~Quoted() { if (ctx->quoted_global_vars) ctx->quoted_global_vars->resize(size); }
+};
+
+// Is g exactly 0? Unevaluated, x*sqrt(2)/3-sqrt(2)/3*x does not cancel. Not normal(): over
+// nested roots with complex values it ends in SIGFPE in minimal_polynomial().
+bool vanishes(const giac::gen& g, const giac::gen& var, giac::context* ctx) {
+    const Quoted quoted(ctx, var);
+    return giac::is_exactly_zero(giac::ratnormal(giac::eval(g, 1, ctx), ctx));
+}
+
+// Is the coefficient of var^i in the polynomial g exactly 0?
+bool coefficientVanishes(const giac::gen& g, const giac::gen& var, size_t i, giac::context* ctx) {
+    const Quoted quoted(ctx, var);
+    giac::gen d = giac::ratnormal(giac::eval(g, 1, ctx), ctx);
+    for (size_t k = 0; k < i; ++k) d = giac::derive(d, var, ctx);
+    return vanishes(giac::subst(d, var, giac::gen(0), false, ctx), var, ctx);
+}
+
+// Does the root have a value? 1/(4*atan(1)-pi) has none.
+bool finiteRoot(const giac::gen& root, const giac::gen& var, giac::context* ctx) {
+    const Quoted quoted(ctx, var);
+    const giac::gen v = giac::ratnormal(giac::eval(root, 1, ctx), ctx);
+    return !giac::is_undef(v) && !giac::is_inf(v);
+}
+
 long double at(const Poly& p, long double x, long double* size = nullptr) {
     long double v = 0, s = 0;
     for (size_t i = p.size(); i-- > 0;) {
