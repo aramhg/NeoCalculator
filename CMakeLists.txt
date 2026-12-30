@@ -235,3 +235,18 @@ target_link_options(giac_leak_test PRIVATE -Wl,--gc-sections)
 target_link_libraries(giac_leak_test PRIVATE numos_giac)
 add_test(NAME giac_leak COMMAND giac_leak_test)
 add_dependencies(s31-tests giac_leak_test)
+
+# The parser with AddressSanitizer: only that sees a read of a destroyed string.
+add_executable(giac_store_unit_test
+    tests/host/giac_store_unit.cpp lib/giac/src/input_parser.cc)
+target_compile_definitions(giac_store_unit_test PRIVATE
+    GIAC_KHICAS NO_GUI GIAC_GENERIC EMBEDDED USE_GMP_REPLACEMENTS UMAP)
+target_compile_options(giac_store_unit_test PRIVATE
+    -O1 -g -w -fsanitize=address
+    "SHELL:-include unistd.h" "SHELL:-include libintl.h")
+target_link_options(giac_store_unit_test PRIVATE -fsanitize=address -Wl,--gc-sections)
+target_link_libraries(giac_store_unit_test PRIVATE numos_giac)
+add_test(NAME giac_store_unit COMMAND giac_store_unit_test)
+# Giac keeps much of what it allocates until the program ends.
+set_tests_properties(giac_store_unit PROPERTIES ENVIRONMENT ASAN_OPTIONS=detect_leaks=0)
+add_dependencies(s31-tests giac_store_unit_test)
