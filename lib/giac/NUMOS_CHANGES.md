@@ -11,8 +11,10 @@ The closest public source located by this audit is the KhiCAS
 `8d24f392f3edcb4fbf44b11325e92ca37edee470` (2026-02-24, "revert to giac
 printing for double"). At NumOS import commit `a52832ed` (2026-04-09), 144
 paths were shared with that snapshot and 126 were byte-identical. Eighteen
-shared files already contained differences and nine compatibility files had
-no counterpart. The public snapshot is therefore the strongest reproducible
+shared files already differed and nine compatibility files had no counterpart.
+Compared by content, ignoring line endings, 128 are identical and 16 differ:
+`memmgr.h` and `myostream.h` of the eighteen differ only in line endings
+(recounted 2026-12-30). The public snapshot is therefore the strongest reproducible
 baseline found, not a claim of exact archive identity.
 
 The precise download URL, original archive checksum, and authorship/date of
@@ -736,3 +738,25 @@ division by zero as a root of an answer that is not complete.
 Known limitation, not fixed: with real and with complex values
 `x^2+sqrt(2*sin(pi/5)+2*sqrt(cos(pi/7)))/sqrt(2) = 3*x+sqrt(sin(pi/5)+sqrt(cos(pi/7)))`
 does not end.
+
+## KhiCAS fork after the import (checked 2026-12-30)
+
+The head of `ti-ce-giac` was `a2b5beb011fc03f22feff2ff9fb052f2d03281fe` (2026-12-01),
+19 commits after the parent. Giac was not upgraded, neither to it nor to mainline 2.1.0;
+the comparison is in [`docs/GIAC_UPSTREAM_ASSESSMENT.md`](../../docs/GIAC_UPSTREAM_ASSESSMENT.md).
+`GIAC_KHICAS`, which the builds define, occurs nowhere in the bundled sources and does nothing:
+the profile comes from which `k*` files are compiled.
+
+## Backports from the KhiCAS fork
+
+- `3e403f61130c5085c557d988e4f8b2039d267890`, reciprocal printing only (`ksymbolic.cc`):
+  `1/(-(x+1))` printed as `-1x+1)`, and `1/(a/b)` and `b*1/(a/b)` without their brackets.
+  Test: `reciprocalPrints()` in `tests/s31/giac_contract_test.cpp`.
+- `eae2461f10671e23ced8a1cef69c3723bc6326ac`, three leaks only (`ksolve.cc`, `kvecteur.cc`,
+  `kprog.cc`): the period parameters of `isolate_sinh/cosh/tanh`, the quotient of
+  `exact_div()`, the new names of `replace_keywords()`. Its allocator changes are for uSTL and
+  the TI calculator. Test: `tests/host/giac_leak_lifetime.cpp`.
+- `f4a540e1e979fe816cf87b2adc80a0eaaeed9d59`, parser part only (`input_parser.cc`; there is
+  no `.yy` here): the rule `expr => name` read the name through a pointer into a destroyed
+  string. Its lexer fix was already here. Test: `tests/host/giac_store_unit.cpp`, built with
+  AddressSanitizer.
