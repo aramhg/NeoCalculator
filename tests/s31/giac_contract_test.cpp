@@ -18,7 +18,9 @@
 #include "config.h"
 #include "gen.h"
 #include "identificateur.h"
+#include "rpn.h"
 #include "solve.h"
+#include "subst.h"
 #include "unary.h"
 #include "usual.h"
 
@@ -605,6 +607,34 @@ void smallestIntByMinusOne() {
     check(giac::rdiv(smallest, minus, giac::context0).print(giac::context0) == "2147483648", "-2^31 / -1");
     check(giac::is_exactly_zero(smallest % minus), "-2^31 % -1");
     check((-smallest).print(giac::context0) == "2147483648", "-(-2^31)");
+}
+
+// 1/(-(x+1)) printed as "-1x+1)" and 1/(a/b) as "1/a/b".
+void reciprocalPrints() {
+    giac::context ctx;
+    const auto read = [&](const char* text) { return giac::gen(std::string(text), &ctx); };
+    const giac::gen a = read("a"), b = read("b"), sum = read("x+1");
+    const auto wrap = [](const giac::unary_function_ptr* op, const giac::gen& g) {
+        return giac::gen(giac::symbolic(op, g));
+    };
+    const giac::gen quotient = wrap(giac::at_division, giac::makesequence(a, b));
+    const giac::gen inverses[] = {
+        wrap(giac::at_inv, wrap(giac::at_neg, sum)),
+        wrap(giac::at_inv, wrap(giac::at_neg, quotient)),
+        wrap(giac::at_inv, quotient),
+    };
+    for (const auto& inverse : inverses) {
+        for (const giac::gen& value :
+             {inverse, wrap(giac::at_prod, giac::makesequence(b, inverse))}) {
+            const std::string text = value.print(&ctx);
+            const giac::gen again(text, &ctx);
+            const giac::gen rest = giac::_simplify(
+                giac::gen(giac::symbolic(giac::at_binary_minus, giac::makesequence(value, again))), &ctx);
+            check(std::count(text.begin(), text.end(), '(') == std::count(text.begin(), text.end(), ')') &&
+                      giac::is_exactly_zero(rest),
+                  "reciprocal printed as " + text);
+        }
+    }
 }
 
 // With complex numbers (-8)^(1/3) is the principal value, and beside a unit it is too.
@@ -1559,6 +1589,7 @@ int main() {
     errorStateAfterAnException();
     quantityDomain();
     smallestIntByMinusOne();
+    reciprocalPrints();
     emptySeries();
     oddRootsQa();
     oddRootsRepair();
