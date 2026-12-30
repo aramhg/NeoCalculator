@@ -2178,6 +2178,7 @@ namespace giac {
     return horner(*a._VECTptr,t/scale,contextptr);
   }
 
+  extern bool numos_smallest_int_divided;
   gen minimal_polynomial(const gen & pp,bool minonly,GIAC_CONTEXT){
     gen f=*(pp._EXTptr+1);
     if (f.type!=_VECT)
@@ -2208,8 +2209,13 @@ namespace giac {
     m=mtran(m); // d-1 rows, d columns
     int st=step_infolevel(contextptr);
     step_infolevel(contextptr)=0;
+    // NumOS: that division was a SIGFPE on x86. Computed, the closed form found here makes
+    // solve() take 50 s; without it the extension is kept and it takes 3 s.
+    numos_smallest_int_divided=false;
     vecteur mk=mker(m,contextptr);
     step_infolevel(contextptr)=st;
+    if (numos_smallest_int_divided)
+      return undef;
     gen pm(mk.front()); // min poly= 1st kernel element
     if (pm.type==_VECT){
       mk=*pm._VECTptr;

@@ -599,6 +599,14 @@ void errorStateAfterAnException() {
     }
 }
 
+// The division of -2^31 by -1 ended in SIGFPE: solve() met it in a minimal polynomial.
+void smallestIntByMinusOne() {
+    const giac::gen smallest(int(0x80000000u)), minus(-1);
+    check(giac::rdiv(smallest, minus, giac::context0).print(giac::context0) == "2147483648", "-2^31 / -1");
+    check(giac::is_exactly_zero(smallest % minus), "-2^31 % -1");
+    check((-smallest).print(giac::context0) == "2147483648", "-(-2^31)");
+}
+
 // With complex numbers (-8)^(1/3) is the principal value, and beside a unit it is too.
 void quantityDomain() {
     auto expression = vpam::makeRow();
@@ -1550,6 +1558,7 @@ int main() {
     complexNestedRadical();
     errorStateAfterAnException();
     quantityDomain();
+    smallestIntByMinusOne();
     emptySeries();
     oddRootsQa();
     oddRootsRepair();

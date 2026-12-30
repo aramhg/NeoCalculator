@@ -2689,6 +2689,8 @@ namespace giac {
       return a;
   }
 
+  bool numos_smallest_int_divided=false;
+
   gen exact_div(const gen & a,const gen & b){
     if (a.type==_POLY && b.type==_POLY){
       polynome *quoptr=new polynome, rem;
@@ -2705,6 +2707,9 @@ namespace giac {
       return quo;
 #endif
     }
+    // NumOS: minimal_polynomial() gives up where the elimination met -2^31 / -1.
+    if (a.type==_INT_ && a.val==int(0x80000000u) && b.type==_INT_ && b.val==-1)
+      numos_smallest_int_divided=true;
     return rdiv(a,b,context0);
   }
 

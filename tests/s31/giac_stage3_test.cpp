@@ -1420,22 +1420,30 @@ void sameCoefficientOnBothSides() {
         check(set && (set->kind == SolutionSetKind::Unsupported ||
                       (set->kind == SolutionSetKind::Solutions && set->groups.size() == 2)), crash + ": " + shown(r));
     });
-    // The same nested roots written in two ways, or as a coefficient of x: an answer or a refusal.
-    // With real values Giac itself still ends in SIGFPE here, in its factorization.
-    for (const auto& [left, right] : std::vector<std::pair<const char*, const char*>>{
-             {"x^2+sqrt(sin(pi/5)+sqrt(cos(pi/7)))", "3*x+sqrt(sqrt(cos(pi/7))+sin(pi/5))"},
-             {"sqrt(sin(pi/5)+sqrt(cos(pi/7)))*x+x^2", "sqrt(sin(pi/5)+sqrt(cos(pi/7)))*x+4"},
-             {"sqrt(sin(pi/5)+sqrt(cos(pi/7)))*x+x^2", "sqrt(sqrt(cos(pi/7))+sin(pi/5))*x+4"}})
-        inCopy(right, [left = left, right = right] {
-            auto with = context();
-            with.domain = SolveDomainPolicy::RealAndComplex;
-            const auto r = run(SolveOp{{{ex(left), ex(right)}}, {"x"}}, with);
-            const auto* set = std::get_if<RootSet>(&r.payload);
-            check(!set || set->kind == SolutionSetKind::Unsupported ||
-                      (set->kind == SolutionSetKind::Solutions && set->groups.size() == 2),
-                  std::string(left) + " = " + right + " with complex values: " + shown(r));
-        });
+    // The same nested roots as a coefficient, or written in two ways. With real values Giac
+    // divided -2^31 by -1 here. Written alike they are answered, else maybe refused.
+    const char* const root = "sqrt(sin(pi/5)+sqrt(cos(pi/7)))";
+    const char* const turned = "sqrt(sqrt(cos(pi/7))+sin(pi/5))";
+    for (const bool alike : {true, false})
+        for (const auto& [left, right] : std::vector<std::pair<std::string, std::string>>{
+                 {std::string("x^2+") + root, std::string("3*x+") + (alike ? root : turned)},
+                 {std::string(root) + "*x+x^2", std::string(alike ? root : turned) + "*x+4"}})
+            for (const auto domain : {SolveDomainPolicy::RealOnly, SolveDomainPolicy::RealAndComplex}) {
+                const std::string text = left + " = " + right +
+                                         (domain == SolveDomainPolicy::RealOnly ? "" : " with complex values");
+                inCopy(text, [&] {
+                    alarm(30);   // 3 s on a desktop with real values
+                    auto with = context();
+                    with.domain = domain;
+                    const auto r = run(SolveOp{{{ex(left.c_str()), ex(right.c_str())}}, {"x"}}, with);
+                    const auto* set = std::get_if<RootSet>(&r.payload);
+                    const bool refused = !set || set->kind == SolutionSetKind::Unsupported;
+                    const bool answered = set && set->kind == SolutionSetKind::Solutions && set->groups.size() == 2;
+                    check(answered || (!alike && refused), text + ": " + shown(r));
+                });
+            }
 }
+
 // A stored value of the unknown is not put into the coefficients that are compared.
 void storedValueOfTheUnknown() {
     for (const char* right : {"2*x*ln(2)+1", "x*ln(4)+1"})

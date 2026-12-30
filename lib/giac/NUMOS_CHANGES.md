@@ -718,3 +718,21 @@ unwinding of an exception destroyed, and the next `gentypeerr()` printed it (a r
 freed memory, `solve_fracpow()` -> `derive()`). A scope object restores it and the function
 name on every exit. Test: `errorStateAfterAnException()` in
 `tests/s31/giac_contract_test.cpp`.
+
+## -2^31 divided by -1 (`kgen.cc`, `kvecteur.cc`, `ksym2poly.cc`)
+
+With real values `solve()` ended in SIGFPE on `x^2+S = 3*x+S`,
+`S = sqrt(sin(pi/5)+sqrt(cos(pi/7)))`: the elimination of `minimal_polynomial()` divided
+-2^31 by -1, which traps on x86 (the board does not trap, but gets a wrong quotient and
+remainder). `operator%` answers 0 for a divisor -1 and `operator-` makes a long integer of
+-(-2^31). `minimal_polynomial()` also gives up where its elimination met that division: its
+closed form made this solve take 50 s, without it 3 s. Tests: `smallestIntByMinusOne()` in
+`tests/s31/giac_contract_test.cpp`, `sameCoefficientOnBothSides()` in
+`tests/s31/giac_stage3_test.cpp`.
+
+Known limitation, not fixed: `x*6*asin(1/2) = pi*x+1` and `x*4*atan(1)/pi = x+1` list a
+division by zero as a root of an answer that is not complete.
+
+Known limitation, not fixed: with real and with complex values
+`x^2+sqrt(2*sin(pi/5)+2*sqrt(cos(pi/7)))/sqrt(2) = 3*x+sqrt(sin(pi/5)+sqrt(cos(pi/7)))`
+does not end.

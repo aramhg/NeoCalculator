@@ -5752,6 +5752,9 @@ namespace giac {
     ref_mpz_t *e ;
     switch (a.type ) {
     case _INT_: 
+      // NumOS: -(-2^31) is no int.
+      if (a.val==int(0x80000000u))
+	return gen(-longlong(a.val));
       return(-a.val);
     case _ZINT: 
       e=new ref_mpz_t;
@@ -10599,6 +10602,9 @@ namespace giac {
     ref_mpz_t * rem;
     switch ( (a.type<< _DECALAGE) | b.type ) {
     case _INT___INT_: 
+      // NumOS: -2^31 % -1 is a SIGFPE on x86.
+      if (b.val==-1)
+	return 0;
       if (b.val)
 	return(a.val % b.val);
       else
